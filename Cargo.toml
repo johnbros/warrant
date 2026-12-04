@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["warrant-core", "warrant-macros"]
+# `warrant-lint` is a Dylint library. It needs a pinned nightly and
+# `rustc_private`, so it is its own workspace with its own toolchain file.
+exclude = ["warrant-lint"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/johnbros/warrant"
+authors = ["John Brosnihan"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

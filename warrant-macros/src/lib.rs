@@ -1,0 +1,85 @@
+//! Attribute macros for declaring Warrant claims.
+//!
+//! ```
+//! use warrant_macros::warrant;
+//!
+//! #[warrant(pure)]
+//! fn add(a: u32, b: u32) -> u32 {
+//!     a + b
+//! }
+//!
+//! #[warrant(idempotent, effects(db_write))]
+//! fn upsert_user(id: u64) {
+//!     let _ = id;
+//! }
+//! ```
+//!
+//! The macro only *declares*. It checks that the claim is well formed, then
+//! leaves the item exactly as written and attaches a marker that `warrant-lint`
+//! reads. A proc macro sees one item's tokens and nothing else, so checking a
+//! claim against the code it describes is the lint's job.
+//!
+//! The marker is a `#[doc]` attribute placed after the item's own attributes,
+//! so it shows up as the last paragraph of the item's documentation. A doc
+//! attribute is the one free-text attribute stable Rust keeps through
+//! compilation and writes into crate metadata, which lets the lint read claims
+//! on functions from other crates without any build flags.
+
+mod parse;
+
+use proc_macro::TokenStream;
+use proc_macro2::{TokenStream as TokenStream2, TokenTree};
+use quote::quote;
+
+/// Declares claims about a function or method.
+///
+/// Accepted arguments:
+///
+/// - `pure`: the function has no effects.
+/// - `idempotent`: calling it again with the same arguments is safe.
+/// - `effects(...)`: the effects it may have, from `db_read`, `db_write`,
+///   `fs`, `may_panic`, `network`.
+///
+/// `pure` cannot be combined with a non-empty `effects(...)`.
+#[proc_macro_attribute]
+pub fn warrant(args: TokenStream, item: TokenStream) -> TokenStream {
+    let item = TokenStream2::from(item);
+    match parse::claims(args.into()) {
+        Ok(claims) => {
+            let marker = claims.to_marker();
+            let (attrs, rest) = split_attrs(item);
+            quote! {
+                #attrs
+                #[doc = ""]
+                #[doc = #marker]
+                #rest
+            }
+        }
+        Err(error) => {
+            // Keep the item so one bad claim doesn't cascade into
+            // "cannot find function" errors everywhere it is used.
+            let error = error.to_compile_error();
+            quote! {
+                #error
+                #item
+            }
+        }
+    }
+    .into()
+}
+
+/// Splits an item's tokens into its leading outer attributes and everything
+/// after them, so the marker can go last and not displace the item's own
+/// first doc line as the rustdoc summary.
+fn split_attrs(item: TokenStream2) -> (TokenStream2, TokenStream2) {
+    let mut attrs = Vec::new();
+    let mut tokens = item.into_iter().peekable();
+    while let Some(TokenTree::Punct(punct)) = tokens.peek() {
+        if punct.as_char() != '#' {
+            break;
+        }
+        attrs.extend(tokens.next());
+        attrs.extend(tokens.next());
+    }
+    (attrs.into_iter().collect(), tokens.collect())
+}

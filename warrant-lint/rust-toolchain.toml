@@ -1,0 +1,5 @@
+# Pinned to the nightly that Dylint 6.4 targets. Bump it together with the
+# `dylint_linting` / `dylint_testing` versions in Cargo.toml.
+[toolchain]
+channel = "nightly-2026-10-01"
+components = ["llvm-tools-preview", "rustc-dev"]

@@ -1,0 +1,36 @@
+[package]
+name = "warrant_lint"
+description = "Dylint library that checks Warrant claims"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/johnbros/warrant"
+authors = ["John Brosnihan"]
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# Each UI fixture is an example target so it can depend on `warrant-macros`.
+[[example]]
+name = "pass"
+path = "ui/pass.rs"
+
+[[example]]
+name = "fail"
+path = "ui/fail.rs"
+
+[dependencies]
+dylint_linting = "6.0"
+warrant-core = { path = "../warrant-core" }
+
+[dev-dependencies]
+dylint_testing = "6.0"
+warrant-macros = { path = "../warrant-macros" }
+
+# A Dylint library builds against a pinned nightly, so it cannot share the
+# stable workspace at the repo root.
+[workspace]
+
+[package.metadata.rust-analyzer]
+rustc_private = true
