@@ -3,8 +3,12 @@
 use proc_macro2::TokenStream;
 use syn::meta::ParseNestedMeta;
 use syn::parse::Parser;
-use warrant_core::{Claims, Effect, Property};
+use warrant_core::{Claims, ClaimsBuilder, Property};
 
+/// Reads the attribute's arguments. The grammar's rules live in
+/// `warrant_core::ClaimsBuilder`, shared with the plain-text parser that reads
+/// claims tables; this function only walks the tokens and attaches each
+/// error to the token it is about.
 pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
     if args.is_empty() {
         return Err(syn::Error::new(
@@ -13,8 +17,7 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
         ));
     }
 
-    let mut claims = Claims::default();
-    let mut seen_effects = false;
+    let mut builder = ClaimsBuilder::new();
     let mut pure = None;
 
     let parser = syn::meta::parser(|meta| {
@@ -22,62 +25,30 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
         let name = ident.to_string();
 
         if name == "effects" {
-            if seen_effects {
-                return Err(meta.error("`effects(...)` is given more than once"));
-            }
-            seen_effects = true;
             let fork = meta.input.fork();
             let content;
             syn::parenthesized!(content in fork);
-            if content.is_empty() {
-                return Err(meta.error("`effects()` is empty; write `pure` to declare no effects"));
-            }
+            builder
+                .effects(content.is_empty())
+                .map_err(|error| meta.error(error))?;
             return meta.parse_nested_meta(|inner| {
                 let name = ident_of(&inner)?.to_string();
-                match Effect::from_name(&name) {
-                    Some(effect) => {
-                        if !claims.effects.insert(effect) {
-                            return Err(inner.error(format!("effect `{name}` is listed twice")));
-                        }
-                        Ok(())
-                    }
-                    None if Property::from_name(&name).is_some() => Err(inner.error(format!(
-                        "`{name}` is a property, not an effect; write it outside `effects(...)`"
-                    ))),
-                    None => Err(inner.error(format!(
-                        "unknown effect `{name}`; expected one of: {}",
-                        names(Effect::ALL.map(Effect::name))
-                    ))),
-                }
+                builder.effect(&name).map_err(|error| inner.error(error))?;
+                Ok(())
             });
         }
 
-        match Property::from_name(&name) {
-            Some(property) => {
-                if !claims.properties.insert(property) {
-                    return Err(meta.error(format!("`{name}` is given more than once")));
-                }
-                if property == Property::Pure {
-                    pure = Some(ident.span());
-                }
-                Ok(())
-            }
-            None if Effect::from_name(&name).is_some() => Err(meta.error(format!(
-                "`{name}` is an effect; write it as `effects({name})`"
-            ))),
-            None => Err(meta.error(format!(
-                "unknown claim `{name}`; expected `effects(...)` or one of: {}",
-                names(Property::ALL.map(Property::name))
-            ))),
+        if builder.property(&name).map_err(|error| meta.error(error))? == Property::Pure {
+            pure = Some(ident.span());
         }
+        Ok(())
     });
     parser.parse2(args)?;
 
     // The only contradiction is `pure` with effects; point at `pure`.
-    claims.validate().map_err(|error| {
-        syn::Error::new(pure.unwrap_or_else(proc_macro2::Span::call_site), error)
-    })?;
-    Ok(claims)
+    builder
+        .finish()
+        .map_err(|error| syn::Error::new(pure.unwrap_or_else(proc_macro2::Span::call_site), error))
 }
 
 fn ident_of(meta: &ParseNestedMeta<'_>) -> syn::Result<syn::Ident> {
@@ -85,10 +56,6 @@ fn ident_of(meta: &ParseNestedMeta<'_>) -> syn::Result<syn::Ident> {
         .get_ident()
         .cloned()
         .ok_or_else(|| meta.error("expected a single identifier"))
-}
-
-fn names<const N: usize>(names: [&str; N]) -> String {
-    names.join(", ")
 }
 
 #[cfg(test)]

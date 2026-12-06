@@ -6,9 +6,22 @@
 //! about how a claim is written down.
 //!
 //! It has no dependencies and builds on stable and on the pinned nightly.
+//!
+//! - The vocabulary: [`Effect`], [`Property`], [`Claims`].
+//! - The grammar claims are written in, as an attribute or as text:
+//!   [`ClaimsBuilder`], [`Claims::parse`].
+//! - The marker the macro leaves for the lint: [`Claims::to_marker`],
+//!   [`Claims::from_marker`].
+//! - Tables of claims for code without attributes: [`Table`].
+
+mod grammar;
+mod table;
 
 use std::collections::BTreeSet;
 use std::fmt;
+
+pub use grammar::{ClaimsBuilder, SyntaxError};
+pub use table::{Entry, EntryError, EntryErrorKind, Pattern, PatternError, Table};
 
 /// Something a function does besides returning a value.
 ///

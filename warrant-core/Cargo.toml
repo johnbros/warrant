@@ -1,6 +1,6 @@
 [package]
 name = "warrant-core"
-description = "Claim vocabulary and marker encoding shared by warrant-macros and warrant-lint"
+description = "Claim vocabulary, grammar, marker encoding and claims tables shared by warrant-macros and warrant-lint"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
