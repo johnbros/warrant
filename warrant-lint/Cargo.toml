@@ -28,6 +28,22 @@ path = "ui/std_pass.rs"
 name = "std_fail"
 path = "ui/std_fail.rs"
 
+[[example]]
+name = "traits_pass"
+path = "ui/traits_pass.rs"
+
+[[example]]
+name = "traits_fail"
+path = "ui/traits_fail.rs"
+
+[[example]]
+name = "calls_pass"
+path = "ui/calls_pass.rs"
+
+[[example]]
+name = "calls_fail"
+path = "ui/calls_fail.rs"
+
 # Run with `ui/config.dylint.toml` as the workspace's `dylint.toml`.
 [[example]]
 name = "config"

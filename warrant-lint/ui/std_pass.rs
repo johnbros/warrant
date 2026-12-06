@@ -140,6 +140,28 @@ fn normalized(items: &[Item]) -> Vec<Item> {
     items
 }
 
+// Operators on std types are calls to `std::ops` traits, which the table
+// covers: indexing type by type, arithmetic on the trait.
+#[warrant(pure)]
+fn operators(
+    v: &mut Vec<u32>,
+    map: &BTreeMap<String, u32>,
+    text: &String,
+    queue: &VecDeque<u32>,
+    shared: std::rc::Rc<u32>,
+    a: &BTreeSet<u32>,
+    b: &BTreeSet<u32>,
+) -> (u32, std::time::Duration, String) {
+    v[0] = map["a"] + queue[0] + *shared;
+    let mut s = text[1..].to_owned();
+    s += &text[..1];
+    s = s + "!";
+    let both = a | b;
+    let arr = [1u32, 2, 3];
+    let d = std::time::Duration::from_secs(1) + std::time::Duration::from_millis(v[0] as u64);
+    (arr[1..][0] + both.len() as u32, d * 2, s)
+}
+
 fn main() {
     let items = vec![Item {
         name: " A ".into(),
@@ -154,4 +176,13 @@ fn main() {
     let _ = load("Cargo.toml");
     let _ = ping("127.0.0.1:9");
     let _ = normalized(&items);
+    let _ = operators(
+        &mut vec![1],
+        &BTreeMap::from([("a".to_owned(), 1)]),
+        &"ab".to_owned(),
+        &VecDeque::from([1]),
+        std::rc::Rc::new(1),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+    );
 }

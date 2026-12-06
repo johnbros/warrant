@@ -31,9 +31,11 @@
 #   - Generic functions that call trait methods on their arguments
 #     (`Clone::clone`, `Iterator::map`, `str::parse`, `Vec::sort`) are listed
 #     as `pure` because std's own impls of those traits are. Calls through a
-#     trait resolve to the trait method, so its entry applies to every impl,
-#     including the project's own; checking impls against the trait's claim
-#     is issue #3.
+#     trait resolve to the trait method, so its entry applies to every impl.
+#     The project's own impls are held to it: one without a `#[warrant]` is
+#     checked as if it carried the entry's claims, and one with a `#[warrant]`
+#     must claim no more. Impls in std and other crates are not compiled
+#     here, so the entry vouches for them.
 #
 # Deliberately not listed, so calls to them stay unknown:
 #   - std::io (stdin/stdout/stderr, `print!`/`println!`/`eprintln!`/`dbg!`,
@@ -50,7 +52,7 @@
 #     `RandomState::new`: they seed the hasher from per-process randomness,
 #     so iteration order differs between runs. (Construction through
 #     `Default::default`, `collect` or `unwrap_or_default` resolves to those
-#     trait methods and is not caught; see issue #3.)
+#     trait methods, whose entries vouch for std's impls, and is not caught.)
 
 [warrant_lint.claims]
 
@@ -159,10 +161,65 @@
 "std::cmp::min" = "pure"
 "std::cmp::min_by" = "pure"
 "std::cmp::min_by_key" = "pure"
+# What `#[derive(PartialEq, PartialOrd, Ord, Hash)]` reads an enum's variant
+# with.
+"std::intrinsics::discriminant_value" = "pure"
+
+# --- Operators -------------------------------------------------------------------
+# An operator on a type that overloads it is a call to the trait method:
+# `a + b` calls `Add::add`, `s += "x"` calls `AddAssign::add_assign`. (On
+# numbers they are built in, not calls.) Overflow and division by zero are out
+# of scope for `may_panic`, as for built-in operators, so these are `pure`.
+# Like every trait entry, each binds the project's own impls of the trait.
+"std::ops::Add::add" = "pure"
+"std::ops::AddAssign::add_assign" = "pure"
+"std::ops::BitAnd::bitand" = "pure"
+"std::ops::BitAndAssign::bitand_assign" = "pure"
+"std::ops::BitOr::bitor" = "pure"
+"std::ops::BitOrAssign::bitor_assign" = "pure"
+"std::ops::BitXor::bitxor" = "pure"
+"std::ops::BitXorAssign::bitxor_assign" = "pure"
+"std::ops::Div::div" = "pure"
+"std::ops::DivAssign::div_assign" = "pure"
+"std::ops::Mul::mul" = "pure"
+"std::ops::MulAssign::mul_assign" = "pure"
+"std::ops::Neg::neg" = "pure"
+"std::ops::Not::not" = "pure"
+"std::ops::Rem::rem" = "pure"
+"std::ops::RemAssign::rem_assign" = "pure"
+"std::ops::Shl::shl" = "pure"
+"std::ops::ShlAssign::shl_assign" = "pure"
+"std::ops::Shr::shr" = "pure"
+"std::ops::ShrAssign::shr_assign" = "pure"
+"std::ops::Sub::sub" = "pure"
+"std::ops::SubAssign::sub_assign" = "pure"
+
+# Indexing (`v[i]`, `map[&k]`, `&s[1..]`) calls `Index::index` or
+# `IndexMut::index_mut`, except on a slice or array with a `usize`, where it
+# is built in. An index out of range or a missing key is out of scope for
+# `may_panic`, so std's impls are `pure`. They are listed type by type, not as
+# `std::ops::Index::index`: the usual impl of `Index` in a project panics on a
+# missing key, and a trait entry would bind it to `pure`. Indexing a project's
+# own type is unknown until its impl has a `#[warrant]`.
+"array::index" = "pure"
+"array::index_mut" = "pure"
+"slice::index" = "pure"
+"slice::index_mut" = "pure"
+"str::index" = "pure"
+"str::index_mut" = "pure"
+"std::collections::BTreeMap::index" = "pure"
+"std::collections::HashMap::index" = "pure"
+"std::collections::VecDeque::index" = "pure"
+"std::collections::VecDeque::index_mut" = "pure"
+"std::string::String::index" = "pure"
+"std::string::String::index_mut" = "pure"
+"std::vec::Vec::index" = "pure"
+"std::vec::Vec::index_mut" = "pure"
 
 # --- Memory (safe parts) ---------------------------------------------------------
-# `drop` runs the value's destructor, which Warrant does not track yet
-# (implicit drops are not calls it sees either; issue #3).
+# `drop` runs the value's destructor, which Warrant does not track: implicit
+# drops are not calls it sees, and `std::ops::Drop::drop` is deliberately not
+# listed, so a project's `Drop` impls are not held to any claim.
 "std::mem::align_of" = "pure"
 "std::mem::discriminant" = "pure"
 "std::mem::drop" = "pure"

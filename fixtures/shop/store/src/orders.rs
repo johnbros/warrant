@@ -12,3 +12,10 @@ pub fn place_order(item: u32) -> u32 {
     db::save_order(item, cart.total);
     cart.total
 }
+
+/// Tells someone about an order. Implemented in `app`.
+pub trait Notifier {
+    /// Sends the notification.
+    #[warrant(effects(network))]
+    fn notify(&self, item: u32);
+}

@@ -2,9 +2,11 @@
 //! in `store`, so these checks only work if claims cross the crate boundary.
 
 mod audit;
+mod mailer;
 mod receipt;
 
 use store::cart::Cart;
+use store::orders::Notifier;
 use store::{db, orders, pricing};
 use warrant_macros::warrant;
 
@@ -77,4 +79,5 @@ fn main() {
     let _ = receipt::receipt_lines(&Cart::new());
     let _ = receipt::receipt_sku(1);
     let _ = sku_for(1);
+    mailer::Mailer.notify(1);
 }

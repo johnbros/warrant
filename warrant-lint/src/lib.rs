@@ -9,7 +9,14 @@
 //! A callee declares its claims with `#[warrant(...)]`. Code the user can't
 //! annotate (the standard library, other crates) gets claims from a table
 //! instead; see [`config`] and `std.toml`. A callee with neither is unknown.
-//! It is reported, not assumed pure.
+//! It is reported, not assumed pure. So is a call through a function value
+//! (a function pointer, `dyn Fn`, generic `F: Fn`), whose target can't be
+//! named.
+//!
+//! A call through a trait is checked against the trait method's claims, so
+//! the crate's impls of that trait are held to them too: an impl method with
+//! its own `#[warrant]` must claim no more, and one without is checked as if
+//! it carried the trait method's claims.
 
 #![feature(rustc_private)]
 #![warn(unused_extern_crates)]
@@ -31,11 +38,11 @@ use dylint_linting::{declare_lint, impl_lint_pass};
 use rustc_errors::{Diag, DiagCtxtHandle, Diagnostic, Level};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
-use rustc_hir::{Expr, ExprKind};
+use rustc_hir::{Expr, ExprKind, ImplItem, ImplItemKind, OpaqueTyOrigin};
 use rustc_lint::{LateContext, LateLintPass, LintContext, LintStore};
-use rustc_middle::ty::{self, GenericArgsRef, Ty};
+use rustc_middle::ty::{self, GenericArgsRef, Ty, TypeVisitableExt};
 use rustc_session::Session;
-use rustc_span::Span;
+use rustc_span::{DesugaringKind, Span};
 use warrant_core::{Claims, Effect, Entry};
 
 use crate::config::{Config, Origin};
@@ -46,7 +53,9 @@ declare_lint! {
     /// ### What it does
     ///
     /// Checks that a function with a `#[warrant(...)]` claim only calls
-    /// functions whose declared effects it also declares.
+    /// functions whose declared effects it also declares, and that a trait
+    /// impl method declares no effects the trait method it implements does
+    /// not. An impl method without a claim is held to the trait method's.
     ///
     /// ### Why is this bad?
     ///
@@ -74,7 +83,9 @@ declare_lint! {
     /// ### What it does
     ///
     /// Reports calls from a function with a `#[warrant(...)]` claim to a
-    /// function that has none.
+    /// function that has none, and calls whose target it can't name: through
+    /// a function pointer, `dyn Fn`, generic `F: Fn` or a closure made
+    /// elsewhere, or an `.await` on a future made elsewhere.
     ///
     /// A function has claims if it carries a `#[warrant(...)]` attribute or,
     /// for code outside the crate being checked, if the claims table has an
@@ -96,6 +107,8 @@ declare_lint! {
     /// Checks that a function declared `idempotent` only calls functions that
     /// are safe to call again: ones declared `pure` or `idempotent`, or ones
     /// whose declared effects are all retry-safe (`db_read`, `may_panic`).
+    /// An impl of a trait method declared `idempotent` must be safe to call
+    /// again by the same rule.
     ///
     /// ### Why is this bad?
     ///
@@ -152,30 +165,55 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         }
     }
 
+    fn check_impl_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx ImplItem<'tcx>) {
+        if let ImplItemKind::Fn(..) = item.kind {
+            self.check_conformance(cx, item.owner_id.to_def_id());
+        }
+    }
+
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
-        let Some(call) = call_of(cx, expr) else {
-            return;
-        };
         let Some(body) = cx.enclosing_body else {
             return;
         };
-        // A call inside a closure counts against the function that owns the
-        // closure, so climb to the outermost body owner.
+        // A call inside a closure (or an `async` block) counts against the
+        // function that owns it, so climb to the outermost body owner.
         let owner = cx.tcx.hir_body_owner_def_id(body).to_def_id();
         let caller = cx.tcx.typeck_root_def_id(owner);
 
-        let Some(caller_claims) = claims_of(cx, caller) else {
+        let Some(call) = call_of(cx, expr, caller) else {
+            return;
+        };
+        let Some(governing) = self.governing(cx, caller) else {
             return;
         };
         let caller_name = cx.tcx.def_path_str(caller);
         let site = Site {
             caller,
             caller_name: &caller_name,
-            caller_claims: &caller_claims,
+            caller_claims: &governing.claims,
+            inherited: governing.inherited.as_ref(),
             span: report_span(cx, expr.span),
         };
 
-        let callee = self.resolve(cx, call.def_id, call.self_type(cx));
+        let call = match call {
+            CallKind::Direct(call) => call,
+            CallKind::Value(ty) => {
+                report_value_call(cx, &site, ty);
+                return;
+            }
+        };
+        // `x.await` desugars to `IntoFuture::into_future(x)`, then a loop of
+        // `Future::poll(Pin::new_unchecked(..), get_context(..))`. What runs
+        // is the awaited future, so that is what is checked, once.
+        if expr.span.desugaring_kind() == Some(DesugaringKind::Await) {
+            if Some(call.def_id) == cx.tcx.lang_items().into_future_fn()
+                && let Some(awaited) = call.arg_exprs.first()
+            {
+                self.check_await(cx, &site, awaited);
+            }
+            return;
+        }
+        let callee = self.resolve(cx, call.def_id, Some(call.args), call.self_type(cx));
         check_call(cx, &site, &callee, None);
 
         // A table entry vouches for the function it names, not for functions
@@ -191,11 +229,140 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
 }
 
 impl Warrant {
-    /// Finds the claims of `def_id`. `self_ty` is, for a trait method, the
-    /// type it is called on.
+    /// The claims the body of `def_id` is checked against, if any: its own
+    /// `#[warrant]`, or, for a trait impl method without one, the claims on
+    /// the trait method it implements.
     ///
-    /// A `#[warrant]` claim on the function itself always wins. Otherwise,
-    /// for a function outside the crate being checked, the claims table is
+    /// Callers that reach the impl through the trait were checked against the
+    /// trait method's claims, so an impl that says nothing is held to them,
+    /// exactly as if it had repeated them in its own attribute.
+    fn governing<'a>(&'a self, cx: &LateContext<'_>, def_id: DefId) -> Option<Governing<'a>> {
+        if let Some(claims) = claims_of(cx, def_id) {
+            return Some(Governing {
+                claims,
+                inherited: None,
+            });
+        }
+        let trait_fn = cx.tcx.trait_item_of(def_id)?;
+        let bound = self.resolve(cx, trait_fn, None, None);
+        let (claims, _) = bound.claims.as_ref()?;
+        Some(Governing {
+            claims: claims.clone().into_owned(),
+            inherited: Some(bound),
+        })
+    }
+
+    /// Checks that a trait impl method with its own `#[warrant]` claims no
+    /// more than the trait method it implements. (One without a claim is
+    /// held to the trait method's claims instead; see [`Self::governing`].)
+    fn check_conformance(&self, cx: &LateContext<'_>, impl_fn: DefId) {
+        let tcx = cx.tcx;
+        let Some(claims) = claims_of(cx, impl_fn) else {
+            return;
+        };
+        let Some(trait_fn) = tcx.trait_item_of(impl_fn) else {
+            return;
+        };
+        let bound = self.resolve(cx, trait_fn, None, None);
+        let Some((bound_claims, source)) = &bound.claims else {
+            // A trait method with no claims promises callers nothing, and
+            // callers through it are already told its effects are unknown.
+            return;
+        };
+        let excess = claims.excess_over(bound_claims);
+        if excess.is_empty() {
+            return;
+        }
+
+        let name = tcx.def_path_str(impl_fn);
+        let trait_name = &bound.name;
+        let mut span_notes = Vec::new();
+        let mut notes = Vec::new();
+        match source {
+            Source::Marker => span_notes.push((
+                tcx.def_span(bound.def_id),
+                format!("`{trait_name}` is declared here"),
+            )),
+            Source::Table(entry) => notes.push(format!(
+                "the claims on `{trait_name}` come from {}: `{entry}`",
+                entry.source
+            )),
+        }
+        notes.push(format!(
+            "calls through the trait are checked against the claims on `{trait_name}`, so \
+             every implementation must keep within them"
+        ));
+        let widen = match source {
+            Source::Marker => format!("widen the claim on `{trait_name}`"),
+            Source::Table(_) => format!(
+                "declare the claims every implementation may have under `\"{trait_name}\"` in \
+                 `dylint.toml`"
+            ),
+        };
+        let span = tcx.def_span(impl_fn);
+
+        if !excess.effects.is_empty() {
+            let effects = list_effects(&excess.effects);
+            let message = if bound_claims.is_pure() {
+                format!(
+                    "`{name}` declares {effects}, but implements `{trait_name}`, which is `pure`"
+                )
+            } else {
+                format!(
+                    "`{name}` declares {effects} that `{trait_name}`, the trait method it \
+                     implements, does not"
+                )
+            };
+            cx.emit_span_lint(
+                WARRANT_EFFECTS,
+                span,
+                ClaimDiag {
+                    message,
+                    span_notes: span_notes.clone(),
+                    notes: notes.clone(),
+                    help: Some(format!(
+                        "move the effect out of this implementation (an inherent method can have \
+                         a claim of its own), or {widen}; every caller through the trait must \
+                         then declare it"
+                    )),
+                },
+            );
+        }
+        if !excess.retry_hazards.is_empty() {
+            let mut notes = notes;
+            let pronoun = pronoun(&excess.retry_hazards);
+            notes.push(format!(
+                "`{name}` has {} and is not declared `idempotent`, so a retry may repeat {pronoun}",
+                list_effects(&excess.retry_hazards)
+            ));
+            cx.emit_span_lint(
+                WARRANT_IDEMPOTENT,
+                span,
+                ClaimDiag {
+                    message: format!(
+                        "`{name}` implements `{trait_name}`, which is `idempotent`, but is not \
+                         declared `idempotent` itself"
+                    ),
+                    span_notes,
+                    notes,
+                    help: Some(format!(
+                        "if repeating `{name}` is harmless, declare it `idempotent`; otherwise it \
+                         breaks the promise callers of `{trait_name}` rely on"
+                    )),
+                },
+            );
+        }
+    }
+
+    /// Finds the claims of `def_id`, called with generic arguments `args`.
+    /// `self_ty` is, for a trait method, the type it is called on.
+    ///
+    /// A `#[warrant]` claim always wins: first one on the impl method a trait
+    /// method call resolves to, if the type is known here
+    /// (`order.clone()` on a local `Order`), then one on the function or
+    /// trait method itself. An impl method without one is held to the trait
+    /// method's claims, so falling back to them is sound. Otherwise, for a
+    /// function outside the crate being checked, the claims table is
     /// consulted. A trait method called on a concrete foreign type is first
     /// looked up under that type (`std::fs::File::read_to_string`), then
     /// under the trait (`std::io::Read::read_to_string`).
@@ -203,15 +370,29 @@ impl Warrant {
         &'a self,
         cx: &LateContext<'tcx>,
         def_id: DefId,
+        args: Option<GenericArgsRef<'tcx>>,
         self_ty: Option<Ty<'tcx>>,
     ) -> Callee<'a> {
         let tcx = cx.tcx;
+        let impl_fn = args.and_then(|args| impl_of_call(cx, def_id, args));
+        if let Some(impl_fn) = impl_fn
+            && let Some(claims) = claims_of(cx, impl_fn)
+        {
+            return Callee {
+                def_id: impl_fn,
+                name: tcx.def_path_str(impl_fn),
+                claims: Some((Cow::Owned(claims), Source::Marker)),
+                keys: Vec::new(),
+                impl_fn: None,
+            };
+        }
         if let Some(claims) = claims_of(cx, def_id) {
             return Callee {
                 def_id,
                 name: tcx.def_path_str(def_id),
                 claims: Some((Cow::Owned(claims), Source::Marker)),
                 keys: Vec::new(),
+                impl_fn,
             };
         }
         // Local code is annotated, not tabled.
@@ -221,6 +402,7 @@ impl Warrant {
                 name: tcx.def_path_str(def_id),
                 claims: None,
                 keys: Vec::new(),
+                impl_fn,
             };
         }
 
@@ -237,6 +419,7 @@ impl Warrant {
                     name: key.clone(),
                     claims: Some((Cow::Borrowed(&entry.claims), Source::Table(entry))),
                     keys: Vec::new(),
+                    impl_fn,
                 };
             }
         }
@@ -245,7 +428,71 @@ impl Warrant {
             name: path.clone().unwrap_or_else(|| tcx.def_path_str(def_id)),
             claims: None,
             keys: [path, typed].into_iter().flatten().collect(),
+            impl_fn,
         }
+    }
+
+    /// Checks `awaited.await`.
+    ///
+    /// A future returned by a named function (an `async fn`, or one returning
+    /// `impl Future`) was made by a call in this function body, which has
+    /// been checked, and that function's claims cover what its future does.
+    /// An `async` block written in this function has had its body checked
+    /// as part of it. Any other future was made elsewhere: what polling it
+    /// does is looked up as `Future::poll` for its type, and is unknown
+    /// unless that has claims.
+    fn check_await<'tcx>(&self, cx: &LateContext<'tcx>, site: &Site<'_>, awaited: &Expr<'tcx>) {
+        let tcx = cx.tcx;
+        let ty = cx.typeck_results().expr_ty(awaited);
+        match *ty.kind() {
+            ty::Coroutine(def_id, _) if tcx.typeck_root_def_id(def_id) == site.caller => return,
+            ty::Alias(
+                _,
+                ty::AliasTy {
+                    kind: ty::AliasTyKind::Opaque { def_id },
+                    ..
+                },
+            ) if matches!(
+                tcx.opaque_ty_origin(def_id),
+                OpaqueTyOrigin::FnReturn { .. } | OpaqueTyOrigin::AsyncFn { .. }
+            ) =>
+            {
+                return;
+            }
+            _ => {}
+        }
+        let Some(poll) = tcx.lang_items().future_poll_fn() else {
+            return;
+        };
+        let callee = self.resolve(cx, poll, Some(tcx.mk_args(&[ty.into()])), Some(ty));
+        if callee.claims.is_some() {
+            check_call(cx, site, &callee, None);
+            return;
+        }
+        let mut context = inherited_context(cx, site);
+        context.notes.push(
+            "a future returned by a named function, or an `async` block written in the same \
+             function, is checked where it is made; this one was made elsewhere, so what it \
+             does when polled is unknown"
+                .into(),
+        );
+        cx.emit_span_lint(
+            WARRANT_UNKNOWN_CALLEE,
+            site.span,
+            ClaimDiag {
+                message: format!(
+                    "`{}` awaits a future of type `{ty}`, whose effects are unknown",
+                    site.caller_name
+                ),
+                span_notes: context.span_notes,
+                notes: context.notes,
+                help: Some(
+                    "await the call that makes the future in this function, or, once you have \
+                     checked every future this can be, allow `warrant_unknown_callee` here"
+                        .into(),
+                ),
+            },
+        );
     }
 
     /// Checks an argument passed to a function whose claims come from the
@@ -262,7 +509,11 @@ impl Warrant {
         let opaque = match *ty.kind() {
             // A named function: check it as if it were called here.
             ty::FnDef(def_id, args) => {
-                let passed = self.resolve(cx, def_id, self_type(cx, def_id, args.skip_binder()));
+                if !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) {
+                    return; // A tuple struct or variant constructor.
+                }
+                let args = args.skip_binder();
+                let passed = self.resolve(cx, def_id, Some(args), self_type(cx, def_id, args));
                 let site = Site {
                     span: report_span(cx, arg.span),
                     ..*site
@@ -272,7 +523,9 @@ impl Warrant {
             }
             ty::FnPtr(..) => true,
             // A closure defined in this function has had its body checked.
-            ty::Closure(def_id, _) => tcx.typeck_root_def_id(def_id) != site.caller,
+            ty::Closure(def_id, _) | ty::CoroutineClosure(def_id, _) => {
+                tcx.typeck_root_def_id(def_id) != site.caller
+            }
             ty::Dynamic(predicates, ..) => predicates
                 .principal_def_id()
                 .is_some_and(|trait_id| tcx.is_fn_trait(trait_id)),
@@ -296,6 +549,12 @@ impl Warrant {
             _ => false,
         };
         if opaque {
+            let mut context = inherited_context(cx, site);
+            context.notes.push(format!(
+                "what the function value does is unknown, so this call cannot be checked; the \
+                 claims on `{}` don't cover what it is given",
+                outer.name
+            ));
             cx.emit_span_lint(
                 WARRANT_UNKNOWN_CALLEE,
                 report_span(cx, arg.span),
@@ -304,17 +563,21 @@ impl Warrant {
                         "`{}` passes a function value to `{}`, which may call it",
                         site.caller_name, outer.name
                     ),
-                    span_note: None,
-                    notes: vec![format!(
-                        "what the function value does is unknown, so this call cannot be \
-                         checked; the claims on `{}` don't cover what it is given",
-                        outer.name
-                    )],
+                    span_notes: context.span_notes,
+                    notes: context.notes,
                     help: None,
                 },
             );
         }
     }
+}
+
+/// The claims a function's body is checked against.
+struct Governing<'a> {
+    claims: Claims,
+    /// For a trait impl method with no `#[warrant]` of its own, the trait
+    /// method whose claims it is held to.
+    inherited: Option<Callee<'a>>,
 }
 
 /// A call from a function with claims, as seen from the caller.
@@ -324,18 +587,25 @@ struct Site<'a> {
     /// Path of the calling function.
     caller_name: &'a str,
     caller_claims: &'a Claims,
+    /// Set when `caller_claims` are inherited from this trait method.
+    inherited: Option<&'a Callee<'a>>,
     /// Where to report: the call, or the outermost macro call it came from.
     span: Span,
 }
 
 /// A called function and what is known about it.
 struct Callee<'a> {
+    /// The function whose claims these are: the function called, or the impl
+    /// method a trait method call resolves to if that has claims of its own.
     def_id: DefId,
     /// How diagnostics name it: its path, or the table key that matched.
     name: String,
     claims: Option<(Cow<'a, Claims>, Source<'a>)>,
     /// For an unknown foreign function, the table keys that would cover it.
     keys: Vec<String>,
+    /// For a trait method call whose impl is known here, that impl method,
+    /// when its claims were not used.
+    impl_fn: Option<DefId>,
 }
 
 /// Where a callee's claims come from.
@@ -353,108 +623,149 @@ fn check_call(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, passed
         report_unknown(cx, site, callee, passed_to);
         return;
     };
-    let mut notes = Vec::new();
+    let mut context = inherited_context(cx, site);
     if let Some(outer) = passed_to {
-        notes.push(format!(
+        context.notes.push(format!(
             "`{}` is passed to `{outer}`, which may call it",
             callee.name
         ));
     }
-    let span_note = match source {
-        Source::Marker => Some((
+    match source {
+        Source::Marker => context.span_notes.push((
             cx.tcx.def_span(callee.def_id),
             format!("`{}` is declared here", callee.name),
         )),
-        Source::Table(entry) => {
-            notes.push(format!(
-                "the claims on `{}` come from {}: `{entry}`",
-                callee.name, entry.source
-            ));
-            None
-        }
-    };
-    let context = Context { span_note, notes };
+        Source::Table(entry) => context.notes.push(format!(
+            "the claims on `{}` come from {}: `{entry}`",
+            callee.name, entry.source
+        )),
+    }
 
     // The two checks are independent, so one call can fail both. Each is
     // reported under its own lint, so either can be allowed on its own.
-    check_effects(cx, site, callee, callee_claims, &context);
-    if site.caller_claims.is_idempotent() {
-        check_idempotent(cx, site, callee, callee_claims, &context);
-    }
+    let excess = callee_claims.excess_over(site.caller_claims);
+    check_effects(cx, site, callee, &excess.effects, &context);
+    check_idempotent(cx, site, callee, &excess.retry_hazards, &context);
 }
 
-/// What every diagnostic about one callee says about where its claims came
-/// from.
+/// What every diagnostic about one call says about where the claims involved
+/// came from.
+#[derive(Default)]
 struct Context {
-    span_note: Option<(Span, String)>,
+    span_notes: Vec<(Span, String)>,
     notes: Vec<String>,
 }
 
-/// Reports `call` if the callee declares effects the caller does not.
+/// For a caller held to its trait method's claims, says so and where those
+/// claims come from.
+fn inherited_context(cx: &LateContext<'_>, site: &Site<'_>) -> Context {
+    let mut context = Context::default();
+    let Some(trait_fn) = site.inherited else {
+        return context;
+    };
+    let caller = site.caller_name;
+    let name = &trait_fn.name;
+    let why = format!(
+        "`{caller}` has no `#[warrant]` of its own, so it is held to the claims on `{name}`, \
+         the trait method it implements: calls through the trait were checked against them"
+    );
+    match &trait_fn.claims {
+        Some((_, Source::Marker)) => {
+            context
+                .span_notes
+                .push((cx.tcx.def_span(trait_fn.def_id), why));
+        }
+        Some((_, Source::Table(entry))) => {
+            context.notes.push(why);
+            context.notes.push(format!(
+                "the claims on `{name}` come from {}: `{entry}`",
+                entry.source
+            ));
+        }
+        None => {}
+    }
+    context
+}
+
+/// How diagnostics describe the caller's claim: "is declared `pure`", or,
+/// for a caller held to its trait method's claims, "implements `T::f`,
+/// which is `pure`,".
+fn caller_is(site: &Site<'_>, property: &str) -> String {
+    match site.inherited {
+        None => format!("is declared `{property}`"),
+        Some(trait_fn) => format!("implements `{}`, which is `{property}`,", trait_fn.name),
+    }
+}
+
+/// Reports a call to a callee with effects the caller does not declare.
 fn check_effects(
     cx: &LateContext<'_>,
     site: &Site<'_>,
     callee: &Callee<'_>,
-    callee_claims: &Claims,
+    undeclared: &[Effect],
     context: &Context,
 ) {
-    let undeclared: Vec<Effect> = callee_claims
-        .effects
-        .difference(&site.caller_claims.effects)
-        .copied()
-        .collect();
     if undeclared.is_empty() {
         return;
     }
     let caller = site.caller_name;
     let callee = &callee.name;
-    let effects = list_effects(&undeclared);
-    let message = if site.caller_claims.is_pure() {
-        format!("`{caller}` is declared `pure` but calls `{callee}`, which has {effects}")
-    } else {
-        format!("`{caller}` calls `{callee}`, which has {effects} that `{caller}` does not declare")
+    let effects = list_effects(undeclared);
+    let message = match (site.caller_claims.is_pure(), site.inherited) {
+        (true, _) => format!(
+            "`{caller}` {} but calls `{callee}`, which has {effects}",
+            caller_is(site, "pure")
+        ),
+        (false, None) => format!(
+            "`{caller}` calls `{callee}`, which has {effects} that `{caller}` does not declare"
+        ),
+        (false, Some(trait_fn)) => format!(
+            "`{caller}` calls `{callee}`, which has {effects} that `{}`, the trait method it \
+             implements, does not declare",
+            trait_fn.name
+        ),
     };
     cx.emit_span_lint(
         WARRANT_EFFECTS,
         site.span,
         ClaimDiag {
             message,
-            span_note: context.span_note.clone(),
+            span_notes: context.span_notes.clone(),
             notes: context.notes.clone(),
             help: None,
         },
     );
 }
 
-/// Reports `call`, made from an `idempotent` function, if the callee is not
-/// safe to call again. The rule itself lives in `warrant-core`.
+/// Reports a call, made from an `idempotent` function, to a callee that is
+/// not safe to call again. The rule itself lives in `warrant-core`.
 fn check_idempotent(
     cx: &LateContext<'_>,
     site: &Site<'_>,
     callee: &Callee<'_>,
-    callee_claims: &Claims,
+    hazards: &[Effect],
     context: &Context,
 ) {
-    let hazards = callee_claims.retry_hazards();
     if hazards.is_empty() {
         return;
     }
     let caller = site.caller_name;
     let callee = &callee.name;
-    let pronoun = if hazards.len() == 1 { "it" } else { "them" };
     let mut notes = context.notes.clone();
     notes.push(format!(
-        "`{callee}` has {} and is not declared `idempotent`, so a retry may repeat {pronoun}",
-        list_effects(&hazards)
+        "`{callee}` has {} and is not declared `idempotent`, so a retry may repeat {}",
+        list_effects(hazards),
+        pronoun(hazards)
     ));
     cx.emit_span_lint(
         WARRANT_IDEMPOTENT,
         site.span,
         ClaimDiag {
             message: format!(
-                "`{caller}` is declared `idempotent` but calls `{callee}`, which is not"
+                "`{caller}` {} but calls `{callee}`, which is not",
+                caller_is(site, "idempotent")
             ),
-            span_note: context.span_note.clone(),
+            span_notes: context.span_notes.clone(),
             notes,
             help: None,
         },
@@ -470,17 +781,39 @@ fn report_unknown(
 ) {
     let caller = site.caller_name;
     let name = &callee.name;
-    let mut notes = Vec::new();
+    let mut context = inherited_context(cx, site);
     if let Some(outer) = passed_to {
-        notes.push(format!(
+        context.notes.push(format!(
             "`{name}` is passed to `{outer}`, which may call it"
         ));
     }
-    notes.push("its effects are unknown, so this call cannot be checked".into());
+    context
+        .notes
+        .push("its effects are unknown, so this call cannot be checked".into());
+    let local_impl = callee.impl_fn.filter(|impl_fn| impl_fn.is_local());
     let (message, help) = if callee.def_id.is_local() {
+        let help = match local_impl {
+            Some(impl_fn) => format!(
+                "add a `#[warrant(...)]` claim to `{name}`, which every implementation must then \
+                 keep to, or to `{}`",
+                cx.tcx.def_path_str(impl_fn)
+            ),
+            None => format!("add a `#[warrant(...)]` claim to `{name}`"),
+        };
         (
             format!("`{caller}` calls `{name}`, which has no `#[warrant]` claim"),
-            format!("add a `#[warrant(...)]` claim to `{name}`"),
+            help,
+        )
+    } else if let Some(impl_fn) = local_impl {
+        // A trait from elsewhere with no claims, implemented here: the impl
+        // is what the user can annotate.
+        let impl_name = cx.tcx.def_path_str(impl_fn);
+        (
+            format!(
+                "`{caller}` calls `{impl_name}`, which has no `#[warrant]` claim, and `{name}`, \
+                 the trait method it implements, has no table entry"
+            ),
+            format!("add a `#[warrant(...)]` claim to `{impl_name}`"),
         )
     } else {
         let mut help = if paths::is_std(cx.tcx, callee.def_id) {
@@ -508,9 +841,39 @@ fn report_unknown(
         site.span,
         ClaimDiag {
             message,
-            span_note: None,
-            notes,
+            span_notes: context.span_notes,
+            notes: context.notes,
             help: Some(help),
+        },
+    );
+}
+
+/// Reports a call through a function value: a function pointer, a `dyn Fn`,
+/// a generic `F: Fn`, or a closure made somewhere else. Which function runs
+/// is decided at run time, so its effects are unknown.
+fn report_value_call(cx: &LateContext<'_>, site: &Site<'_>, ty: Ty<'_>) {
+    let mut context = inherited_context(cx, site);
+    context.notes.push(
+        "only calls to a named function or method, or to a closure written in the same \
+         function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure \
+         made elsewhere could be any function"
+            .into(),
+    );
+    cx.emit_span_lint(
+        WARRANT_UNKNOWN_CALLEE,
+        site.span,
+        ClaimDiag {
+            message: format!(
+                "`{}` calls a function value of type `{ty}`, whose effects are unknown",
+                site.caller_name
+            ),
+            span_notes: context.span_notes,
+            notes: context.notes,
+            help: Some(
+                "call a function with a `#[warrant(...)]` claim by name instead, or, once you \
+                 have checked every function this can be, allow `warrant_unknown_callee` here"
+                    .into(),
+            ),
         },
     );
 }
@@ -530,11 +893,16 @@ fn list_effects(effects: &[Effect]) -> String {
     format!("{noun} {names}")
 }
 
-/// One Warrant diagnostic: a message, an optional note pointing at another
-/// span, notes, and an optional help.
+/// "it" or "them", for a list of effects.
+fn pronoun(effects: &[Effect]) -> &'static str {
+    if effects.len() == 1 { "it" } else { "them" }
+}
+
+/// One Warrant diagnostic: a message, notes pointing at other spans, notes,
+/// and an optional help.
 struct ClaimDiag {
     message: String,
-    span_note: Option<(Span, String)>,
+    span_notes: Vec<(Span, String)>,
     notes: Vec<String>,
     help: Option<String>,
 }
@@ -542,7 +910,7 @@ struct ClaimDiag {
 impl<'a> Diagnostic<'a> for ClaimDiag {
     fn into_diag(self, dcx: DiagCtxtHandle<'a>, level: Level) -> Diag<'a> {
         let mut diag = Diag::new(dcx, level, self.message);
-        if let Some((span, note)) = self.span_note {
+        for (span, note) in self.span_notes {
             diag.span_note(span, note);
         }
         for note in self.notes {
@@ -555,40 +923,90 @@ impl<'a> Diagnostic<'a> for ClaimDiag {
     }
 }
 
+/// What a call expression calls.
+enum CallKind<'tcx> {
+    /// A function or method the lint can name.
+    Direct(Call<'tcx>),
+    /// A function value of this type: which function runs is not known here.
+    Value(Ty<'tcx>),
+}
+
 /// A direct call: the function called, its generic arguments, and the
-/// expressions passed to it (receiver first, for a method call).
+/// expressions passed to it (receiver first, for a method call; operands,
+/// for an operator).
 struct Call<'tcx> {
     def_id: DefId,
     args: GenericArgsRef<'tcx>,
     arg_exprs: Vec<&'tcx Expr<'tcx>>,
 }
 
-/// The function or method a call expression resolves to, if it is a direct
-/// call. Calls through function pointers and closure values resolve to
-/// nothing here.
-fn call_of<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) -> Option<Call<'tcx>> {
+/// What `expr` calls, if it is a call made in the body of `caller`.
+///
+/// That is a call to a named function or method, an operator on a type that
+/// overloads it (`a + b` calls `Add::add`, `v[i]` calls `Index::index`), or
+/// a call through a function value. Calls to constructors (`Some(x)`) and to
+/// closures written in `caller`, whose bodies are checked as part of it, are
+/// not calls here.
+fn call_of<'tcx>(
+    cx: &LateContext<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    caller: DefId,
+) -> Option<CallKind<'tcx>> {
     let typeck = cx.typeck_results();
+    let call = |def_id, args, arg_exprs| {
+        Some(CallKind::Direct(Call {
+            def_id,
+            args,
+            arg_exprs,
+        }))
+    };
     match expr.kind {
         ExprKind::Call(callee, args) => {
-            let ExprKind::Path(ref qpath) = callee.kind else {
-                return None;
-            };
-            let Res::Def(DefKind::Fn | DefKind::AssocFn, def_id) =
-                cx.qpath_res(qpath, callee.hir_id)
-            else {
-                return None;
-            };
-            Some(Call {
-                def_id,
-                args: typeck.node_args(callee.hir_id),
-                arg_exprs: args.iter().collect(),
-            })
+            let arg_exprs = args.iter().collect();
+            if let ExprKind::Path(ref qpath) = callee.kind {
+                match cx.qpath_res(qpath, callee.hir_id) {
+                    Res::Def(DefKind::Fn | DefKind::AssocFn, def_id) => {
+                        return call(def_id, typeck.node_args(callee.hir_id), arg_exprs);
+                    }
+                    Res::Def(DefKind::Ctor(..), _) | Res::SelfCtor(_) => return None,
+                    // A local, a static, a const: look at its type.
+                    _ => {}
+                }
+            }
+            let ty = typeck.expr_ty(callee);
+            match *ty.peel_refs().kind() {
+                // `let f = save; f(1)` calls `save`.
+                ty::FnDef(def_id, args) => match cx.tcx.def_kind(def_id) {
+                    DefKind::Fn | DefKind::AssocFn => call(def_id, args.skip_binder(), arg_exprs),
+                    _ => None,
+                },
+                ty::Closure(def_id, _) | ty::CoroutineClosure(def_id, _)
+                    if cx.tcx.typeck_root_def_id(def_id) == caller =>
+                {
+                    None
+                }
+                _ => Some(CallKind::Value(ty)),
+            }
         }
-        ExprKind::MethodCall(_, receiver, args, _) => Some(Call {
-            def_id: typeck.type_dependent_def_id(expr.hir_id)?,
-            args: typeck.node_args(expr.hir_id),
-            arg_exprs: std::iter::once(receiver).chain(args).collect(),
-        }),
+        ExprKind::MethodCall(_, receiver, args, _) => call(
+            typeck.type_dependent_def_id(expr.hir_id)?,
+            typeck.node_args(expr.hir_id),
+            std::iter::once(receiver).chain(args).collect(),
+        ),
+        // rustc records a method only for an operator it did not build in,
+        // so arithmetic on numbers and indexing a slice are not calls.
+        ExprKind::Binary(_, lhs, rhs)
+        | ExprKind::AssignOp(_, lhs, rhs)
+        | ExprKind::Index(lhs, rhs, _) => call(
+            typeck.type_dependent_def_id(expr.hir_id)?,
+            typeck.node_args(expr.hir_id),
+            vec![lhs, rhs],
+        ),
+        ExprKind::Unary(_, operand) => call(
+            typeck.type_dependent_def_id(expr.hir_id)?,
+            typeck.node_args(expr.hir_id),
+            vec![operand],
+        ),
         _ => None,
     }
 }
@@ -623,6 +1041,34 @@ fn self_type<'tcx>(
     Some(args.first()?.as_type()?.peel_refs())
 }
 
+/// For a call to trait method `def_id` with generic arguments `args`, the
+/// impl method that runs, when the type is known here. `None` for a call
+/// through `dyn Trait` or a generic `T: Trait`, for a default method the
+/// impl does not override, and for impls rustc builds itself.
+fn impl_of_call<'tcx>(
+    cx: &LateContext<'tcx>,
+    def_id: DefId,
+    args: GenericArgsRef<'tcx>,
+) -> Option<DefId> {
+    let tcx = cx.tcx;
+    // Calls a `for` loop desugars to record no generic arguments.
+    if !is_trait_method(cx, def_id)
+        || args.len() != tcx.generics_of(def_id).count()
+        || args.has_escaping_bound_vars()
+    {
+        return None;
+    }
+    let typing_env = cx.typing_env();
+    let args = tcx
+        .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new_wip(args))
+        .ok()?;
+    let instance = ty::Instance::try_resolve(tcx, typing_env, def_id, args).ok()??;
+    match instance.def {
+        ty::InstanceKind::Item(impl_fn) if impl_fn != def_id => Some(impl_fn),
+        _ => None,
+    }
+}
+
 fn is_trait_method(cx: &LateContext<'_>, def_id: DefId) -> bool {
     cx.tcx.def_kind(def_id) == DefKind::AssocFn
         && cx.tcx.def_kind(cx.tcx.parent(def_id)) == DefKind::Trait
@@ -630,8 +1076,9 @@ fn is_trait_method(cx: &LateContext<'_>, def_id: DefId) -> bool {
 
 /// Where to report a call. A call written in the source is reported where it
 /// is. A call that a macro from another crate produced (`panic!`, `format!`,
-/// `?`) has no source of its own, and rustc would drop a lint reported
-/// inside it, so it is reported at the macro call in the user's code.
+/// `?`, a `#[derive]`) has no source of its own, and rustc would drop a lint
+/// reported inside it, so it is reported at the macro call in the user's
+/// code.
 fn report_span(cx: &LateContext<'_>, span: Span) -> Span {
     if span.in_external_macro(cx.sess().source_map()) {
         span.source_callsite()
@@ -664,7 +1111,16 @@ mod tests {
     /// Fixtures that run with no `dylint.toml`: the built-in table only.
     #[test]
     fn ui() {
-        for example in ["pass", "fail", "std_pass", "std_fail"] {
+        for example in [
+            "pass",
+            "fail",
+            "std_pass",
+            "std_fail",
+            "traits_pass",
+            "traits_fail",
+            "calls_pass",
+            "calls_fail",
+        ] {
             Test::example(NAME, example).run();
         }
     }

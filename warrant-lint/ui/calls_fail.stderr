@@ -1,0 +1,192 @@
+warning: `calls_a_pointer` calls a function value of type `fn(u32)`, whose effects are unknown
+  --> $DIR/calls_fail.rs:16:5
+   |
+LL |     f(id);
+   |     ^^^^^
+   |
+   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unknown_callee` here
+   = note: `#[warn(warrant_unknown_callee)]` on by default
+
+warning: `calls_a_generic` calls a function value of type `F`, whose effects are unknown
+  --> $DIR/calls_fail.rs:21:5
+   |
+LL |     f(1);
+   |     ^^^^
+   |
+   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unknown_callee` here
+
+warning: `calls_impl_fn` calls a function value of type `impl FnOnce(u32)`, whose effects are unknown
+  --> $DIR/calls_fail.rs:26:5
+   |
+LL |     f(1);
+   |     ^^^^
+   |
+   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unknown_callee` here
+
+warning: `calls_dyn` calls a function value of type `&dyn std::ops::Fn(u32)`, whose effects are unknown
+  --> $DIR/calls_fail.rs:31:5
+   |
+LL |     f(1);
+   |     ^^^^
+   |
+   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unknown_callee` here
+
+warning: `Hooks::fire` calls a function value of type `std::boxed::Box<dyn std::ops::Fn(u32)>`, whose effects are unknown
+  --> $DIR/calls_fail.rs:41:9
+   |
+LL |         (self.on_save)(id);
+   |         ^^^^^^^^^^^^^^^^^^
+   |
+   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unknown_callee` here
+
+warning: `calls_a_returned_closure` calls `make_saver`, which has no `#[warrant]` claim
+  --> $DIR/calls_fail.rs:51:13
+   |
+LL |     let f = make_saver();
+   |             ^^^^^^^^^^^^
+   |
+   = note: its effects are unknown, so this call cannot be checked
+   = help: add a `#[warrant(...)]` claim to `make_saver`
+
+warning: `calls_a_returned_closure` calls a function value of type `impl Fn(u32)`, whose effects are unknown
+  --> $DIR/calls_fail.rs:52:5
+   |
+LL |     f(1);
+   |     ^^^^
+   |
+   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unknown_callee` here
+
+error: `calls_a_named_function_through_a_local` is declared `pure` but calls `save`, which has effect `db_write`
+  --> $DIR/calls_fail.rs:59:5
+   |
+LL |     f(1);
+   |     ^^^^
+   |
+note: `save` is declared here
+  --> $DIR/calls_fail.rs:8:1
+   |
+LL | fn save(id: u32) {
+   | ^^^^^^^^^^^^^^^^
+   = note: `#[deny(warrant_effects)]` on by default
+
+warning: `apply` calls a function value of type `fn(u32)`, whose effects are unknown
+  --> $DIR/calls_fail.rs:66:5
+   |
+LL |     f(id);
+   |     ^^^^^
+   |
+   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unknown_callee` here
+
+error: `saves_in_for_each` is declared `pure` but calls `save`, which has effect `db_write`
+  --> $DIR/calls_fail.rs:78:30
+   |
+LL |     ids.iter().for_each(|id| save(*id));
+   |                              ^^^^^^^^^
+   |
+note: `save` is declared here
+  --> $DIR/calls_fail.rs:8:1
+   |
+LL | fn save(id: u32) {
+   | ^^^^^^^^^^^^^^^^
+
+error: `saves_in_map` is declared `pure` but calls `save`, which has effect `db_write`
+  --> $DIR/calls_fail.rs:83:25
+   |
+LL |     ids.iter().map(|id| save(*id)).collect()
+   |                         ^^^^^^^^^
+   |
+note: `save` is declared here
+  --> $DIR/calls_fail.rs:8:1
+   |
+LL | fn save(id: u32) {
+   | ^^^^^^^^^^^^^^^^
+
+error: `saves_through_a_local_macro` is declared `pure` but calls `save`, which has effect `db_write`
+  --> $DIR/calls_fail.rs:92:9
+   |
+LL | macro_rules! persist {
+LL |     ($id:expr) => {
+LL |         save($id)
+   |         ^^^^^^^^^
+...
+LL |     persist!(id);
+   |     ------------ in this macro invocation
+   |
+note: `save` is declared here
+  --> $DIR/calls_fail.rs:8:1
+   |
+LL | fn save(id: u32) {
+   | ^^^^^^^^^^^^^^^^
+
+error: `saves_inside_vec` is declared `pure` but calls `save`, which has effect `db_write`
+  --> $DIR/calls_fail.rs:105:10
+   |
+LL |     vec![save(id)]
+   |          ^^^^^^^^
+   |
+note: `save` is declared here
+  --> $DIR/calls_fail.rs:8:1
+   |
+LL | fn save(id: u32) {
+   | ^^^^^^^^^^^^^^^^
+
+warning: `calls_ffi` calls `abs`, which has no `#[warrant]` claim
+  --> $DIR/calls_fail.rs:116:14
+   |
+LL |     unsafe { abs(x) }
+   |              ^^^^^^
+   |
+   = note: its effects are unknown, so this call cannot be checked
+   = help: add a `#[warrant(...)]` claim to `abs`
+
+error: `saves_async` is declared `pure` but calls `save`, which has effect `db_write`
+  --> $DIR/calls_fail.rs:125:5
+   |
+LL |     save(id);
+   |     ^^^^^^^^
+   |
+note: `save` is declared here
+  --> $DIR/calls_fail.rs:8:1
+   |
+LL | fn save(id: u32) {
+   | ^^^^^^^^^^^^^^^^
+
+error: `awaits_a_writer` is declared `pure` but calls `save_later`, which has effect `db_write`
+  --> $DIR/calls_fail.rs:136:5
+   |
+LL |     save_later(1).await;
+   |     ^^^^^^^^^^^^^
+   |
+note: `save_later` is declared here
+  --> $DIR/calls_fail.rs:130:1
+   |
+LL | async fn save_later(id: u32) {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `awaits_a_generic` awaits a future of type `F`, whose effects are unknown
+  --> $DIR/calls_fail.rs:142:12
+   |
+LL |     future.await;
+   |            ^^^^^
+   |
+   = note: a future returned by a named function, or an `async` block written in the same function, is checked where it is made; this one was made elsewhere, so what it does when polled is unknown
+   = help: await the call that makes the future in this function, or, once you have checked every future this can be, allow `warrant_unknown_callee` here
+
+warning: `awaits_a_boxed` awaits a future of type `std::pin::Pin<std::boxed::Box<dyn std::future::Future<Output = ()>>>`, whose effects are unknown
+  --> $DIR/calls_fail.rs:147:12
+   |
+LL |     future.await;
+   |            ^^^^^
+   |
+   = note: a future returned by a named function, or an `async` block written in the same function, is checked where it is made; this one was made elsewhere, so what it does when polled is unknown
+   = help: await the call that makes the future in this function, or, once you have checked every future this can be, allow `warrant_unknown_callee` here
+
+error: aborting due to 7 previous errors; 11 warnings emitted
+
