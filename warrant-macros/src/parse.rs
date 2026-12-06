@@ -15,9 +15,11 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
 
     let mut claims = Claims::default();
     let mut seen_effects = false;
+    let mut pure = None;
 
     let parser = syn::meta::parser(|meta| {
-        let name = ident_of(&meta)?;
+        let ident = ident_of(&meta)?;
+        let name = ident.to_string();
 
         if name == "effects" {
             if seen_effects {
@@ -31,7 +33,7 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
                 return Err(meta.error("`effects()` is empty; write `pure` to declare no effects"));
             }
             return meta.parse_nested_meta(|inner| {
-                let name = ident_of(&inner)?;
+                let name = ident_of(&inner)?.to_string();
                 match Effect::from_name(&name) {
                     Some(effect) => {
                         if !claims.effects.insert(effect) {
@@ -55,6 +57,9 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
                 if !claims.properties.insert(property) {
                     return Err(meta.error(format!("`{name}` is given more than once")));
                 }
+                if property == Property::Pure {
+                    pure = Some(ident.span());
+                }
                 Ok(())
             }
             None if Effect::from_name(&name).is_some() => Err(meta.error(format!(
@@ -66,18 +71,19 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
             ))),
         }
     });
-    parser.parse2(args.clone())?;
+    parser.parse2(args)?;
 
-    claims
-        .validate()
-        .map_err(|error| syn::Error::new_spanned(args, error))?;
+    // The only contradiction is `pure` with effects; point at `pure`.
+    claims.validate().map_err(|error| {
+        syn::Error::new(pure.unwrap_or_else(proc_macro2::Span::call_site), error)
+    })?;
     Ok(claims)
 }
 
-fn ident_of(meta: &ParseNestedMeta<'_>) -> syn::Result<String> {
+fn ident_of(meta: &ParseNestedMeta<'_>) -> syn::Result<syn::Ident> {
     meta.path
         .get_ident()
-        .map(ToString::to_string)
+        .cloned()
         .ok_or_else(|| meta.error("expected a single identifier"))
 }
 

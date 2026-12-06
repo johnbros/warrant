@@ -25,6 +25,7 @@
 //! compilation and writes into crate metadata, which lets the lint read claims
 //! on functions from other crates without any build flags.
 
+mod item;
 mod parse;
 
 use proc_macro::TokenStream;
@@ -40,12 +41,18 @@ use quote::quote;
 /// - `effects(...)`: the effects it may have, from `db_read`, `db_write`,
 ///   `fs`, `may_panic`, `network`.
 ///
-/// `pure` cannot be combined with a non-empty `effects(...)`.
+/// `pure` cannot be combined with a non-empty `effects(...)`. The attribute
+/// goes on functions and methods only, at most once per item.
 #[proc_macro_attribute]
 pub fn warrant(args: TokenStream, item: TokenStream) -> TokenStream {
     let item = TokenStream2::from(item);
-    match parse::claims(args.into()) {
-        Ok(claims) => {
+
+    // The three checks are independent, so report every failure at once.
+    let mut errors: Vec<syn::Error> = item::check(item.clone()).err().into_iter().collect();
+    let claims = parse::claims(args.into());
+
+    match claims {
+        Ok(claims) if errors.is_empty() => {
             let marker = claims.to_marker();
             let (attrs, rest) = split_attrs(item);
             quote! {
@@ -55,10 +62,17 @@ pub fn warrant(args: TokenStream, item: TokenStream) -> TokenStream {
                 #rest
             }
         }
-        Err(error) => {
+        result => {
+            errors.extend(result.err());
+            let error = errors
+                .into_iter()
+                .reduce(|mut all, next| {
+                    all.combine(next);
+                    all
+                })
+                .map(|error| error.to_compile_error());
             // Keep the item so one bad claim doesn't cascade into
             // "cannot find function" errors everywhere it is used.
-            let error = error.to_compile_error();
             quote! {
                 #error
                 #item

@@ -1,0 +1,17 @@
+error: `pure` is given more than once
+ --> tests/ui/duplicates.rs:3:17
+  |
+3 | #[warrant(pure, pure)]
+  |                 ^^^^
+
+error: effect `fs` is listed twice
+ --> tests/ui/duplicates.rs:6:32
+  |
+6 | #[warrant(effects(fs, network, fs))]
+  |                                ^^
+
+error: `effects(...)` is given more than once
+ --> tests/ui/duplicates.rs:9:36
+  |
+9 | #[warrant(effects(fs), idempotent, effects(network))]
+  |                                    ^^^^^^^

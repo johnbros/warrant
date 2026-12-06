@@ -1,0 +1,15 @@
+error: `#[warrant]` needs at least one claim, e.g. `#[warrant(pure)]`
+ --> tests/ui/bare.rs:3:1
+  |
+3 | #[warrant]
+  | ^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `warrant` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: `#[warrant]` needs at least one claim, e.g. `#[warrant(pure)]`
+ --> tests/ui/bare.rs:6:1
+  |
+6 | #[warrant()]
+  | ^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `warrant` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -20,3 +20,6 @@ warrant-core = { path = "../warrant-core" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+trybuild = "1.0.119"

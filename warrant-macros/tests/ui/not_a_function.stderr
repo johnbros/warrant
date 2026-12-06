@@ -1,0 +1,47 @@
+error: `#[warrant]` claims go on functions and methods, and this is not one
+ --> tests/ui/not_a_function.rs:4:5
+  |
+4 | pub struct User {
+  |     ^^^^^^
+
+error: `#[warrant]` claims go on functions and methods, and this is not one
+ --> tests/ui/not_a_function.rs:9:1
+  |
+9 | enum Kind {
+  | ^^^^
+
+error: `#[warrant]` claims go on functions and methods, and this is not one
+  --> tests/ui/not_a_function.rs:14:1
+   |
+14 | mod billing {
+   | ^^^
+
+error: `#[warrant]` claims go on functions and methods, and this is not one
+  --> tests/ui/not_a_function.rs:19:1
+   |
+19 | impl User {
+   | ^^^^
+
+error: `#[warrant]` claims go on functions and methods, and this is not one
+  --> tests/ui/not_a_function.rs:26:1
+   |
+26 | trait Fetch {
+   | ^^^^^
+
+error: `#[warrant]` claims go on functions and methods, and this is not one
+  --> tests/ui/not_a_function.rs:31:1
+   |
+31 | const CALLBACK: fn() = || {};
+   | ^^^^^
+
+error: `#[warrant]` claims go on functions and methods, and this is not one
+  --> tests/ui/not_a_function.rs:34:1
+   |
+34 | type Callback = fn();
+   | ^^^^
+
+error: `#[warrant]` claims go on functions and methods, and this is not one
+  --> tests/ui/not_a_function.rs:37:1
+   |
+37 | unsafe extern "C" {
+   | ^^^^^^

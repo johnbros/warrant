@@ -1,0 +1,5 @@
+error: `effects()` is empty; write `pure` to declare no effects
+ --> tests/ui/empty_effects.rs:3:11
+  |
+3 | #[warrant(effects())]
+  |           ^^^^^^^

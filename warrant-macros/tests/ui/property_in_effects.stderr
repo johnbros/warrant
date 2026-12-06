@@ -1,0 +1,5 @@
+error: `idempotent` is a property, not an effect; write it outside `effects(...)`
+ --> tests/ui/property_in_effects.rs:3:28
+  |
+3 | #[warrant(effects(network, idempotent))]
+  |                            ^^^^^^^^^^

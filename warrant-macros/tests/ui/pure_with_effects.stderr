@@ -1,0 +1,5 @@
+error: `pure` contradicts the declared effects: db_write
+ --> tests/ui/pure_with_effects.rs:3:30
+  |
+3 | #[warrant(effects(db_write), pure)]
+  |                              ^^^^

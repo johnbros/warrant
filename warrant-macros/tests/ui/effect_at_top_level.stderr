@@ -1,0 +1,5 @@
+error: `db_write` is an effect; write it as `effects(db_write)`
+ --> tests/ui/effect_at_top_level.rs:3:23
+  |
+3 | #[warrant(idempotent, db_write)]
+  |                       ^^^^^^^^

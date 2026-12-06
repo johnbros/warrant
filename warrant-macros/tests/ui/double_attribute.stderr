@@ -1,0 +1,23 @@
+error: this item already has a `#[warrant(...)]` claim; merge the two into one attribute, e.g. `#[warrant(idempotent, effects(db_write))]`
+ --> tests/ui/double_attribute.rs:4:1
+  |
+4 | #[warrant(effects(db_write))]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `warrant` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: this item already has a `#[warrant(...)]` claim; merge the two into one attribute, e.g. `#[warrant(idempotent, effects(db_write))]`
+  --> tests/ui/double_attribute.rs:11:1
+   |
+11 | #[warrant(idempotent)]
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `warrant` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: this item already has a `#[warrant(...)]` claim; merge the two into one attribute, e.g. `#[warrant(idempotent, effects(db_write))]`
+  --> tests/ui/double_attribute.rs:18:5
+   |
+18 |     #[warrant_macros::warrant(pure)]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `warrant_macros::warrant` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -1,0 +1,5 @@
+error: unknown claim `fast`; expected `effects(...)` or one of: idempotent, pure
+ --> tests/ui/unknown_claim.rs:3:23
+  |
+3 | #[warrant(idempotent, fast)]
+  |                       ^^^^

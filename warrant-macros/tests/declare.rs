@@ -19,11 +19,26 @@ impl Store {
     fn put(&self, value: u32) -> u32 {
         value
     }
+
+    /// Inherent methods take qualifiers and generics too.
+    #[warrant(pure)]
+    pub(crate) const fn id<T>(&self, value: T) -> T
+    where
+        T: Copy,
+    {
+        value
+    }
 }
 
 trait Fetch {
     #[warrant(effects(network))]
     fn fetch(&self) -> u32;
+
+    /// A provided method with a body.
+    #[warrant(effects(network))]
+    fn fetch_twice(&self) -> u32 {
+        self.fetch() * 2
+    }
 }
 
 impl Fetch for Store {
@@ -33,9 +48,86 @@ impl Fetch for Store {
     }
 }
 
+/// Visibility and every function qualifier, in front of the claim.
+#[warrant(pure)]
+pub const fn double(x: u32) -> u32 {
+    x * 2
+}
+
+#[warrant(effects(network))]
+pub(crate) async fn download() -> u32 {
+    3
+}
+
+/// Exposed to C. `unsafe fn` is covered in `pass/unsafe_fns.rs`, because the
+/// workspace forbids `unsafe_code`.
+#[warrant(pure)]
+pub extern "C" fn c_abs(x: i32) -> i32 {
+    x.abs()
+}
+
+#[warrant(effects(fs))]
+extern "C" fn c_noop() {}
+
+/// Generics and a where clause, with the claim after other attributes.
+#[must_use]
+#[doc(alias = "largest")]
+#[warrant(effects(may_panic))]
+/// More docs after the claim.
+fn max_of<T, const N: usize>(items: [T; N]) -> T
+where
+    T: Ord + Copy,
+{
+    *items.iter().max().expect("not empty")
+}
+
+/// Claims written through the full path and a renamed import.
+mod paths {
+    use warrant_macros::warrant as claim;
+
+    #[warrant_macros::warrant(idempotent)]
+    pub(super) fn by_path() -> u32 {
+        5
+    }
+
+    #[claim(pure)]
+    pub(in crate::paths) fn renamed() -> u32 {
+        6
+    }
+
+    pub(super) fn both() -> u32 {
+        by_path() + renamed()
+    }
+}
+
+/// A claim in a function written by `macro_rules!`, whose fragments reach the
+/// attribute wrapped in invisible groups.
+macro_rules! declared {
+    ($(#[$meta:meta])* $vis:vis fn $name:ident() -> $ret:ty $body:block) => {
+        $(#[$meta])*
+        #[warrant(pure)]
+        $vis fn $name() -> $ret $body
+    };
+}
+
+declared! {
+    /// Made by a macro.
+    pub(crate) fn from_macro() -> u32 { 8 }
+}
+
 #[test]
 fn annotated_items_behave_as_written() {
     assert_eq!(add(1, 2), 3);
     assert_eq!(Store.put(4), 4);
     assert_eq!(Store.fetch(), 7);
+    assert_eq!(Store.fetch_twice(), 14);
+    assert_eq!(Store.id(5), 5);
+    assert_eq!(double(2), 4);
+    assert_eq!(c_abs(-3), 3);
+    c_noop();
+    assert_eq!(max_of([1, 9, 4]), 9);
+    assert_eq!(paths::both(), 11);
+    assert_eq!(from_macro(), 8);
+    // No executor needed: the future is built, not run.
+    drop(download());
 }

@@ -31,6 +31,12 @@ cargo test
 cargo +stable fmt   # the pinned nightly has no rustfmt component
 ```
 
+The macro's error messages are checked by `trybuild` against
+`warrant-macros/tests/ui/*.stderr`. CI uses the latest stable, so a Rust
+release can change how rustc renders them. If that is all that changed,
+re-bless with `TRYBUILD=overwrite cargo test -p warrant-macros --test trybuild`
+and check the diff still points at the same tokens.
+
 When lint output changes on purpose, rerun the UI test, read the new stderr it
 saves under `/tmp`, and copy it over `ui/<name>.stderr` only once it says what
 you meant.
