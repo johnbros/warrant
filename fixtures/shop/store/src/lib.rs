@@ -5,5 +5,6 @@
 
 pub mod cart;
 pub mod db;
+pub mod legacy;
 pub mod orders;
 pub mod pricing;

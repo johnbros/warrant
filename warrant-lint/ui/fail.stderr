@@ -66,6 +66,7 @@ LL |     undeclared(id)
    |     ^^^^^^^^^^^^^^
    |
    = note: its effects are unknown, so this call cannot be checked
+   = help: add a `#[warrant(...)]` claim to `undeclared`
    = note: `#[warn(warrant_unknown_callee)]` on by default
 
 error: `retry_charge` is declared `idempotent` but calls `charge_card`, which is not

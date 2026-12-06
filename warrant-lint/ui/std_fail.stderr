@@ -1,0 +1,152 @@
+error: `pure_but_reads_a_file` is declared `pure` but calls `std::fs::read`, which has effect `fs`
+  --> $DIR/std_fail.rs:10:5
+   |
+LL |     std::fs::read(path).unwrap_or_default()
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::fs::read` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `pure_but_reads_through_a_trait` is declared `pure` but calls `std::fs::File::read_to_string`, which has effect `fs`
+  --> $DIR/std_fail.rs:16:13
+   |
+LL |     let _ = std::io::Read::read_to_string(file, out);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::fs::File::read_to_string` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+
+error: `pure_but_unwraps` is declared `pure` but calls `std::result::Result::unwrap`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:22:5
+   |
+LL |     text.parse().unwrap()
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::result::Result::unwrap` come from the built-in table: `"std::result::Result::unwrap" = "effects(may_panic)"`
+
+error: `pure_but_asserts` is declared `pure` but calls `std::rt::panic_fmt`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:29:5
+   |
+LL |     assert!(n > 0, "n must be positive");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::rt::panic_fmt` come from the built-in table: `"std::rt::panic_fmt" = "effects(may_panic)"`
+
+error: `pure_but_asserts` is declared `pure` but calls `core::panicking::assert_failed`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:30:5
+   |
+LL |     assert_eq!(n % 2, 0);
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `core::panicking::assert_failed` come from the built-in table: `"core::panicking::*" = "effects(may_panic)"`
+
+error: `pure_but_asserts` is declared `pure` but calls `std::rt::panic_fmt`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:32:9
+   |
+LL |         panic!("too big: {n}");
+   |         ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::rt::panic_fmt` come from the built-in table: `"std::rt::panic_fmt" = "effects(may_panic)"`
+
+error: `pure_but_asserts` is declared `pure` but calls `core::panicking::panic`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:35:9
+   |
+LL |         todo!()
+   |         ^^^^^^^
+   |
+   = note: the claims on `core::panicking::panic` come from the built-in table: `"core::panicking::*" = "effects(may_panic)"`
+
+error: `reads_and_expects` calls `std::result::Result::expect`, which has effect `may_panic` that `reads_and_expects` does not declare
+  --> $DIR/std_fail.rs:43:5
+   |
+LL |     std::fs::read_to_string(path).expect("readable")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::result::Result::expect` come from the built-in table: `"std::result::Result::expect" = "effects(may_panic)"`
+
+error: `idempotent_but_appends` is declared `idempotent` but calls `std::fs::OpenOptions::open`, which is not
+  --> $DIR/std_fail.rs:49:13
+   |
+LL |     let _ = std::fs::OpenOptions::new().append(true).open(path);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::fs::OpenOptions::open` come from the built-in table: `"std::fs::OpenOptions::open" = "effects(fs)"`
+   = note: `std::fs::OpenOptions::open` has effect `fs` and is not declared `idempotent`, so a retry may repeat it
+   = note: `#[deny(warrant_idempotent)]` on by default
+
+error: `pure_but_passes_a_writer` is declared `pure` but calls `save_user`, which has effect `db_write`
+  --> $DIR/std_fail.rs:65:25
+   |
+LL |     ids.iter().for_each(save_user);
+   |                         ^^^^^^^^^
+   |
+note: `save_user` is declared here
+  --> $DIR/std_fail.rs:53:1
+   |
+LL | fn save_user(id: &u32) {
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   = note: `save_user` is passed to `std::iter::Iterator::for_each`, which may call it
+
+warning: `pure_but_passes_an_undeclared_function` calls `undeclared`, which has no `#[warrant]` claim
+  --> $DIR/std_fail.rs:70:20
+   |
+LL |     ids.iter().map(undeclared).collect()
+   |                    ^^^^^^^^^^
+   |
+   = note: `undeclared` is passed to `std::iter::Iterator::map`, which may call it
+   = note: its effects are unknown, so this call cannot be checked
+   = help: add a `#[warrant(...)]` claim to `undeclared`
+   = note: `#[warn(warrant_unknown_callee)]` on by default
+
+warning: `passes_a_pointer` passes a function value to `std::iter::Iterator::for_each`, which may call it
+  --> $DIR/std_fail.rs:76:25
+   |
+LL |     ids.iter().for_each(f);
+   |                         ^
+   |
+   = note: what the function value does is unknown, so this call cannot be checked; the claims on `std::iter::Iterator::for_each` don't cover what it is given
+
+warning: `passes_a_generic` passes a function value to `std::iter::Iterator::for_each`, which may call it
+  --> $DIR/std_fail.rs:81:25
+   |
+LL |     ids.iter().for_each(f);
+   |                         ^
+   |
+   = note: what the function value does is unknown, so this call cannot be checked; the claims on `std::iter::Iterator::for_each` don't cover what it is given
+
+warning: `reads_the_environment` calls `std::env::var`, which has no `#[warrant]` claim or table entry
+  --> $DIR/std_fail.rs:88:5
+   |
+LL |     std::env::var("HOME").ok()
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: its effects are unknown, so this call cannot be checked
+   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::env::var" = "..."
+
+warning: `prints` calls `std::io::_print`, which has no `#[warrant]` claim or table entry
+  --> $DIR/std_fail.rs:93:5
+   |
+LL |     println!("{n}");
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: its effects are unknown, so this call cannot be checked
+   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::io::_print" = "..."
+
+warning: `flushes` calls `std::io::Write::flush`, which has no `#[warrant]` claim or table entry
+  --> $DIR/std_fail.rs:98:13
+   |
+LL |     let _ = out.flush();
+   |             ^^^^^^^^^^^
+   |
+   = note: its effects are unknown, so this call cannot be checked
+   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::io::Write::flush" = "..."
+           "std::io::Stdout::flush" = "..."
+           (the first line covers every type; the second only this one)
+
+error: aborting due to 10 previous errors; 6 warnings emitted
+

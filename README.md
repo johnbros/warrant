@@ -40,7 +40,23 @@ Claims:
 | `idempotent` | safe to call again with the same arguments |
 | `effects(...)` | the effects the function may have: `db_read`, `db_write`, `fs`, `may_panic`, `network` |
 
-A function may only call functions whose declared effects it also declares. An `idempotent` function may only call functions that are `pure`, `idempotent`, or whose effects are all safe to repeat (`db_read`, `may_panic`); a callee that writes, touches files or the network must say `idempotent` itself. So `idempotent` is asserted where it is first claimed, on something like an upsert, and checked on everything above it. A call to a function with no claim is reported as unknown; Warrant never assumes undeclared code is pure. That currently includes the standard library, which makes the unknown-callee warning noisy on real code. See the open issues.
+A function may only call functions whose declared effects it also declares. An `idempotent` function may only call functions that are `pure`, `idempotent`, or whose effects are all safe to repeat (`db_read`, `may_panic`); a callee that writes, touches files or the network must say `idempotent` itself. So `idempotent` is asserted where it is first claimed, on something like an upsert, and checked on everything above it. `pure` and `effects(may_panic)` can't be combined: a function that can abort its caller isn't pure.
+
+`may_panic` means an *explicit* panic: `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!`, `unimplemented!`, or `unwrap`/`expect`, in the function or anything it calls, including standard-library functions documented to panic on their arguments (`Vec::remove`, `slice::split_at`, …). Indexing, arithmetic overflow, division by zero and allocation failure are out of scope, so a function without `may_panic` can still panic that way.
+
+The standard library comes with claims: a built-in table ([`warrant-lint/std.toml`](warrant-lint/std.toml)) says `std::fs` touches the filesystem, sockets touch the network, `unwrap` may panic, and collections, strings, iterators, `Option`/`Result` and formatting to a `String` are pure. Standard-library code whose effect the vocabulary can't name (stdout, environment variables, clocks, threads, processes, and `HashMap::new`'s random seed) is deliberately left out. A call to a function with no claim is reported as unknown (`warrant_unknown_callee`, a warning); Warrant never assumes undeclared code is pure.
+
+```text
+warning: `reads_the_environment` calls `std::env::var`, which has no `#[warrant]` claim or table entry
+  |
+  |     std::env::var("HOME").ok()
+  |     ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: its effects are unknown, so this call cannot be checked
+  = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
+          [warrant_lint.claims]
+          "std::env::var" = "..."
+```
 
 ## Using it on your crate
 
@@ -92,13 +108,38 @@ fn replay(id: u32) {
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values(any()))'] }
 ```
 
-[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary and an `allow` at one call site.
+## Declaring effects for code you don't own
+
+Functions in other crates can't carry your `#[warrant]` attributes. Declare their claims in a `dylint.toml` at your workspace root, in the same syntax as the attribute:
+
+```toml
+[warrant_lint.claims]
+"store::legacy::*" = "effects(db_read)"
+"std::collections::HashMap::new" = "pure"
+"std::fs::read_to_string" = "idempotent, effects(fs)"
+```
+
+- A key is a path, or a path ending in `::*` for everything below it. The most specific key wins: an exact path beats a prefix, and a longer prefix beats a shorter one.
+- Your entries are layered over the built-in table. An entry with the same key replaces the built-in one; above, `HashMap::new` fills a gap the built-in table leaves on purpose, and `std::fs::read_to_string` replaces the claim it would get from the built-in `"std::fs::*" = "effects(fs)"`.
+- Write paths the way the unknown-callee warning prints them: public paths without generic arguments (`std::vec::Vec::new`, not `alloc::vec::Vec::<T>::new`), trait methods under the trait (`std::clone::Clone::clone`), methods on primitives under the primitive (`str::trim`).
+- `#[warrant]` on the function itself always wins, and the table never applies to the crate being checked: annotate your own functions instead. Your other crates in the same workspace count as "other crates".
+- A malformed entry is a compile error that names it.
+
+`cargo dylint` picks up `dylint.toml` by itself; there is nothing to pass on the command line. When a claim from a table breaks a caller's claim, the error names the entry:
+
+```text
+error: `receipt::receipt_sku` is declared `pure` but calls `store::legacy::sku`, which has effect `db_read`
+  |
+  = note: the claims on `store::legacy::sku` come from `dylint.toml`: `"store::legacy::*" = "effects(db_read)"`
+```
+
+[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, a `dylint.toml` entry, and an `allow` at one call site.
 
 ## Layout
 
 | Crate | Purpose | Toolchain |
 |---|---|---|
-| `warrant-core` | claim vocabulary and the marker format | stable |
+| `warrant-core` | claim vocabulary and grammar, the marker format, claims tables | stable |
 | `warrant-macros` | the `#[warrant(...)]` attribute | stable |
 | `warrant-lint` | the [Dylint](https://github.com/trailofbits/dylint) library that checks claims | pinned nightly |
 
@@ -113,7 +154,7 @@ cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
 cd warrant-lint && cargo test
 ```
 
-`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: `pass.rs` must produce no diagnostics and `fail.rs` must produce exactly `fail.stderr`. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics.
+`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: `pass.rs` and `std_pass.rs` must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics.
 
 ## Roadmap
 

@@ -20,8 +20,28 @@ path = "ui/pass.rs"
 name = "fail"
 path = "ui/fail.rs"
 
+[[example]]
+name = "std_pass"
+path = "ui/std_pass.rs"
+
+[[example]]
+name = "std_fail"
+path = "ui/std_fail.rs"
+
+# Run with `ui/config.dylint.toml` as the workspace's `dylint.toml`.
+[[example]]
+name = "config"
+path = "ui/config.rs"
+
+# Run with `ui/bad_config.dylint.toml` as the workspace's `dylint.toml`.
+[[example]]
+name = "bad_config"
+path = "ui/bad_config.rs"
+
 [dependencies]
 dylint_linting = "6.0"
+# Same major version as `dylint_linting`, whose config API returns `toml::Value`.
+toml = "1.2"
 warrant-core = { path = "../warrant-core" }
 
 [dev-dependencies]

@@ -40,6 +40,13 @@ fn cart_total(first: u32, second: u32) -> u32 {
     cart.total
 }
 
+/// Looks up an item's SKU, which reads the database: the claim on
+/// `store::legacy::sku` comes from `dylint.toml`.
+#[warrant(effects(db_read))]
+fn sku_for(item: u32) -> String {
+    store::legacy::sku(item)
+}
+
 /// Re-applies a discount. Safe to retry: it reads, and its one write is
 /// declared `idempotent` in `store`.
 #[warrant(idempotent, effects(db_read, db_write))]
@@ -67,4 +74,7 @@ fn main() {
     retry_checkout(1);
     let _ = receipt::receipt_total(1);
     let _ = receipt::receipt_line(1);
+    let _ = receipt::receipt_lines(&Cart::new());
+    let _ = receipt::receipt_sku(1);
+    let _ = sku_for(1);
 }

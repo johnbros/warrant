@@ -1,0 +1,12 @@
+error: warrant_lint: in `dylint.toml`, `[warrant_lint]` has an unknown key `claim`; expected `claims`
+
+error: warrant_lint: in `dylint.toml`, `[warrant_lint.claims]` has an invalid entry `"std::fs::read" = "efects(fs)"`: invalid claims: unknown claim `efects`; expected `effects(...)` or one of: idempotent, pure
+
+error: warrant_lint: in `dylint.toml`, `[warrant_lint.claims]` has an invalid entry `"std::process::exit" = "pure, effects(may_panic)"`: invalid claims: `pure` contradicts the declared effects: may_panic
+
+error: warrant_lint: in `dylint.toml`, `[warrant_lint.claims]` entry `"std::thread::spawn"` must be a string of claims, e.g. `"std::thread::spawn" = "effects(fs)"`; found `["effects(network)"]`
+
+error: warrant_lint: in `dylint.toml`, `[warrant_lint.claims]` has an invalid entry `"std::vec::Vec::<T>::new" = "pure"`: invalid path: `<T>` is not a path segment; write plain names without generic arguments or spaces, e.g. `std::vec::Vec::new`
+
+error: aborting due to 5 previous errors
+

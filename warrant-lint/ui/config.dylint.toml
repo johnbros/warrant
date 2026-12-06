@@ -1,0 +1,12 @@
+# Passed to the `config` UI test as the workspace's `dylint.toml`.
+
+[warrant_lint.claims]
+# Accept the random hasher seed: replaces nothing, fills a gap the built-in
+# table leaves on purpose.
+"std::collections::HashMap::new" = "pure"
+# Reading a file twice reads the same thing. Replaces the built-in claim
+# (from `std::fs::*`) for this one function.
+"std::fs::read_to_string" = "idempotent, effects(fs)"
+# Third-party code.
+"serde_json::*" = "pure"
+"serde_json::to_writer" = "effects(fs)"

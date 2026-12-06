@@ -3,7 +3,8 @@
 # the repo root, so that it is linted the way a user's project would be.
 #
 # Expected diagnostics are listed in `warrant-lint/tests/shop.rs`. Each
-# deliberate violation is marked `VIOLATION` in the source.
+# deliberate violation is marked `VIOLATION` in the source. `dylint.toml`
+# declares claims for one module that has no attributes.
 
 [workspace]
 resolver = "3"

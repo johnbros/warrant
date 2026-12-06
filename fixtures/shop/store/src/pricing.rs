@@ -15,3 +15,9 @@ pub fn apply_discount(price: u32, percent: u32) -> u32 {
 pub fn quote(item: u32) -> u32 {
     apply_discount(db::load_price(item), 10)
 }
+
+/// A price in cents, written as dollars.
+#[warrant(pure)]
+pub fn format_price(cents: u32) -> String {
+    format!("${}.{:02}", cents / 100, cents % 100)
+}

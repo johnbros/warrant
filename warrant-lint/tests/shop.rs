@@ -3,8 +3,8 @@
 //!
 //! The UI tests in `ui/` compile single files. This test covers what they
 //! can't: claims read across modules and across crates (through crate
-//! metadata), `#[allow]` at one call site, and whether two runs print exactly
-//! the same diagnostics.
+//! metadata), claims from the workspace's own `dylint.toml`, `#[allow]` at
+//! one call site, and whether two runs print exactly the same diagnostics.
 //!
 //! Needs `cargo-dylint` and `dylint-link` on `PATH`.
 
@@ -18,16 +18,22 @@ use serde_json::Value;
 /// Anything missing or extra fails the test.
 const EXPECTED: &[&str] = &[
     // Cross-crate: the claim on `save_order` is read from `store`'s metadata.
-    "error [warrant_effects] app/src/receipt.rs:13:5: \
+    "error [warrant_effects] app/src/receipt.rs:14:5: \
      `receipt::receipt_total` is declared `pure` but calls `store::db::save_order`, \
      which has effect `db_write`",
     // In-crate, across modules.
-    "error [warrant_effects] app/src/receipt.rs:23:5: \
+    "error [warrant_effects] app/src/receipt.rs:24:5: \
      `receipt::receipt_line` is declared `pure` but calls `audit::append`, \
      which has effect `fs`",
+    // The claim on `store::legacy::sku` comes from `fixtures/shop/dylint.toml`.
+    // (`sku_for`, which declares `db_read`, passes. Without the entry this
+    // would be an unknown-callee warning.)
+    "error [warrant_effects] app/src/receipt.rs:50:5: \
+     `receipt::receipt_sku` is declared `pure` but calls `store::legacy::sku`, \
+     which has effect `db_read`",
     // Cross-crate: `save_order` is not declared `idempotent` in `store`.
     // (`reprice`, which calls the `idempotent` `store::db::set_price`, passes.)
-    "error [warrant_idempotent] app/src/main.rs:58:5: \
+    "error [warrant_idempotent] app/src/main.rs:65:5: \
      `retry_checkout` is declared `idempotent` but calls `store::db::save_order`, \
      which is not",
 ];
@@ -39,6 +45,13 @@ fn shop() {
         summarize(&first),
         EXPECTED,
         "unexpected diagnostics from `cargo dylint` on fixtures/shop"
+    );
+    assert!(
+        notes(&first).iter().any(|note| note
+            == "the claims on `store::legacy::sku` come from `dylint.toml`: \
+                `\"store::legacy::*\" = \"effects(db_read)\"`"),
+        "the `dylint.toml` entry is not cited: {:?}",
+        notes(&first)
     );
 
     // Determinism: the same code must produce byte-for-byte the same
@@ -162,5 +175,15 @@ fn summarize(messages: &[Value]) -> Vec<String> {
                 message["message"].as_str().unwrap_or("?"),
             )
         })
+        .collect()
+}
+
+/// The text of every note attached to a diagnostic.
+fn notes(messages: &[Value]) -> Vec<String> {
+    messages
+        .iter()
+        .flat_map(|message| message["children"].as_array().cloned().unwrap_or_default())
+        .filter(|child| child["level"] == "note")
+        .filter_map(|child| child["message"].as_str().map(str::to_owned))
         .collect()
 }

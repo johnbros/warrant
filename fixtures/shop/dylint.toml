@@ -1,0 +1,6 @@
+# Claims for code that has no `#[warrant]` attribute, read by `warrant-lint`.
+# Same grammar as the attribute. The standard library is covered by the lint's
+# built-in table; entries here add to it or override it.
+
+[warrant_lint.claims]
+"store::legacy::*" = "effects(db_read)"

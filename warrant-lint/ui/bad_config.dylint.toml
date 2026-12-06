@@ -1,0 +1,11 @@
+# Passed to the `bad_config` UI test as the workspace's `dylint.toml`.
+
+[warrant_lint]
+claim = "a typo for `claims`"
+
+[warrant_lint.claims]
+"std::env::var" = "pure"
+"std::fs::read" = "efects(fs)"
+"std::vec::Vec::<T>::new" = "pure"
+"std::process::exit" = "pure, effects(may_panic)"
+"std::thread::spawn" = ["effects(network)"]
