@@ -1,0 +1,161 @@
+//! Runs `cargo dylint` on `fixtures/shop`, a real two-crate workspace, the way
+//! a user would run it on their own project.
+//!
+//! The UI tests in `ui/` compile single files. This test covers what they
+//! can't: claims read across modules and across crates (through crate
+//! metadata), `#[allow]` at one call site, and whether two runs print exactly
+//! the same diagnostics.
+//!
+//! Needs `cargo-dylint` and `dylint-link` on `PATH`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+/// Every diagnostic `cargo dylint` should report on the fixture, as
+/// `level [code] file:line:column: message`, in the order rustc emits them.
+/// Anything missing or extra fails the test.
+const EXPECTED: &[&str] = &[
+    // Cross-crate: the claim on `save_order` is read from `store`'s metadata.
+    "error [warrant_effects] app/src/receipt.rs:13:5: \
+     `receipt::receipt_total` is declared `pure` but calls `store::db::save_order`, \
+     which has effect `db_write`",
+    // In-crate, across modules.
+    "error [warrant_effects] app/src/receipt.rs:23:5: \
+     `receipt::receipt_line` is declared `pure` but calls `audit::append`, \
+     which has effect `fs`",
+];
+
+#[test]
+fn shop() {
+    let first = run_dylint();
+    assert_eq!(
+        summarize(&first),
+        EXPECTED,
+        "unexpected diagnostics from `cargo dylint` on fixtures/shop"
+    );
+
+    // Determinism: the same code must produce byte-for-byte the same
+    // diagnostics. `run_dylint` forces a fresh check each time, so this
+    // compares two real runs, not a run and a replay from cargo's cache.
+    let second = run_dylint();
+    assert_eq!(
+        first, second,
+        "two runs of `cargo dylint` on fixtures/shop disagree"
+    );
+}
+
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/shop")
+}
+
+/// Runs `cargo dylint` on the fixture with this lint library and returns
+/// every diagnostic it emitted, as the JSON objects cargo printed.
+///
+/// The fixture's diagnostics are errors, so the command is expected to fail.
+fn run_dylint() -> Vec<Value> {
+    let fixture = fixture_dir();
+    force_recheck(&fixture);
+
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&fixture)
+        .args(["dylint", "--path"])
+        .arg(env!("CARGO_MANIFEST_DIR"))
+        .args(["--", "--locked", "--message-format=json"]);
+    scrub_env(&mut command);
+    let output = command
+        .output()
+        .expect("failed to run `cargo dylint`; is cargo-dylint installed?");
+    let messages = diagnostics(&output);
+    assert!(
+        !output.status.success(),
+        "`cargo dylint` succeeded, but the fixture has deliberate violations\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !messages.is_empty(),
+        "`cargo dylint` reported nothing; did the lint load?\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    messages
+}
+
+/// Removes the fixture's own check results, so the next `cargo dylint` really
+/// runs the lint instead of replaying cached output. Dependencies stay built.
+fn force_recheck(fixture: &Path) {
+    // Dylint checks with one target directory per toolchain.
+    let Ok(entries) = std::fs::read_dir(fixture.join("target/dylint/target")) else {
+        return; // Never checked before: nothing cached.
+    };
+    for entry in entries {
+        let target_dir = entry.expect("readable target directory").path();
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(fixture)
+            .args(["clean", "--quiet", "--target-dir"])
+            .arg(&target_dir)
+            .args(["-p", "store", "-p", "app"]);
+        scrub_env(&mut command);
+        let status = command.status().expect("failed to run `cargo clean`");
+        assert!(status.success(), "`cargo clean` failed in {target_dir:?}");
+    }
+}
+
+/// `cargo test` runs this with variables meant for building `warrant-lint`
+/// (its pinned toolchain, its manifest, its flags). Clear them so the fixture
+/// is checked the way a user's shell would check it.
+fn scrub_env(command: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        let Some(key) = key.to_str() else { continue };
+        let leaks = key == "RUSTUP_TOOLCHAIN"
+            || key.starts_with("RUSTC")
+            || key.starts_with("RUSTDOC")
+            || key == "RUSTFLAGS"
+            || (key.starts_with("CARGO") && key != "CARGO_HOME");
+        if leaks {
+            command.env_remove(key);
+        }
+    }
+    command.env("CARGO_TERM_COLOR", "never");
+}
+
+/// The `compiler-message` objects in cargo's JSON output, in order.
+fn diagnostics(output: &Output) -> Vec<Value> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|value| value["reason"] == "compiler-message")
+        .map(|value| value["message"].clone())
+        .collect()
+}
+
+/// One line per diagnostic: level, lint, primary span, message.
+fn summarize(messages: &[Value]) -> Vec<String> {
+    messages
+        .iter()
+        .map(|message| {
+            let span = message["spans"]
+                .as_array()
+                .and_then(|spans| spans.iter().find(|span| span["is_primary"] == true));
+            let location = span.map_or_else(
+                || "<no span>".to_owned(),
+                |span| {
+                    format!(
+                        "{}:{}:{}",
+                        span["file_name"].as_str().unwrap_or("?"),
+                        span["line_start"],
+                        span["column_start"]
+                    )
+                },
+            );
+            format!(
+                "{} [{}] {location}: {}",
+                message["level"].as_str().unwrap_or("?"),
+                message["code"]["code"].as_str().unwrap_or("-"),
+                message["message"].as_str().unwrap_or("?"),
+            )
+        })
+        .collect()
+}

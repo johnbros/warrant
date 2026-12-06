@@ -977,6 +977,7 @@ version = "0.0.0"
 dependencies = [
  "dylint_linting",
  "dylint_testing",
+ "serde_json",
  "warrant-core",
  "warrant-macros",
 ]

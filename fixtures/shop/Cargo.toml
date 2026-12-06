@@ -1,0 +1,25 @@
+# A small two-crate workspace that `warrant-lint/tests/shop.rs` runs
+# `cargo dylint` against. It is its own workspace, excluded from the one at
+# the repo root, so that it is linted the way a user's project would be.
+#
+# Expected diagnostics are listed in `warrant-lint/tests/shop.rs`. Each
+# deliberate violation is marked `VIOLATION` in the source.
+
+[workspace]
+resolver = "3"
+members = ["store", "app"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+store = { path = "store" }
+warrant-macros = { path = "../../warrant-macros" }
+
+# `cargo dylint` sets `--cfg dylint_lib="..."` while it checks the crate, so
+# `cfg_attr(dylint_lib = "warrant_lint", allow(...))` only applies under the
+# lint. Declaring the cfg keeps plain `cargo check` from warning about it.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values(any()))'] }

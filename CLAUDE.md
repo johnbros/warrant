@@ -26,7 +26,7 @@ without being asked.
 # stable crates, from the repo root
 cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo test
 
-# the lint, from warrant-lint/ (needs `cargo install dylint-link`)
+# the lint, from warrant-lint/ (needs `cargo install cargo-dylint dylint-link`)
 cargo test
 cargo +stable fmt   # the pinned nightly has no rustfmt component
 ```

@@ -42,6 +42,58 @@ Claims:
 
 A function may only call functions whose declared effects it also declares. A call to a function with no claim is reported as unknown; Warrant never assumes undeclared code is pure. That currently includes the standard library, which makes the unknown-callee warning noisy on real code. See the open issues.
 
+## Using it on your crate
+
+The checker is a [Dylint](https://github.com/trailofbits/dylint) library, so you run it with `cargo dylint`. Install the runner once:
+
+```sh
+cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
+```
+
+Depend on the attribute macro, and tell Dylint where the lint lives, in your `Cargo.toml`:
+
+```toml
+[dependencies]
+warrant-macros = { git = "https://github.com/johnbros/warrant" }
+
+[workspace.metadata.dylint]
+libraries = [{ git = "https://github.com/johnbros/warrant", pattern = "warrant-lint" }]
+```
+
+Then, from your workspace:
+
+```sh
+cargo dylint --all
+```
+
+Or skip the metadata and name the library on the command line, either from git or from a local checkout:
+
+```sh
+cargo dylint --git https://github.com/johnbros/warrant --pattern warrant-lint
+cargo dylint --path path/to/warrant/warrant-lint
+```
+
+Your crate does not need a nightly toolchain or a `rust-toolchain.toml`. Dylint builds the lint, and checks your code, with the nightly pinned in `warrant-lint/rust-toolchain.toml`; that toolchain has to be available through `rustup`.
+
+`warrant_effects` is deny by default, so a violation in a library crate stops `cargo` before it checks the crates that depend on it. Fix the dependency first, as you would a type error.
+
+To accept one call that breaks a claim, allow the lint on that statement. Plain `cargo check` doesn't know the lint and warns about `#[allow(warrant_effects)]`, so put the `allow` behind the `cfg` that Dylint sets, and declare that `cfg`:
+
+```rust
+#[warrant(effects(db_read))]
+fn replay(id: u32) {
+    #[cfg_attr(dylint_lib = "warrant_lint", allow(warrant_effects))]
+    save_user(id);
+}
+```
+
+```toml
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values(any()))'] }
+```
+
+[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary and an `allow` at one call site.
+
 ## Layout
 
 | Crate | Purpose | Toolchain |
@@ -57,11 +109,11 @@ A function may only call functions whose declared effects it also declares. A ca
 cargo test
 
 # the lint
-cargo install dylint-link
+cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
 cd warrant-lint && cargo test
 ```
 
-`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: `pass.rs` must produce no diagnostics and `fail.rs` must produce exactly `fail.stderr`.
+`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: `pass.rs` must produce no diagnostics and `fail.rs` must produce exactly `fail.stderr`. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics.
 
 ## Roadmap
 
