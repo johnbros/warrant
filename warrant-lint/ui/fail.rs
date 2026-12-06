@@ -65,9 +65,66 @@ fn calls_undeclared(id: u32) -> u32 {
     undeclared(id)
 }
 
+// `idempotent` callers may only call `pure` or `idempotent` functions, or ones
+// whose effects are all retry-safe (`db_read`, `may_panic`).
+
+#[warrant(effects(network))]
+fn charge_card(id: u32) {
+    let _ = id;
+}
+
+#[warrant(effects(db_read, db_write, fs, may_panic, network))]
+fn sync_everything(id: u32) {
+    let _ = id;
+}
+
+// A network call that may not be safe to repeat. The effect is declared, so
+// only the idempotency check fails.
+#[warrant(idempotent, effects(network))]
+fn retry_charge(id: u32) {
+    charge_card(id);
+}
+
+// A database write that may not be safe to repeat.
+#[warrant(idempotent, effects(db_write))]
+fn idempotent_but_writes(id: u32) {
+    save_user(id);
+}
+
+// One call can break both claims; each is reported under its own lint.
+#[warrant(idempotent, effects(db_read))]
+fn idempotent_reader_notifies(id: u32) {
+    notify(id);
+}
+
+// Only the effects that are not retry-safe are named.
+#[warrant(idempotent, effects(db_read, db_write, fs, may_panic, network))]
+fn idempotent_but_syncs(id: u32) {
+    sync_everything(id);
+}
+
+// A call inside a closure counts against the enclosing function.
+#[warrant(idempotent, effects(db_write))]
+fn idempotent_but_writes_in_closure(id: u32) {
+    let save = || save_user(id);
+    save();
+}
+
+// Method calls are resolved too.
+#[warrant(idempotent, effects(db_write))]
+fn idempotent_but_calls_method(repo: &Repo) {
+    repo.put(1);
+}
+
 fn main() {
     pure_two_calls_deep(1);
     pure_but_writes_in_closure(1);
     pure_but_calls_method(&Repo);
     let _ = calls_undeclared(1);
+    retry_charge(1);
+    idempotent_but_writes(1);
+    idempotent_reader_notifies(1);
+    idempotent_but_syncs(1);
+    idempotent_but_writes_in_closure(1);
+    idempotent_but_calls_method(&Repo);
 }

@@ -72,13 +72,46 @@ declare_lint! {
     "a function with a `#[warrant]` claim calls a function without one"
 }
 
-declare_lint_pass!(Warrant => [WARRANT_EFFECTS, WARRANT_UNKNOWN_CALLEE]);
+declare_lint! {
+    /// ### What it does
+    ///
+    /// Checks that a function declared `idempotent` only calls functions that
+    /// are safe to call again: ones declared `pure` or `idempotent`, or ones
+    /// whose declared effects are all retry-safe (`db_read`, `may_panic`).
+    ///
+    /// ### Why is this bad?
+    ///
+    /// `idempotent` tells callers a retry is safe. If the function calls
+    /// something that writes, touches the filesystem or the network without
+    /// itself being `idempotent`, a retry repeats that effect, and every
+    /// caller that retries on the strength of the claim is now wrong.
+    ///
+    /// `idempotent` is asserted on the function that first claims it (an
+    /// upsert, say) and checked on every `idempotent` function above it.
+    ///
+    /// ### Example
+    ///
+    /// ```rust,ignore
+    /// #[warrant(effects(network))]
+    /// fn charge_card(id: u32) {}
+    ///
+    /// #[warrant(idempotent, effects(network))]
+    /// fn retry_charge(id: u32) {
+    ///     charge_card(id); // error: `charge_card` is not idempotent
+    /// }
+    /// ```
+    pub WARRANT_IDEMPOTENT,
+    Deny,
+    "a function declared `idempotent` calls one that is not safe to repeat"
+}
+
+declare_lint_pass!(Warrant => [WARRANT_EFFECTS, WARRANT_IDEMPOTENT, WARRANT_UNKNOWN_CALLEE]);
 
 /// Registers the lints with rustc. Dylint calls this when it loads the library.
 #[unsafe(no_mangle)]
 pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
     dylint_linting::init_config(sess);
-    lint_store.register_lints(&[WARRANT_EFFECTS, WARRANT_UNKNOWN_CALLEE]);
+    lint_store.register_lints(&[WARRANT_EFFECTS, WARRANT_IDEMPOTENT, WARRANT_UNKNOWN_CALLEE]);
     lint_store.register_late_lint_pass(Box::new(|_| Box::new(Warrant)));
 }
 
@@ -98,16 +131,21 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         let Some(caller_claims) = claims_of(cx, caller) else {
             return;
         };
-        let caller_name = cx.tcx.def_path_str(caller);
-        let callee_name = cx.tcx.def_path_str(callee);
+        let call = Call {
+            span: expr.span,
+            caller: cx.tcx.def_path_str(caller),
+            callee: cx.tcx.def_path_str(callee),
+            callee_span: cx.tcx.def_span(callee),
+        };
 
         let Some(callee_claims) = claims_of(cx, callee) else {
             cx.emit_span_lint(
                 WARRANT_UNKNOWN_CALLEE,
-                expr.span,
+                call.span,
                 ClaimDiag {
                     message: format!(
-                        "`{caller_name}` calls `{callee_name}`, which has no `#[warrant]` claim"
+                        "`{}` calls `{}`, which has no `#[warrant]` claim",
+                        call.caller, call.callee
                     ),
                     note: Some("its effects are unknown, so this call cannot be checked".into()),
                     span_note: None,
@@ -116,47 +154,107 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             return;
         };
 
-        let undeclared: Vec<Effect> = callee_claims
-            .effects
-            .difference(&caller_claims.effects)
-            .copied()
-            .collect();
-        if undeclared.is_empty() {
-            return;
+        // The two checks are independent, so one call can fail both. Each is
+        // reported under its own lint, so either can be allowed on its own.
+        check_effects(cx, &call, &caller_claims, &callee_claims);
+        if caller_claims.is_idempotent() {
+            check_idempotent(cx, &call, &callee_claims);
         }
-
-        let effects = undeclared
-            .iter()
-            .map(|effect| format!("`{effect}`"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let noun = if undeclared.len() == 1 {
-            "effect"
-        } else {
-            "effects"
-        };
-        let message = if caller_claims.is_pure() {
-            format!(
-                "`{caller_name}` is declared `pure` but calls `{callee_name}`, which has {noun} {effects}"
-            )
-        } else {
-            format!(
-                "`{caller_name}` calls `{callee_name}`, which has {noun} {effects} that `{caller_name}` does not declare"
-            )
-        };
-        cx.emit_span_lint(
-            WARRANT_EFFECTS,
-            expr.span,
-            ClaimDiag {
-                message,
-                note: None,
-                span_note: Some((
-                    cx.tcx.def_span(callee),
-                    format!("`{callee_name}` is declared here"),
-                )),
-            },
-        );
     }
+}
+
+/// A direct call from a function with a claim, named for diagnostics.
+struct Call {
+    /// The call expression.
+    span: Span,
+    /// Path of the calling function.
+    caller: String,
+    /// Path of the called function.
+    callee: String,
+    /// Where the called function is declared.
+    callee_span: Span,
+}
+
+impl Call {
+    fn declared_here(&self) -> Option<(Span, String)> {
+        Some((
+            self.callee_span,
+            format!("`{}` is declared here", self.callee),
+        ))
+    }
+}
+
+/// Reports `call` if the callee declares effects the caller does not.
+fn check_effects(
+    cx: &LateContext<'_>,
+    call: &Call,
+    caller_claims: &Claims,
+    callee_claims: &Claims,
+) {
+    let undeclared: Vec<Effect> = callee_claims
+        .effects
+        .difference(&caller_claims.effects)
+        .copied()
+        .collect();
+    if undeclared.is_empty() {
+        return;
+    }
+    let Call { caller, callee, .. } = call;
+    let effects = list_effects(&undeclared);
+    let message = if caller_claims.is_pure() {
+        format!("`{caller}` is declared `pure` but calls `{callee}`, which has {effects}")
+    } else {
+        format!("`{caller}` calls `{callee}`, which has {effects} that `{caller}` does not declare")
+    };
+    cx.emit_span_lint(
+        WARRANT_EFFECTS,
+        call.span,
+        ClaimDiag {
+            message,
+            note: None,
+            span_note: call.declared_here(),
+        },
+    );
+}
+
+/// Reports `call`, made from an `idempotent` function, if the callee is not
+/// safe to call again. The rule itself lives in `warrant-core`.
+fn check_idempotent(cx: &LateContext<'_>, call: &Call, callee_claims: &Claims) {
+    let hazards = callee_claims.retry_hazards();
+    if hazards.is_empty() {
+        return;
+    }
+    let Call { caller, callee, .. } = call;
+    let pronoun = if hazards.len() == 1 { "it" } else { "them" };
+    cx.emit_span_lint(
+        WARRANT_IDEMPOTENT,
+        call.span,
+        ClaimDiag {
+            message: format!(
+                "`{caller}` is declared `idempotent` but calls `{callee}`, which is not"
+            ),
+            note: Some(format!(
+                "`{callee}` has {} and is not declared `idempotent`, so a retry may repeat {pronoun}",
+                list_effects(&hazards)
+            )),
+            span_note: call.declared_here(),
+        },
+    );
+}
+
+/// "effect `a`" or "effects `a`, `b`".
+fn list_effects(effects: &[Effect]) -> String {
+    let names = effects
+        .iter()
+        .map(|effect| format!("`{effect}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let noun = if effects.len() == 1 {
+        "effect"
+    } else {
+        "effects"
+    };
+    format!("{noun} {names}")
 }
 
 /// One Warrant diagnostic: a message, plus an optional note and an optional
@@ -170,11 +268,11 @@ struct ClaimDiag {
 impl<'a> Diagnostic<'a> for ClaimDiag {
     fn into_diag(self, dcx: DiagCtxtHandle<'a>, level: Level) -> Diag<'a> {
         let mut diag = Diag::new(dcx, level, self.message);
-        if let Some(note) = self.note {
-            diag.note(note);
-        }
         if let Some((span, note)) = self.span_note {
             diag.span_note(span, note);
+        }
+        if let Some(note) = self.note {
+            diag.note(note);
         }
         diag
     }

@@ -116,6 +116,15 @@ mod tests {
     }
 
     #[test]
+    fn accepts_pure_with_idempotent() {
+        // `pure` implies `idempotent`; saying both is redundant, not wrong.
+        assert_eq!(
+            marker(quote!(pure, idempotent)),
+            "@warrant/1 effects= properties=idempotent,pure"
+        );
+    }
+
+    #[test]
     fn order_does_not_matter() {
         assert_eq!(
             marker(quote!(effects(fs, db_read), idempotent)),

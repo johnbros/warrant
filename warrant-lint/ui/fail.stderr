@@ -68,5 +68,96 @@ LL |     undeclared(id)
    = note: its effects are unknown, so this call cannot be checked
    = note: `#[warn(warrant_unknown_callee)]` on by default
 
-error: aborting due to 5 previous errors; 1 warning emitted
+error: `retry_charge` is declared `idempotent` but calls `charge_card`, which is not
+  --> $DIR/fail.rs:85:5
+   |
+LL |     charge_card(id);
+   |     ^^^^^^^^^^^^^^^
+   |
+note: `charge_card` is declared here
+  --> $DIR/fail.rs:72:1
+   |
+LL | fn charge_card(id: u32) {
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `charge_card` has effect `network` and is not declared `idempotent`, so a retry may repeat it
+   = note: `#[deny(warrant_idempotent)]` on by default
+
+error: `idempotent_but_writes` is declared `idempotent` but calls `save_user`, which is not
+  --> $DIR/fail.rs:91:5
+   |
+LL |     save_user(id);
+   |     ^^^^^^^^^^^^^
+   |
+note: `save_user` is declared here
+  --> $DIR/fail.rs:6:1
+   |
+LL | fn save_user(id: u32) {
+   | ^^^^^^^^^^^^^^^^^^^^^
+   = note: `save_user` has effect `db_write` and is not declared `idempotent`, so a retry may repeat it
+
+error: `idempotent_reader_notifies` calls `notify`, which has effect `network` that `idempotent_reader_notifies` does not declare
+  --> $DIR/fail.rs:97:5
+   |
+LL |     notify(id);
+   |     ^^^^^^^^^^
+   |
+note: `notify` is declared here
+  --> $DIR/fail.rs:11:1
+   |
+LL | fn notify(id: u32) {
+   | ^^^^^^^^^^^^^^^^^^
+
+error: `idempotent_reader_notifies` is declared `idempotent` but calls `notify`, which is not
+  --> $DIR/fail.rs:97:5
+   |
+LL |     notify(id);
+   |     ^^^^^^^^^^
+   |
+note: `notify` is declared here
+  --> $DIR/fail.rs:11:1
+   |
+LL | fn notify(id: u32) {
+   | ^^^^^^^^^^^^^^^^^^
+   = note: `notify` has effect `network` and is not declared `idempotent`, so a retry may repeat it
+
+error: `idempotent_but_syncs` is declared `idempotent` but calls `sync_everything`, which is not
+  --> $DIR/fail.rs:103:5
+   |
+LL |     sync_everything(id);
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+note: `sync_everything` is declared here
+  --> $DIR/fail.rs:77:1
+   |
+LL | fn sync_everything(id: u32) {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `sync_everything` has effects `db_write`, `fs`, `network` and is not declared `idempotent`, so a retry may repeat them
+
+error: `idempotent_but_writes_in_closure` is declared `idempotent` but calls `save_user`, which is not
+  --> $DIR/fail.rs:109:19
+   |
+LL |     let save = || save_user(id);
+   |                   ^^^^^^^^^^^^^
+   |
+note: `save_user` is declared here
+  --> $DIR/fail.rs:6:1
+   |
+LL | fn save_user(id: u32) {
+   | ^^^^^^^^^^^^^^^^^^^^^
+   = note: `save_user` has effect `db_write` and is not declared `idempotent`, so a retry may repeat it
+
+error: `idempotent_but_calls_method` is declared `idempotent` but calls `Repo::put`, which is not
+  --> $DIR/fail.rs:116:5
+   |
+LL |     repo.put(1);
+   |     ^^^^^^^^^^^
+   |
+note: `Repo::put` is declared here
+  --> $DIR/fail.rs:51:5
+   |
+LL |     fn put(&self, id: u32) {
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Repo::put` has effect `db_write` and is not declared `idempotent`, so a retry may repeat it
+
+error: aborting due to 12 previous errors; 1 warning emitted
 

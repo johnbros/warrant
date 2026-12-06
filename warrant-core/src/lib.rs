@@ -53,6 +53,21 @@ impl Effect {
     pub fn from_name(name: &str) -> Option<Effect> {
         Effect::ALL.into_iter().find(|e| e.name() == name)
     }
+
+    /// Whether having this effect twice is no worse than having it once, so
+    /// a function with only such effects is safe to call again whatever it
+    /// claims about itself.
+    ///
+    /// Reading twice reads the same thing, and a panic changes nothing a
+    /// retry would repeat. Writes to a database or the filesystem and network
+    /// calls may each happen again on a retry; only the function doing them
+    /// can say that is harmless, by declaring itself `idempotent`.
+    pub const fn is_retry_safe(self) -> bool {
+        match self {
+            Effect::DbRead | Effect::MayPanic => true,
+            Effect::DbWrite | Effect::Fs | Effect::Network => false,
+        }
+    }
 }
 
 impl fmt::Display for Effect {
@@ -168,6 +183,45 @@ impl Claims {
     /// Whether the function is declared `idempotent`.
     pub fn is_idempotent(&self) -> bool {
         self.properties.contains(&Property::Idempotent)
+    }
+
+    /// The declared effects that make calling the function again unsafe, in
+    /// canonical order.
+    ///
+    /// Empty when the function is declared `pure` or `idempotent`, or when
+    /// every effect it declares is [retry-safe](Effect::is_retry_safe).
+    pub fn retry_hazards(&self) -> Vec<Effect> {
+        if self.is_pure() || self.is_idempotent() {
+            return Vec::new();
+        }
+        self.effects
+            .iter()
+            .copied()
+            .filter(|effect| !effect.is_retry_safe())
+            .collect()
+    }
+
+    /// Whether a function declared `idempotent` may call a function with
+    /// these claims.
+    ///
+    /// It may if the callee is `pure`, is itself `idempotent`, or declares
+    /// only [retry-safe](Effect::is_retry_safe) effects. `idempotent` is
+    /// asserted where it is first claimed, on a function whose effects alone
+    /// would not make it safe to repeat (an upsert, say). Every `idempotent`
+    /// function above that point is checked against this.
+    ///
+    /// ```
+    /// use warrant_core::{Claims, Effect, Property};
+    ///
+    /// let mut charge = Claims::default();
+    /// charge.effects.insert(Effect::Network);
+    /// assert!(!charge.may_be_called_from_idempotent());
+    ///
+    /// charge.properties.insert(Property::Idempotent);
+    /// assert!(charge.may_be_called_from_idempotent());
+    /// ```
+    pub fn may_be_called_from_idempotent(&self) -> bool {
+        self.retry_hazards().is_empty()
     }
 
     /// Checks that the claims do not contradict each other.
@@ -320,6 +374,51 @@ mod tests {
             claims(&[Effect::Fs], &[Property::Pure]).validate(),
             Err(ClaimError::PureWithEffects(vec![Effect::Fs]))
         );
+    }
+
+    #[test]
+    fn retry_safe_effects() {
+        let safe: Vec<Effect> = Effect::ALL
+            .into_iter()
+            .filter(|e| e.is_retry_safe())
+            .collect();
+        assert_eq!(safe, [Effect::DbRead, Effect::MayPanic]);
+    }
+
+    #[test]
+    fn what_idempotent_may_call() {
+        let allowed = [
+            claims(&[], &[Property::Pure]),
+            claims(&[], &[Property::Idempotent]),
+            claims(&[], &[Property::Idempotent, Property::Pure]),
+            claims(&[Effect::DbRead], &[]),
+            claims(&[Effect::MayPanic], &[]),
+            claims(&[Effect::DbRead, Effect::MayPanic], &[]),
+            claims(&[Effect::DbWrite], &[Property::Idempotent]),
+            claims(&Effect::ALL, &[Property::Idempotent]),
+        ];
+        for callee in allowed {
+            assert_eq!(callee.retry_hazards(), [], "{callee:?}");
+            assert!(callee.may_be_called_from_idempotent(), "{callee:?}");
+        }
+
+        let forbidden = [
+            (claims(&[Effect::DbWrite], &[]), vec![Effect::DbWrite]),
+            (claims(&[Effect::Fs], &[]), vec![Effect::Fs]),
+            (claims(&[Effect::Network], &[]), vec![Effect::Network]),
+            (
+                claims(&[Effect::DbRead, Effect::DbWrite, Effect::MayPanic], &[]),
+                vec![Effect::DbWrite],
+            ),
+            (
+                claims(&Effect::ALL, &[]),
+                vec![Effect::DbWrite, Effect::Fs, Effect::Network],
+            ),
+        ];
+        for (callee, hazards) in forbidden {
+            assert_eq!(callee.retry_hazards(), hazards, "{callee:?}");
+            assert!(!callee.may_be_called_from_idempotent(), "{callee:?}");
+        }
     }
 
     #[test]

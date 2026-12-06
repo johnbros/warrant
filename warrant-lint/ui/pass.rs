@@ -48,9 +48,55 @@ fn via_closure(ids: [u32; 2]) -> [u32; 2] {
     [load(ids[0]), load(ids[1])]
 }
 
+// An `idempotent` function may call anything safe to call again.
+
+#[warrant(effects(may_panic))]
+fn check_id(id: u32) -> u32 {
+    assert!(id > 0);
+    id
+}
+
+#[warrant(idempotent, effects(network))]
+fn put_profile(id: u32) {
+    let _ = id;
+}
+
+// `pure`, `idempotent` (including ones that write), and callees whose effects
+// are all retry-safe (`db_read`, `may_panic`).
+#[warrant(idempotent, effects(db_read, db_write, may_panic, network))]
+fn sync_user(id: u32) {
+    let id = check_id(double(id));
+    let user = load_user(id);
+    save_user(user);
+    put_profile(user);
+}
+
+// `pure` implies `idempotent`, so saying both is accepted.
+#[warrant(pure, idempotent)]
+fn triple(x: u32) -> u32 {
+    double(x) + x
+}
+
+impl Repo {
+    #[warrant(idempotent, effects(db_write))]
+    fn upsert(&self, id: u32) {
+        save_user(id);
+    }
+}
+
+// Through a method and inside a closure.
+#[warrant(idempotent, effects(db_read, db_write))]
+fn sync_all(repo: &Repo, ids: [u32; 2]) {
+    let sync = |id| repo.upsert(repo.get(id));
+    sync(ids[0]);
+    sync(triple(ids[1]));
+}
+
 // Functions without a claim are not checked themselves.
 fn main() {
     rename_user(1);
     let _ = via_method(&Repo);
     let _ = via_closure([1, 2]);
+    sync_user(1);
+    sync_all(&Repo, [1, 2]);
 }

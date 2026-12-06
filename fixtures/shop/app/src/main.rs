@@ -40,11 +40,31 @@ fn cart_total(first: u32, second: u32) -> u32 {
     cart.total
 }
 
+/// Re-applies a discount. Safe to retry: it reads, and its one write is
+/// declared `idempotent` in `store`.
+#[warrant(idempotent, effects(db_read, db_write))]
+fn reprice(item: u32) {
+    let price = pricing::quote(item);
+    db::set_price(item, price);
+}
+
+/// Retries a checkout.
+///
+/// VIOLATION (cross-crate): declared `idempotent`, but records the order
+/// through `store::db::save_order`, which is not, so a retry orders twice.
+#[warrant(idempotent, effects(db_read, db_write))]
+fn retry_checkout(item: u32) {
+    let total = db::load_price(item);
+    db::save_order(item, total);
+}
+
 fn main() {
     let _ = checkout(1);
     let _ = quote_and_log(1);
     replay(1);
     let _ = cart_total(1, 2);
+    reprice(1);
+    retry_checkout(1);
     let _ = receipt::receipt_total(1);
     let _ = receipt::receipt_line(1);
 }

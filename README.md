@@ -37,10 +37,10 @@ Claims:
 | Claim | Meaning |
 |---|---|
 | `pure` | no effects |
-| `idempotent` | safe to call again with the same arguments (declared, not yet checked) |
+| `idempotent` | safe to call again with the same arguments |
 | `effects(...)` | the effects the function may have: `db_read`, `db_write`, `fs`, `may_panic`, `network` |
 
-A function may only call functions whose declared effects it also declares. A call to a function with no claim is reported as unknown; Warrant never assumes undeclared code is pure. That currently includes the standard library, which makes the unknown-callee warning noisy on real code. See the open issues.
+A function may only call functions whose declared effects it also declares. An `idempotent` function may only call functions that are `pure`, `idempotent`, or whose effects are all safe to repeat (`db_read`, `may_panic`); a callee that writes, touches files or the network must say `idempotent` itself. So `idempotent` is asserted where it is first claimed, on something like an upsert, and checked on everything above it. A call to a function with no claim is reported as unknown; Warrant never assumes undeclared code is pure. That currently includes the standard library, which makes the unknown-callee warning noisy on real code. See the open issues.
 
 ## Using it on your crate
 
@@ -75,7 +75,7 @@ cargo dylint --path path/to/warrant/warrant-lint
 
 Your crate does not need a nightly toolchain or a `rust-toolchain.toml`. Dylint builds the lint, and checks your code, with the nightly pinned in `warrant-lint/rust-toolchain.toml`; that toolchain has to be available through `rustup`.
 
-`warrant_effects` is deny by default, so a violation in a library crate stops `cargo` before it checks the crates that depend on it. Fix the dependency first, as you would a type error.
+`warrant_effects` and `warrant_idempotent` are deny by default, so a violation in a library crate stops `cargo` before it checks the crates that depend on it. Fix the dependency first, as you would a type error.
 
 To accept one call that breaks a claim, allow the lint on that statement. Plain `cargo check` doesn't know the lint and warns about `#[allow(warrant_effects)]`, so put the `allow` behind the `cfg` that Dylint sets, and declare that `cfg`:
 

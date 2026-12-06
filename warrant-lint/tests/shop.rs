@@ -25,6 +25,11 @@ const EXPECTED: &[&str] = &[
     "error [warrant_effects] app/src/receipt.rs:23:5: \
      `receipt::receipt_line` is declared `pure` but calls `audit::append`, \
      which has effect `fs`",
+    // Cross-crate: `save_order` is not declared `idempotent` in `store`.
+    // (`reprice`, which calls the `idempotent` `store::db::set_price`, passes.)
+    "error [warrant_idempotent] app/src/main.rs:58:5: \
+     `retry_checkout` is declared `idempotent` but calls `store::db::save_order`, \
+     which is not",
 ];
 
 #[test]
