@@ -58,6 +58,16 @@ warning: `reads_the_environment` calls `std::env::var`, which has no `#[warrant]
           "std::env::var" = "..."
 ```
 
+### Traits, closures and other indirect calls
+
+- **Traits.** A call through a trait (`store.put(id)` on a `&dyn Store`, an `impl Store` or a `T: Store`, or `x.clone()`) is checked against the claim on the trait method: its `#[warrant]`, or, for a trait from another crate, its table entry (`std::clone::Clone::clone` is `pure`). Every impl of that trait method in your crate is held to the same claim. An impl method with its own `#[warrant]` must claim no more than the trait method (no extra effects; no effects at all under `pure`; safe to retry under `idempotent`). An impl method without one is checked as if it carried the trait method's claim, so an `impl Clone` that writes to the database, a `Display` that reads a file, or a `From` that `?` reaches and that does I/O is an error with no annotation. Derived impls are checked the same way and pass. When the impl a call reaches is known (`order.clone()` on your own `Order`), the impl's own `#[warrant]`, if it has one, is used instead of the trait method's.
+- **Operators.** `a + b`, `a += b`, `-a`, `!a` and `v[i]` on a type that overloads them are calls to `Add::add` and the rest, and are checked like any call. The `std::ops` arithmetic traits are `pure` in the built-in table, so your impls of them are held to `pure`. `Index` is listed only for std's types: indexing your own type is unknown until its `index` has a `#[warrant]`, so an `Index` impl that panics on a missing key can say `effects(may_panic)`.
+- **Closures.** A closure written in a function, whether called there or passed on (`ids.iter().for_each(|id| save(*id))`), counts as part of that function.
+- **Function values.** A call whose target can't be named (a function pointer, a `dyn Fn`, a generic `F: Fn`, a closure returned by another function, `(self.hook)(x)`) is reported as unknown. So is a function value passed to a standard-library function such as `map`, unless it is a named function, which is checked as if called there.
+- **`async`.** Calls in an `async fn` or `async` block count against the function they are written in. Awaiting a future returned by a named function is checked at the call that made it; awaiting one made elsewhere (a generic `F: Future`, a `Pin<Box<dyn Future>>`) is reported as unknown.
+- **FFI.** A call to a function in an `extern` block is unknown unless it carries a `#[warrant]`, which it can.
+- **Not checked:** destructors (`Drop`, which runs implicitly), and std's or other crates' own impls of a trait whose table entry is `pure`: the entry vouches for them. See [`docs/DESIGN.md`](docs/DESIGN.md) for the full list.
+
 ## Using it on your crate
 
 The checker is a [Dylint](https://github.com/trailofbits/dylint) library, so you run it with `cargo dylint`. Install the runner once:
@@ -154,7 +164,7 @@ cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
 cd warrant-lint && cargo test
 ```
 
-`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: `pass.rs` and `std_pass.rs` must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics.
+`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics.
 
 ## Roadmap
 

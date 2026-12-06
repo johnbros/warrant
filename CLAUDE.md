@@ -17,8 +17,18 @@ without being asked.
 - `warrant-macros/`: the `#[warrant(...)]` attribute. Must build on stable.
 - `warrant-lint/`: the Dylint library. Its own workspace, on the nightly pinned
   in `warrant-lint/rust-toolchain.toml`.
-- `warrant-lint/ui/`: fixtures. `pass.rs` must produce no diagnostics;
-  `fail.rs` must produce exactly `fail.stderr`.
+- `warrant-lint/ui/`: UI fixtures, each an example target in
+  `warrant-lint/Cargo.toml` and listed in the tests at the bottom of
+  `warrant-lint/src/lib.rs`. `pass.rs` and the `*_pass.rs` files must produce
+  no diagnostics (their `.stderr` is empty); every other fixture must produce
+  exactly its `.stderr`. `config.rs` and `bad_config.rs` run with the
+  `*.dylint.toml` next to them, through `ui_with_config`. Grouped by topic:
+  plain calls (`pass`/`fail`), the standard library's claims table
+  (`std_*`), traits and impl conformance (`traits_*`), and indirect calls,
+  closures, macros, FFI and `async` (`calls_*`).
+- `fixtures/shop/`: a two-crate workspace that `warrant-lint/tests/shop.rs`
+  runs `cargo dylint` on, asserting the exact diagnostics. A denied lint in
+  `store` stops `cargo` before it checks `app`, so violations go in `app`.
 
 ## Commands
 
@@ -38,8 +48,9 @@ re-bless with `TRYBUILD=overwrite cargo test -p warrant-macros --test trybuild`
 and check the diff still points at the same tokens.
 
 When lint output changes on purpose, rerun the UI test, read the new stderr it
-saves under `/tmp`, and copy it over `ui/<name>.stderr` only once it says what
-you meant.
+saves as `/tmp/<name>.stage-id.stderr`, and copy it over `ui/<name>.stderr`
+only once it says what you meant. The test stops at the first fixture that
+differs, so rerun until all pass.
 
 ## Rules
 
