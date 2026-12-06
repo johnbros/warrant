@@ -131,6 +131,23 @@ pub struct Claims {
     pub properties: BTreeSet<Property>,
 }
 
+/// What one set of claims allows beyond another; see [`Claims::excess_over`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Excess {
+    /// Effects not declared by the bound, in canonical order.
+    pub effects: Vec<Effect>,
+    /// When the bound is `idempotent`: the effects that make the claims
+    /// unsafe to retry, in canonical order (see [`Claims::retry_hazards`]).
+    pub retry_hazards: Vec<Effect>,
+}
+
+impl Excess {
+    /// Whether the claims fit within the bound.
+    pub fn is_empty(&self) -> bool {
+        self.effects.is_empty() && self.retry_hazards.is_empty()
+    }
+}
+
 /// Why a set of claims contradicts itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClaimError {
@@ -235,6 +252,47 @@ impl Claims {
     /// ```
     pub fn may_be_called_from_idempotent(&self) -> bool {
         self.retry_hazards().is_empty()
+    }
+
+    /// What these claims allow beyond `bound`: the effects `bound` does not
+    /// declare, and, if `bound` is `idempotent`, the effects that make these
+    /// claims unsafe to retry.
+    ///
+    /// One rule serves two checks. A call fits its caller when the callee's
+    /// claims have no excess over the caller's. An implementation of a trait
+    /// method fits the trait method when the implementation's claims have no
+    /// excess over the trait method's: callers through the trait were checked
+    /// against the trait method's claim, so whatever runs in its place must
+    /// keep to it.
+    ///
+    /// A `pure` bound declares no effects, so every effect is excess. Its
+    /// implied idempotency adds nothing: claims with no effects are always
+    /// safe to retry, so `retry_hazards` is only filled for a bound that says
+    /// `idempotent` itself, and one problem is never reported twice.
+    ///
+    /// ```
+    /// use warrant_core::{Claims, Effect, Property};
+    ///
+    /// let mut upsert = Claims::default();
+    /// upsert.effects.insert(Effect::DbWrite);
+    /// upsert.properties.insert(Property::Idempotent);
+    ///
+    /// let mut insert = Claims::default();
+    /// insert.effects.insert(Effect::DbWrite);
+    ///
+    /// assert!(insert.excess_over(&upsert).effects.is_empty());
+    /// assert_eq!(insert.excess_over(&upsert).retry_hazards, [Effect::DbWrite]);
+    /// assert!(upsert.excess_over(&upsert).is_empty());
+    /// ```
+    pub fn excess_over(&self, bound: &Claims) -> Excess {
+        Excess {
+            effects: self.effects.difference(&bound.effects).copied().collect(),
+            retry_hazards: if bound.is_idempotent() {
+                self.retry_hazards()
+            } else {
+                Vec::new()
+            },
+        }
     }
 
     /// Checks that the claims do not contradict each other.
@@ -432,6 +490,83 @@ mod tests {
             assert_eq!(callee.retry_hazards(), hazards, "{callee:?}");
             assert!(!callee.may_be_called_from_idempotent(), "{callee:?}");
         }
+    }
+
+    #[test]
+    fn what_fits_within_a_bound() {
+        use Effect::*;
+        use Property::*;
+        let excess = |claims: Claims, bound: Claims| {
+            let excess = claims.excess_over(&bound);
+            (excess.effects, excess.retry_hazards)
+        };
+        let none: Vec<Effect> = Vec::new();
+
+        // A `pure` bound allows no effects; its implied idempotency is not
+        // reported again.
+        let pure = claims(&[], &[Pure]);
+        assert_eq!(
+            excess(claims(&[], &[Pure]), pure.clone()),
+            (none.clone(), none.clone())
+        );
+        assert_eq!(
+            excess(claims(&[], &[Idempotent]), pure.clone()),
+            (none.clone(), none.clone())
+        );
+        assert_eq!(
+            excess(claims(&[], &[]), pure.clone()),
+            (none.clone(), none.clone())
+        );
+        assert_eq!(
+            excess(claims(&[DbWrite, MayPanic], &[]), pure.clone()),
+            (vec![DbWrite, MayPanic], none.clone())
+        );
+
+        // Effects must be a subset.
+        let reads = claims(&[DbRead, DbWrite], &[]);
+        assert_eq!(
+            excess(claims(&[DbRead], &[]), reads.clone()),
+            (none.clone(), none.clone())
+        );
+        assert_eq!(
+            excess(claims(&[DbRead, Fs, Network], &[]), reads.clone()),
+            (vec![Fs, Network], none.clone())
+        );
+
+        // An `idempotent` bound needs claims that are safe to retry.
+        let upsert = claims(&[DbWrite], &[Idempotent]);
+        assert_eq!(
+            excess(claims(&[DbWrite], &[Idempotent]), upsert.clone()),
+            (none.clone(), none.clone())
+        );
+        assert_eq!(
+            excess(claims(&[DbRead], &[]), upsert.clone()),
+            (vec![DbRead], none.clone())
+        );
+        assert_eq!(
+            excess(claims(&[], &[Pure]), upsert.clone()),
+            (none.clone(), none.clone())
+        );
+        assert_eq!(
+            excess(claims(&[DbWrite], &[]), upsert.clone()),
+            (none.clone(), vec![DbWrite])
+        );
+        assert_eq!(
+            excess(claims(&[DbWrite, Network], &[]), upsert.clone()),
+            (vec![Network], vec![DbWrite, Network])
+        );
+        assert!(
+            claims(&[MayPanic], &[])
+                .excess_over(&claims(&[MayPanic], &[Idempotent]))
+                .is_empty()
+        );
+
+        // No properties on the bound: only effects matter.
+        assert!(
+            claims(&[Fs], &[])
+                .excess_over(&claims(&[Fs], &[]))
+                .is_empty()
+        );
     }
 
     #[test]
