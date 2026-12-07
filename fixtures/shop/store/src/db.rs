@@ -17,7 +17,7 @@ pub fn save_order(item: u32, total: u32) {
 
 /// Sets the price of an item. Setting the same price twice leaves the same
 /// row, so this is `idempotent` by assertion: nothing below it can prove it.
-#[warrant(idempotent, effects(db_write))]
+#[warrant(assert(idempotent), effects(db_write))]
 pub fn set_price(item: u32, price: u32) {
     let _ = (item, price);
 }
