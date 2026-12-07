@@ -22,3 +22,8 @@ snapshot = "warrant"
 [warrant_lint.default]
 "sim" = "pure, deterministic"
 "sim::render" = "pure"
+# Deliberate typos, for `warrant_unmatched_default`: a module `sim` does not
+# have (reported in `sim`'s build) and a crate the workspace does not have
+# (reported once, in the build of `app`, the first crate by name).
+"sim::rendr" = "pure"
+"smi" = "pure, deterministic"

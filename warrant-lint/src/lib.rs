@@ -70,6 +70,7 @@ extern crate rustc_structures;
 mod config;
 mod paths;
 mod snapshot;
+mod workspace;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -362,12 +363,45 @@ declare_lint! {
      trait method"
 }
 
+declare_lint! {
+    /// ### What it does
+    ///
+    /// Reports a key in `dylint.toml`'s `[warrant_lint.default]` that names
+    /// nothing, so its default covers nothing: a module path whose crate is
+    /// the one being checked but that names none of its modules
+    /// (`"sim::wrold"`), or a crate name that is neither a workspace crate
+    /// nor one of their dependencies (`"smi"`).
+    ///
+    /// A module path is checked in the build of the crate it names. A
+    /// package's library and binary can share a crate name but not
+    /// modules, so a binary's build accepts the modules of the library of
+    /// the same name too, and a library's build leaves its keys to a binary
+    /// of the same name if there is one. A crate name is checked once per
+    /// workspace, in the build of its first library (or binary) by name.
+    /// Both ask cargo what the workspace's targets are (`cargo metadata
+    /// --offline`); if it can't say, nothing is reported.
+    ///
+    /// ### Why is this bad?
+    ///
+    /// A misspelt key leaves the code it was meant for unchecked, silently.
+    ///
+    /// ### Known problems
+    ///
+    /// A module compiled out by `cfg` in this build (`#[cfg(windows)] mod
+    /// win;`) is not seen, so a key for it is reported; allow the lint in
+    /// the crate root of the crate it names (`#![allow(warrant_unmatched_default)]`).
+    pub WARRANT_UNMATCHED_DEFAULT,
+    Warn,
+    "a key in `[warrant_lint.default]` names no module or crate, so its default covers nothing"
+}
+
 impl_lint_pass!(Warrant => [
     WARRANT_DETERMINISTIC,
     WARRANT_EFFECTS,
     WARRANT_IDEMPOTENT,
     WARRANT_IMPL_EXCEEDS_DEFAULT,
     WARRANT_UNKNOWN_CALLEE,
+    WARRANT_UNMATCHED_DEFAULT,
     WARRANT_UNVERIFIED
 ]);
 
@@ -432,6 +466,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
     fn check_crate_post(&mut self, cx: &LateContext<'tcx>) {
         // Anything not flushed at the end of its function's body.
         self.flush(cx, None);
+        self.check_default_keys(cx);
         if let Some(dir) = &self.config.snapshot {
             snapshot::write(cx, dir, &self.config.defaults);
         }
@@ -2601,6 +2636,192 @@ fn dropped<'tcx>(
         hir_id,
         kind,
     })
+}
+
+impl Warrant {
+    /// Reports the keys of `[warrant_lint.default]` that name nothing (see
+    /// [`WARRANT_UNMATCHED_DEFAULT`]): at the end of the crate's build, in
+    /// key order. Not in a test harness build (`--tests`), whose modules are
+    /// the crate's plus its tests, which the crate's own build reports for.
+    fn check_default_keys(&self, cx: &LateContext<'_>) {
+        let tcx = cx.tcx;
+        let defaults = &self.config.defaults;
+        if defaults.is_empty() || tcx.sess.opts.test {
+            return;
+        }
+        let krate = tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE).to_string();
+        if krate == "build_script_build" {
+            return;
+        }
+        // A binary has an entry point; a library does not.
+        let kind_rank = if tcx.entry_fn(()).is_some() { 1 } else { 0 };
+        let workspace = std::cell::OnceCell::new();
+        let workspace = || workspace.get_or_init(workspace::Workspace::read).as_ref();
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").ok();
+        let mut unmatched: Vec<(String, String, String)> = Vec::new();
+
+        // Module paths in this crate.
+        let own: Vec<_> = defaults
+            .for_crate(&krate)
+            .filter(|entry| entry.pattern.as_str() != krate)
+            .collect();
+        // A library leaves its keys to a binary of the same crate name,
+        // which sees the library's modules as well as its own.
+        let deferred = kind_rank == 0
+            && !own.is_empty()
+            && workspace().is_none_or(|ws| {
+                ws.targets.iter().any(|target| {
+                    target.crate_name == krate
+                        && target.kinds.iter().any(|kind| kind == "bin")
+                        && manifest_dir.as_deref() == Some(target.package_dir.as_str())
+                })
+            });
+        if !own.is_empty() && !deferred {
+            let modules = crate_modules(tcx, &krate, kind_rank == 1);
+            for entry in own {
+                let key = entry.pattern.as_str();
+                if modules.iter().any(|module| module == key) {
+                    continue;
+                }
+                let (parent, _) = key.rsplit_once("::").expect("a module path has a crate");
+                let mut parent = parent;
+                while !modules.iter().any(|module| module == parent) {
+                    parent = match parent.rsplit_once("::") {
+                        Some((up, _)) => up,
+                        None => break,
+                    };
+                }
+                let children: Vec<String> = modules
+                    .iter()
+                    .filter_map(|module| module.strip_prefix(parent)?.strip_prefix("::"))
+                    .filter(|rest| !rest.contains("::"))
+                    .map(|name| format!("`{parent}::{name}`"))
+                    .collect();
+                let help = if children.is_empty() {
+                    format!("`{parent}` has no modules; a key for it is `\"{parent}\"`")
+                } else {
+                    format!("the modules in `{parent}` are {}", join_list(children))
+                };
+                unmatched.push((
+                    format!(
+                        "the default `{entry}` in `dylint.toml` names no module of crate \
+                         `{krate}`, so it covers nothing"
+                    ),
+                    help,
+                    "a module compiled out by `cfg` in this build is not seen; if that is why, \
+                     allow `warrant_unmatched_default` in this crate's root"
+                        .into(),
+                ));
+            }
+        }
+
+        // Crate names, in the build of the workspace's first library (or
+        // binary) by name.
+        if let Some(ws) = workspace() {
+            let first = ws
+                .targets
+                .iter()
+                .filter_map(|target| {
+                    let rank = if target.kinds.iter().any(|k| k == "lib" || k == "proc-macro") {
+                        0
+                    } else if target.kinds.iter().any(|k| k == "bin") {
+                        1
+                    } else {
+                        return None;
+                    };
+                    Some((
+                        target.crate_name.as_str(),
+                        rank,
+                        target.package_dir.as_str(),
+                    ))
+                })
+                .min();
+            let reporter = first.is_some_and(|(name, rank, dir)| {
+                name == krate && rank == kind_rank && manifest_dir.as_deref() == Some(dir)
+            });
+            if reporter {
+                for entry in defaults.entries() {
+                    let key = entry.pattern.as_str();
+                    let name = key.split("::").next().unwrap_or(key);
+                    if ws.has_target(name) || ws.crates.binary_search(&name.to_owned()).is_ok() {
+                        continue;
+                    }
+                    let mut names: Vec<String> = ws
+                        .targets
+                        .iter()
+                        .filter(|t| {
+                            t.kinds
+                                .iter()
+                                .any(|k| matches!(k.as_str(), "lib" | "bin" | "proc-macro"))
+                        })
+                        .map(|t| format!("`{}`", t.crate_name))
+                        .collect();
+                    names.sort();
+                    names.dedup();
+                    unmatched.push((
+                        format!(
+                            "the default `{entry}` in `dylint.toml` names crate `{name}`, which is \
+                             not in the workspace or among its dependencies, so it covers nothing"
+                        ),
+                        format!(
+                            "a key starts with a crate's name as rustc spells it, with `_` for \
+                             `-`; the workspace's crates are {}",
+                            join_list(names)
+                        ),
+                        format!("checked once for the workspace, in the build of `{krate}`"),
+                    ));
+                }
+            }
+        }
+
+        for (message, help, note) in unmatched {
+            tcx.emit_node_span_lint(
+                WARRANT_UNMATCHED_DEFAULT,
+                rustc_hir::CRATE_HIR_ID,
+                rustc_errors::MultiSpan::new(),
+                ClaimDiag {
+                    message,
+                    span_notes: Vec::new(),
+                    notes: vec![note],
+                    helps: vec![help],
+                },
+            );
+        }
+    }
+}
+
+/// The module paths of the crate being built, crate name first
+/// (`sim::world`), as [`module_path`] spells them; for a binary, with
+/// those of the library of the same crate name, if it depends on one.
+fn crate_modules(tcx: TyCtxt<'_>, krate: &str, bin: bool) -> Vec<String> {
+    let mut modules = vec![krate.to_owned()];
+    for def in tcx.hir_crate_items(()).definitions() {
+        if tcx.def_kind(def) == DefKind::Mod {
+            modules.push(module_path(tcx, def.to_def_id()));
+        }
+    }
+    if bin
+        && let Some(&lib) = tcx
+            .crates(())
+            .iter()
+            .find(|&&cnum| tcx.crate_name(cnum).as_str() == krate)
+    {
+        let mut work = vec![lib.as_def_id()];
+        while let Some(module) = work.pop() {
+            for child in tcx.module_children(module) {
+                if let Res::Def(DefKind::Mod, id) = child.res
+                    && id.krate == lib
+                    && tcx.parent(id) == module
+                {
+                    modules.push(module_path(tcx, id));
+                    work.push(id);
+                }
+            }
+        }
+    }
+    modules.sort();
+    modules.dedup();
+    modules
 }
 
 /// The claims a function's body is checked against.

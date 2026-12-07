@@ -309,5 +309,11 @@ LL |     labs(x)
    = help: otherwise, if `magnitude` can't keep these claims, give it its own `#[warrant(...)]` with weaker claims: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
    = help: to make an exception, give `magnitude` its own `#[warrant(...)]`
 
-error: aborting due to 22 previous errors; 1 warning emitted
+warning: the default `"default_fail::shel" = "effects(console)"` in `dylint.toml` names no module of crate `default_fail`, so it covers nothing
+   |
+   = note: a module compiled out by `cfg` in this build is not seen; if that is why, allow `warrant_unmatched_default` in this crate's root
+   = help: the modules in `default_fail` are `default_fail::loose` and `default_fail::shell`
+   = note: `#[warn(warrant_unmatched_default)]` on by default
+
+error: aborting due to 22 previous errors; 2 warnings emitted
 

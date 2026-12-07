@@ -1,4 +1,5 @@
 # warrant claims v3: crate `sim` (lib). Written by warrant-lint; do not edit.
 # default `sim` = deterministic, pure
 # default `sim::render` = pure
+# default `sim::rendr` = pure
 trace = effects(console)

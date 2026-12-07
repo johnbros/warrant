@@ -10,8 +10,9 @@
 //! site, an unknown callee from another crate (an error under `pure`, a
 //! warning under `effects(...)`), a function passed to another crate's
 //! higher-order function (charged to the caller), default claims for a whole
-//! crate (`sim`, #23) seen from another crate, and whether two runs print
-//! exactly the same diagnostics.
+//! crate (`sim`, #23) seen from another crate, default keys that name no
+//! module or crate (which need cargo's view of the workspace), and whether
+//! two runs print exactly the same diagnostics.
 //!
 //! It also checks the claims snapshot (#13): the fixture's `dylint.toml`
 //! turns it on, and the files the lint writes must equal the ones committed
@@ -32,6 +33,11 @@ use serde_json::Value;
 /// `level [code] file:line:column: message`, in the order rustc emits them.
 /// Anything missing or extra fails the test.
 const EXPECTED: &[&str] = &[
+    // A default key naming no module of its crate, reported in that crate's
+    // build, which comes first (`warrant_unmatched_default`).
+    "warning [warrant_unmatched_default] <no span>: \
+     the default `\"sim::rendr\" = \"pure\"` in `dylint.toml` names no module of crate \
+     `sim`, so it covers nothing",
     // Default claims (#23): `sim` has almost no `#[warrant]`; `dylint.toml`
     // makes its functions `pure, deterministic` (`sim::render` only `pure`),
     // and `sim` builds clean against that. (`game::replay_run`, declared
@@ -131,6 +137,12 @@ const EXPECTED: &[&str] = &[
     // passed. This does not depend on seeing `each_line_price`'s body.
     "error [warrant_effects] app/src/main.rs:116:37: \
      `audit_lines` is declared `pure` but calls `audit::append`, which has effect `fs`",
+    // A default key naming no crate of the workspace or its dependencies,
+    // reported once, at the end of the build of `app`, the first crate by
+    // name.
+    "warning [warrant_unmatched_default] <no span>: \
+     the default `\"smi\" = \"pure, deterministic\"` in `dylint.toml` names crate `smi`, \
+     which is not in the workspace or among its dependencies, so it covers nothing",
 ];
 
 /// The snapshot directory set in `fixtures/shop/dylint.toml`, and the files

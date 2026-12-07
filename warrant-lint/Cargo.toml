@@ -121,11 +121,12 @@ path = "ui/consts_pass.rs"
 dylint_linting = "6.0"
 # Same major version as `dylint_linting`, whose config API returns `toml::Value`.
 toml = "1.2"
+# Reads `cargo metadata` (see `src/workspace.rs`).
+serde_json = "1"
 warrant-core = { path = "../warrant-core" }
 
 [dev-dependencies]
 dylint_testing = "6.0"
-serde_json = "1"
 warrant-macros = { path = "../warrant-macros" }
 
 # `ui/pass.rs` puts an `expect` behind the `cfg` Dylint sets, as a user would.
