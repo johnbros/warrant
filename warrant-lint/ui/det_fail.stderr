@@ -476,91 +476,119 @@ LL |     fn apply(&self, x: i64) -> i64;
    = note: `deterministic` allows no effect except `may_panic`: whatever else a function does can give a different result on another run or machine
    = help: move the effect out of this implementation (an inherent method can have a claim of its own), or widen the claim on `Rule::apply`; every caller through the trait must then declare it
 
-error: `<Score as std::clone::Clone>::clone` implements `std::clone::Clone::clone`, which is `deterministic`, but calls `halve`, which is not
-  --> $DIR/det_fail.rs:215:15
+warning: `<Score as std::clone::Clone>::clone` has no `#[warrant]` claim, and does more than the claims the table gives `std::clone::Clone::clone`
+  --> $DIR/det_fail.rs:217:5
+   |
+LL |     fn clone(&self) -> Self {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `halve`, which is not `deterministic`
+  --> $DIR/det_fail.rs:218:15
    |
 LL |         Score(halve(self.0) * 2)
    |               ^^^^^^^^^^^^^
-   |
-note: `halve` is declared here
-  --> $DIR/det_fail.rs:15:1
-   |
-LL | fn halve(x: i64) -> i64 {
-   | ^^^^^^^^^^^^^^^^^^^^^^^
-   = note: `<Score as std::clone::Clone>::clone` has no `#[warrant]` of its own, so it is held to the claims on `std::clone::Clone::clone`, the trait method it implements: calls through the trait were checked against them
    = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
-   = note: `halve` is not declared `deterministic`, so it may give different results on different runs or machines
-   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `halve` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
-   = help: if `<Score as std::clone::Clone>::clone` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Score as std::clone::Clone>::clone` on a known type, or passes the type to code that may call it, is checked as if `<Score as std::clone::Clone>::clone` claimed `pure`
+   = help: declare what `<Score as std::clone::Clone>::clone` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+   = note: `#[warn(warrant_impl_exceeds_default)]` on by default
 
-error: `<Meters as std::ops::Add>::add` implements `std::ops::Add::add`, which is `deterministic`, but calls `halve`, which is not
-  --> $DIR/det_fail.rs:228:16
+warning: `<Meters as std::ops::Add>::add` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Add::add`
+  --> $DIR/det_fail.rs:230:5
+   |
+LL |     fn add(self, other: Meters) -> Meters {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `halve`, which is not `deterministic`
+  --> $DIR/det_fail.rs:231:16
    |
 LL |         Meters(halve(self.0) + other.0)
    |                ^^^^^^^^^^^^^
-   |
-note: `halve` is declared here
-  --> $DIR/det_fail.rs:15:1
-   |
-LL | fn halve(x: i64) -> i64 {
-   | ^^^^^^^^^^^^^^^^^^^^^^^
-   = note: `<Meters as std::ops::Add>::add` has no `#[warrant]` of its own, so it is held to the claims on `std::ops::Add::add`, the trait method it implements: calls through the trait were checked against them
    = note: the claims on `std::ops::Add::add` come from the built-in table: `"std::ops::Add::add" = "pure, deterministic"`
-   = note: `halve` is not declared `deterministic`, so it may give different results on different runs or machines
-   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `halve` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
-   = help: if `<Meters as std::ops::Add>::add` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Meters as std::ops::Add>::add` on a known type, or passes the type to code that may call it, is checked as if `<Meters as std::ops::Add>::add` claimed `pure`
+   = help: declare what `<Meters as std::ops::Add>::add` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
-error: `<Config as std::clone::Clone>::clone` implements `std::clone::Clone::clone`, which is `deterministic`, but calls `std::sync::OnceLock::clone`, which is not
-  --> $DIR/det_fail.rs:235:10
+warning: `<Config as std::clone::Clone>::clone` has no `#[warrant]` claim, and does more than the claims the table gives `std::clone::Clone::clone`
+  --> $DIR/det_fail.rs:239:10
    |
 LL | #[derive(Clone)]
    |          ^^^^^
    |
-   = note: `<Config as std::clone::Clone>::clone` has no `#[warrant]` of its own, so it is held to the claims on `std::clone::Clone::clone`, the trait method it implements: calls through the trait were checked against them
+   = note: it calls `std::sync::OnceLock::clone`, which is not `deterministic`
    = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
-   = note: the claims on `std::sync::OnceLock::clone` come from the built-in table: `"std::sync::OnceLock::clone" = "pure"`
-   = note: `std::sync::OnceLock::clone` is not declared `deterministic`, so it may give different results on different runs or machines
-   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::sync::OnceLock::clone` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::sync::OnceLock::clone" = "deterministic, pure"
-   = help: if `<Config as std::clone::Clone>::clone` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Config as std::clone::Clone>::clone` on a known type, or passes the type to code that may call it, is checked as if `<Config as std::clone::Clone>::clone` claimed `pure`
+   = help: `<Config as std::clone::Clone>::clone` is derived, so it can't carry a claim; implement the trait by hand with a `#[warrant(...)]` claim to give it one
 
-error: `<Config as std::default::Default>::default` implements `std::default::Default::default`, which is `deterministic`, but calls `std::sync::OnceLock::set`, which is not
-  --> $DIR/det_fail.rs:243:17
+warning: `<Config as std::default::Default>::default` has no `#[warrant]` claim, and does more than the claims the table gives `std::default::Default::default`
+  --> $DIR/det_fail.rs:245:5
+   |
+LL |     fn default() -> Config {
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `std::sync::OnceLock::set`, which is not `deterministic`
+  --> $DIR/det_fail.rs:247:17
    |
 LL |         let _ = cached.set(halve(4) as u32);
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = note: `<Config as std::default::Default>::default` has no `#[warrant]` of its own, so it is held to the claims on `std::default::Default::default`, the trait method it implements: calls through the trait were checked against them
-   = note: the claims on `std::default::Default::default` come from the built-in table: `"std::default::Default::default" = "pure, deterministic"`
-   = note: the claims on `std::sync::OnceLock::set` come from the built-in table: `"std::sync::OnceLock::set" = "pure"`
-   = note: `std::sync::OnceLock::set` is not declared `deterministic`, so it may give different results on different runs or machines
-   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::sync::OnceLock::set` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::sync::OnceLock::set" = "deterministic, pure"
-   = help: if `<Config as std::default::Default>::default` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
-
-error: `<Config as std::default::Default>::default` implements `std::default::Default::default`, which is `deterministic`, but calls `halve`, which is not
-  --> $DIR/det_fail.rs:243:28
+note: here it calls `halve`, which is not `deterministic`
+  --> $DIR/det_fail.rs:247:28
    |
 LL |         let _ = cached.set(halve(4) as u32);
    |                            ^^^^^^^^
-   |
-note: `halve` is declared here
-  --> $DIR/det_fail.rs:15:1
-   |
-LL | fn halve(x: i64) -> i64 {
-   | ^^^^^^^^^^^^^^^^^^^^^^^
-   = note: `<Config as std::default::Default>::default` has no `#[warrant]` of its own, so it is held to the claims on `std::default::Default::default`, the trait method it implements: calls through the trait were checked against them
    = note: the claims on `std::default::Default::default` come from the built-in table: `"std::default::Default::default" = "pure, deterministic"`
-   = note: `halve` is not declared `deterministic`, so it may give different results on different runs or machines
-   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `halve` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
-   = help: if `<Config as std::default::Default>::default` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Config as std::default::Default>::default` on a known type, or passes the type to code that may call it, is checked as if `<Config as std::default::Default>::default` claimed `pure`
+   = help: declare what `<Config as std::default::Default>::default` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
-error: aborting due to 39 previous errors; 1 warning emitted
+error: `rescore` is declared `deterministic` but calls `<Score as std::clone::Clone>::clone`, which is not
+  --> $DIR/det_fail.rs:255:6
+   |
+LL |     (score.clone(), a + b, config.clone())
+   |      ^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
+   = note: `<Score as std::clone::Clone>::clone` has no `#[warrant]` claim and does not keep to every claim the table gives `std::clone::Clone::clone` (see the warning on it), so it is held to those it keeps: `pure`
+   = note: `<Score as std::clone::Clone>::clone` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `<Score as std::clone::Clone>::clone` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `rescore` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `rescore` is declared `deterministic` but calls `<Meters as std::ops::Add>::add`, which is not
+  --> $DIR/det_fail.rs:255:21
+   |
+LL |     (score.clone(), a + b, config.clone())
+   |                     ^^^^^
+   |
+   = note: the claims on `std::ops::Add::add` come from the built-in table: `"std::ops::Add::add" = "pure, deterministic"`
+   = note: `<Meters as std::ops::Add>::add` has no `#[warrant]` claim and does not keep to every claim the table gives `std::ops::Add::add` (see the warning on it), so it is held to those it keeps: `pure`
+   = note: `<Meters as std::ops::Add>::add` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `<Meters as std::ops::Add>::add` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `rescore` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `rescore` is declared `deterministic` but calls `<Config as std::clone::Clone>::clone`, which is not
+  --> $DIR/det_fail.rs:255:28
+   |
+LL |     (score.clone(), a + b, config.clone())
+   |                            ^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
+   = note: `<Config as std::clone::Clone>::clone` has no `#[warrant]` claim and does not keep to every claim the table gives `std::clone::Clone::clone` (see the warning on it), so it is held to those it keeps: `pure`
+   = note: `<Config as std::clone::Clone>::clone` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: `<Config as std::clone::Clone>::clone` is derived, so it can't carry a claim; if it should be deterministic, implement the trait by hand with a `#[warrant(...)]` claim saying so
+   = help: if `rescore` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `fresh_config` is declared `deterministic` but calls `<Config as std::default::Default>::default`, which is not
+  --> $DIR/det_fail.rs:260:5
+   |
+LL |     Config::default()
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::default::Default::default` come from the built-in table: `"std::default::Default::default" = "pure, deterministic"`
+   = note: `<Config as std::default::Default>::default` has no `#[warrant]` claim and does not keep to every claim the table gives `std::default::Default::default` (see the warning on it), so it is held to those it keeps: `pure`
+   = note: `<Config as std::default::Default>::default` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `<Config as std::default::Default>::default` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `fresh_config` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: aborting due to 38 previous errors; 5 warnings emitted
 

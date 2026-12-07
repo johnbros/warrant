@@ -37,6 +37,14 @@ name = "traits_fail"
 path = "ui/traits_fail.rs"
 
 [[example]]
+name = "traits_table_pass"
+path = "ui/traits_table_pass.rs"
+
+[[example]]
+name = "traits_table_fail"
+path = "ui/traits_table_fail.rs"
+
+[[example]]
 name = "calls_pass"
 path = "ui/calls_pass.rs"
 

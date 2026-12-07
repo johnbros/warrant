@@ -93,8 +93,12 @@ impl Store for Memo {
     }
 }
 
-// The same for traits whose claims come from the built-in table: `Clone`,
-// `Display`, `Iterator` and `From` are all `pure` there.
+// Traits whose claims come from the built-in table (`Clone`, `Display`,
+// `Iterator` and `From` are all `pure` there) do not bind impls the same
+// way (#16): an unannotated impl that does more than the table's claims is
+// not an error, but gets one `warrant_impl_exceeds_default` warning, and
+// code with a claim that reaches it is told its claims are unknown (see
+// `traits_table_fail.rs`). `main` reaches these and claims nothing.
 struct Order {
     id: u32,
 }
@@ -136,7 +140,9 @@ impl From<ParseIntError> for ParseError {
     }
 }
 
-// An impl with its own claim is checked against a table entry too.
+// An impl with its own claim may claim more than a table entry: no error
+// here, and a call that resolves to it is checked against its claim
+// (`total`, below).
 struct Money(u32);
 
 impl Add for Money {
@@ -178,8 +184,10 @@ fn lookups(registry: &Registry, plain: &Plain, list: &[u32]) -> u32 {
 }
 
 // `?` calls `FromResidual::from_residual`, and std calls `From::from` inside
-// it. The call is not visible here, but the impl it reaches is held to
-// `From::from`'s claim and fails above, so this function passes.
+// it. The call is not visible here, but `ParseError` is one of the types
+// `from_residual` is instantiated with, and its `From` impl, which has no
+// claim and does more than the table's, is reached through std's
+// `F: From<E>` bound: the call's claims are unknown.
 #[warrant(pure)]
 fn parse(text: &str) -> Result<u32, ParseError> {
     Ok(text.parse::<u32>()?)

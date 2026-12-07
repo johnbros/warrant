@@ -206,8 +206,11 @@ impl Rule for Loader {
     }
 }
 
-// The table says `Clone::clone` is `deterministic`, so a project's own
-// `Clone` impls are held to it.
+// The table says `Clone::clone` is `pure, deterministic`. That does not bind
+// the project's own impls (#16): an unannotated one that calls something
+// not `deterministic` gets one `warrant_impl_exceeds_default` warning, and
+// since that is all it misses, code that calls it is checked as if it
+// claimed `pure` (`rescore`, below).
 struct Score(i64);
 
 impl Clone for Score {
@@ -216,8 +219,8 @@ impl Clone for Score {
     }
 }
 
-// Operator traits are `deterministic` (#15): an unannotated `impl Add` is
-// held to it, and calls something that is not.
+// Operator traits are `deterministic` in the table (#15): an unannotated
+// `impl Add` that calls something that is not gets the same warning.
 #[derive(Clone, Copy)]
 struct Meters(i64);
 
@@ -229,8 +232,9 @@ impl Add for Meters {
     }
 }
 
-// So is `Default`, and a derived `Clone` is held to `Clone`'s entry: cloning
-// a `OnceLock`, like setting one, reads whether another thread has set it.
+// So does a `Default`, and a derived `Clone`, checked against `Clone`'s
+// entry: cloning a `OnceLock`, like setting one, reads whether another
+// thread has set it.
 #[allow(dead_code)]
 #[derive(Clone)]
 struct Config {
@@ -243,6 +247,17 @@ impl Default for Config {
         let _ = cached.set(halve(4) as u32);
         Config { cached }
     }
+}
+
+// A `deterministic` function that reaches those impls is told at each call.
+#[warrant(pure, deterministic)]
+fn rescore(score: &Score, a: Meters, b: Meters, config: &Config) -> (Score, Meters, Config) {
+    (score.clone(), a + b, config.clone())
+}
+
+#[warrant(pure, deterministic)]
+fn fresh_config() -> Config {
+    Config::default()
 }
 
 fn main() {
@@ -275,4 +290,6 @@ fn main() {
     let _ = sorted_unknown(1);
     let _ = Halve.apply(1) + Unannotated.apply(1) + Loader.apply(1);
     let _ = Score(1).clone();
+    let _ = rescore(&Score(1), Meters(1), Meters(2), &Config::default());
+    let _ = fresh_config();
 }

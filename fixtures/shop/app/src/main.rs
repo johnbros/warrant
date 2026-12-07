@@ -2,6 +2,7 @@
 //! in `store`, so these checks only work if claims cross the crate boundary.
 
 mod audit;
+mod history;
 mod mailer;
 mod receipt;
 
@@ -112,4 +113,7 @@ fn main() {
     let _ = quote_with_tax(1);
     let _ = receipt::receipt_tax(1);
     mailer::Mailer.notify(1);
+    let _ = history::log_size("orders.log");
+    let _ = history::longest_entry("orders.log");
+    let _ = history::entry_count("orders.log");
 }

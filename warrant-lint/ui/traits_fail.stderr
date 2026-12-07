@@ -141,82 +141,81 @@ LL |     fn put(&self, id: u32);
    = help: add a `#[warrant(...)]` claim to `undeclared`
    = help: otherwise, if `<Memo as Store>::put` really is safe to retry, give it its own `#[warrant(assert(idempotent), ...)]`; nothing will check it
 
-error: `<Order as std::clone::Clone>::clone` implements `std::clone::Clone::clone`, which is `pure`, but calls `save`, which has effect `db_write`
-  --> $DIR/traits_fail.rs:104:9
+warning: `<Order as std::clone::Clone>::clone` has no `#[warrant]` claim, and does more than the claims the table gives `std::clone::Clone::clone`
+  --> $DIR/traits_fail.rs:107:5
+   |
+LL |     fn clone(&self) -> Self {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `save`, which has effect `db_write`
+  --> $DIR/traits_fail.rs:108:9
    |
 LL |         save(self.id);
    |         ^^^^^^^^^^^^^
-   |
-note: `save` is declared here
-  --> $DIR/traits_fail.rs:11:1
-   |
-LL | fn save(id: u32) {
-   | ^^^^^^^^^^^^^^^^
-   = note: `<Order as std::clone::Clone>::clone` has no `#[warrant]` of its own, so it is held to the claims on `std::clone::Clone::clone`, the trait method it implements: calls through the trait were checked against them
    = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
+   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Order as std::clone::Clone>::clone` on a known type, or passes the type to code that may call it, is told the call's claims are unknown
+   = help: declare what `<Order as std::clone::Clone>::clone` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+   = note: `#[warn(warrant_impl_exceeds_default)]` on by default
 
-error: `<Order as std::fmt::Display>::fmt` implements `std::fmt::Display::fmt`, which is `pure`, but calls `std::fs::read`, which has effect `fs`
-  --> $DIR/traits_fail.rs:111:17
+warning: `<Order as std::fmt::Display>::fmt` has no `#[warrant]` claim, and does more than the claims the table gives `std::fmt::Display::fmt`
+  --> $DIR/traits_fail.rs:114:5
+   |
+LL |     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `std::fs::read`, which has effect `fs`
+  --> $DIR/traits_fail.rs:115:17
    |
 LL |         let _ = std::fs::read("orders.log");
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = note: `<Order as std::fmt::Display>::fmt` has no `#[warrant]` of its own, so it is held to the claims on `std::fmt::Display::fmt`, the trait method it implements: calls through the trait were checked against them
    = note: the claims on `std::fmt::Display::fmt` come from the built-in table: `"std::fmt::*" = "pure"`
-   = note: the claims on `std::fs::read` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Order as std::fmt::Display>::fmt` on a known type, or passes the type to code that may call it, is told the call's claims are unknown
+   = help: declare what `<Order as std::fmt::Display>::fmt` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
-error: `<Ticks as std::iter::Iterator>::next` implements `std::iter::Iterator::next`, which is `pure`, but calls `send`, which has effect `network`
-  --> $DIR/traits_fail.rs:122:9
+warning: `<Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`
+  --> $DIR/traits_fail.rs:125:5
+   |
+LL |     fn next(&mut self) -> Option<u32> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `send`, which has effect `network`
+  --> $DIR/traits_fail.rs:126:9
    |
 LL |         send(self.0);
    |         ^^^^^^^^^^^^
-   |
-note: `send` is declared here
-  --> $DIR/traits_fail.rs:16:1
-   |
-LL | fn send(id: u32) {
-   | ^^^^^^^^^^^^^^^^
-   = note: `<Ticks as std::iter::Iterator>::next` has no `#[warrant]` of its own, so it is held to the claims on `std::iter::Iterator::next`, the trait method it implements: calls through the trait were checked against them
    = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Ticks as std::iter::Iterator>::next` on a known type, or passes the type to code that may call it, is told the call's claims are unknown
+   = help: declare what `<Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
-error: `<ParseError as std::convert::From<std::num::ParseIntError>>::from` implements `std::convert::From::from`, which is `pure`, but calls `save`, which has effect `db_write`
-  --> $DIR/traits_fail.rs:134:9
+warning: `<ParseError as std::convert::From<std::num::ParseIntError>>::from` has no `#[warrant]` claim, and does more than the claims the table gives `std::convert::From::from`
+  --> $DIR/traits_fail.rs:137:5
+   |
+LL |     fn from(_: ParseIntError) -> Self {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `save`, which has effect `db_write`
+  --> $DIR/traits_fail.rs:138:9
    |
 LL |         save(0);
    |         ^^^^^^^
-   |
-note: `save` is declared here
-  --> $DIR/traits_fail.rs:11:1
-   |
-LL | fn save(id: u32) {
-   | ^^^^^^^^^^^^^^^^
-   = note: `<ParseError as std::convert::From<std::num::ParseIntError>>::from` has no `#[warrant]` of its own, so it is held to the claims on `std::convert::From::from`, the trait method it implements: calls through the trait were checked against them
    = note: the claims on `std::convert::From::from` come from the built-in table: `"std::convert::From::from" = "pure, deterministic"`
-
-error: `<Money as std::ops::Add>::add` declares effect `db_read`, but implements `std::ops::Add::add`, which is `pure`
-  --> $DIR/traits_fail.rs:146:5
-   |
-LL |     fn add(self, other: Money) -> Money {
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = note: the claims on `std::ops::Add::add` come from the built-in table: `"std::ops::Add::add" = "pure, deterministic"`
-   = note: calls through the trait are checked against the claims on `std::ops::Add::add`, so every implementation must keep within them
-   = help: move the effect out of this implementation (an inherent method can have a claim of its own), or declare the claims every implementation may have under `"std::ops::Add::add"` in `dylint.toml`; every caller through the trait must then declare it
+   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<ParseError as std::convert::From<std::num::ParseIntError>>::from` on a known type, or passes the type to code that may call it, is told the call's claims are unknown
+   = help: declare what `<ParseError as std::convert::From<std::num::ParseIntError>>::from` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 error: `lookups` is declared `pure` but calls `<Registry as std::ops::Index<u32>>::index`, which has effect `may_panic`
-  --> $DIR/traits_fail.rs:177:5
+  --> $DIR/traits_fail.rs:183:5
    |
 LL |     registry[1] + plain[0] + list[1..][0]
    |     ^^^^^^^^^^^
    |
 note: `<Registry as std::ops::Index<u32>>::index` is declared here
-  --> $DIR/traits_fail.rs:160:5
+  --> $DIR/traits_fail.rs:166:5
    |
 LL |     fn index(&self, id: u32) -> &u32 {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `lookups` is declared `pure` but calls `<Plain as std::ops::Index<usize>>::index`, which has no `#[warrant]` claim, and `std::ops::Index::index`, the trait method it implements, has no table entry
-  --> $DIR/traits_fail.rs:177:19
+  --> $DIR/traits_fail.rs:183:19
    |
 LL |     registry[1] + plain[0] + list[1..][0]
    |                   ^^^^^^^^
@@ -225,20 +224,32 @@ LL |     registry[1] + plain[0] + list[1..][0]
    = help: add a `#[warrant(...)]` claim to `<Plain as std::ops::Index<usize>>::index`
    = help: otherwise, weaken the claim: declare the `effects(...)` `lookups` may have instead of `pure`
 
+error: `parse` is declared `pure` but calls `std::ops::FromResidual::from_residual`, which may call `<ParseError as std::convert::From<std::num::ParseIntError>>::from`, which has no `#[warrant]` claim and does more than the claims the table gives `std::convert::From::from`
+  --> $DIR/traits_fail.rs:193:8
+   |
+LL |     Ok(text.parse::<u32>()?)
+   |        ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `ParseError` is passed to `std::ops::FromResidual::from_residual`, whose claims hold for implementations of `std::convert::From::from` that keep to the table's; `<ParseError as std::convert::From<std::num::ParseIntError>>::from` has no `#[warrant]` claim and does more (see the warning on it)
+   = note: the claims on `std::convert::From::from` come from the built-in table: `"std::convert::From::from" = "pure, deterministic"`
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `<ParseError as std::convert::From<std::num::ParseIntError>>::from` saying what it does
+   = help: otherwise, weaken the claim: declare the `effects(...)` `parse` may have instead of `pure`
+
 error: `total` is declared `pure` but calls `<Money as std::ops::Add>::add`, which has effect `db_read`
-  --> $DIR/traits_fail.rs:192:5
+  --> $DIR/traits_fail.rs:200:5
    |
 LL |     a + b
    |     ^^^^^
    |
 note: `<Money as std::ops::Add>::add` is declared here
-  --> $DIR/traits_fail.rs:146:5
+  --> $DIR/traits_fail.rs:152:5
    |
 LL |     fn add(self, other: Money) -> Money {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `through_dyn` is declared `pure` but calls `Store::get`, which has effect `db_read`
-  --> $DIR/traits_fail.rs:199:5
+  --> $DIR/traits_fail.rs:207:5
    |
 LL |     store.get(1)
    |     ^^^^^^^^^^^^
@@ -250,7 +261,7 @@ LL |     fn get(&self, id: u32) -> u32;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `through_generic` is declared `pure` but calls `Store::put`, which has effect `db_write`
-  --> $DIR/traits_fail.rs:204:5
+  --> $DIR/traits_fail.rs:212:5
    |
 LL |     store.put(1);
    |     ^^^^^^^^^^^^
@@ -262,7 +273,7 @@ LL |     fn put(&self, id: u32);
    |     ^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `through_impl` calls `Store::put`, which has effect `db_write` that `through_impl` does not declare
-  --> $DIR/traits_fail.rs:209:5
+  --> $DIR/traits_fail.rs:217:5
    |
 LL |     store.put(1);
    |     ^^^^^^^^^^^^
@@ -274,7 +285,7 @@ LL |     fn put(&self, id: u32);
    |     ^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `through_known_impl` is declared `idempotent` but calls `<Db as Store>::put`, which is not
-  --> $DIR/traits_fail.rs:217:5
+  --> $DIR/traits_fail.rs:225:5
    |
 LL |     db.put(1);
    |     ^^^^^^^^^
@@ -288,7 +299,7 @@ LL |     fn put(&self, id: u32) {
    = help: if `through_known_impl` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
 error: `through_known_impl` is declared `idempotent` but calls `<Db as Store>::put`, which is not
-  --> $DIR/traits_fail.rs:218:5
+  --> $DIR/traits_fail.rs:226:5
    |
 LL |     Store::put(db, 2);
    |     ^^^^^^^^^^^^^^^^^
@@ -302,7 +313,7 @@ LL |     fn put(&self, id: u32) {
    = help: if `through_known_impl` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
 error: `label_of` is declared `pure` but calls `Named::label`, which has no `#[warrant]` claim
-  --> $DIR/traits_fail.rs:235:5
+  --> $DIR/traits_fail.rs:243:5
    |
 LL |     db.label()
    |     ^^^^^^^^^^
@@ -312,13 +323,13 @@ LL |     db.label()
    = help: otherwise, weaken the claim: declare the `effects(...)` `label_of` may have instead of `pure`
 
 error: `<Scratch as Snapshot>::save` implements `Snapshot::save`, which is `idempotent`, but calls `std::fs::write`, which is not
-  --> $DIR/traits_fail.rs:252:17
+  --> $DIR/traits_fail.rs:260:17
    |
 LL |         let _ = std::fs::write(path, "scratch");
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `<Scratch as Snapshot>::save` has no `#[warrant]` of its own, so it is held to the claims on `Snapshot::save`, the trait method it implements: calls through the trait were checked against them
-  --> $DIR/traits_fail.rs:241:5
+  --> $DIR/traits_fail.rs:249:5
    |
 LL |     fn save(&self, path: &str) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -327,13 +338,13 @@ LL |     fn save(&self, path: &str) {
    = help: if `<Scratch as Snapshot>::save` really is safe to retry, give it its own `#[warrant(assert(idempotent), ...)]`; nothing will check it
 
 error: `<Appender as Snapshot>::save` implements `Snapshot::save`, which is `idempotent`, but is not declared `idempotent` itself
-  --> $DIR/traits_fail.rs:261:5
+  --> $DIR/traits_fail.rs:269:5
    |
 LL |     fn save(&self, path: &str) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `Snapshot::save` is declared here
-  --> $DIR/traits_fail.rs:241:5
+  --> $DIR/traits_fail.rs:249:5
    |
 LL |     fn save(&self, path: &str) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -341,5 +352,5 @@ LL |     fn save(&self, path: &str) {
    = note: `<Appender as Snapshot>::save` has effect `fs` and is not declared `idempotent`, so a retry may repeat it
    = help: if repeating `<Appender as Snapshot>::save` is harmless, declare it `idempotent` (or `assert(idempotent)` if what it calls can't show it); otherwise it breaks the promise callers of `Snapshot::save` rely on
 
-error: aborting due to 24 previous errors; 1 warning emitted
+error: aborting due to 20 previous errors; 5 warnings emitted
 

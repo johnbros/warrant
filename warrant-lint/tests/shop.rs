@@ -3,10 +3,13 @@
 //!
 //! The UI tests in `ui/` compile single files. This test covers what they
 //! can't: claims read across modules and across crates (through crate
-//! metadata, including `deterministic`), claims from the workspace's own
-//! `dylint.toml`, `#[allow]` at one call site, an unknown callee from another
-//! crate (an error under `pure`, a warning under `effects(...)`), and whether
-//! two runs print exactly the same diagnostics.
+//! metadata, including `deterministic`, and a trait impl's own claim beyond
+//! the built-in table's entry for its trait method, used both where a call
+//! resolves to the impl and where std's generic code is given the type),
+//! claims from the workspace's own `dylint.toml`, `#[allow]` at one call
+//! site, an unknown callee from another crate (an error under `pure`, a
+//! warning under `effects(...)`), and whether two runs print exactly the
+//! same diagnostics.
 //!
 //! It also checks the claims snapshot (#13): the fixture's `dylint.toml`
 //! turns it on, and the files the lint writes must equal the ones committed
@@ -27,6 +30,20 @@ use serde_json::Value;
 /// `level [code] file:line:column: message`, in the order rustc emits them.
 /// Anything missing or extra fails the test.
 const EXPECTED: &[&str] = &[
+    // Cross-crate impl claim (#16): `store::log::LogLines`'s `next` declares
+    // `effects(fs)` in `store`, beyond the built-in table's `pure` for
+    // `Iterator::next`. A `for` loop resolves to the impl and uses its
+    // claim, read from `store`'s metadata. (`log_size`, which declares `fs`,
+    // iterates it through a `for` loop and an adapter, and passes.)
+    "error [warrant_effects] app/src/history.rs:26:17: \
+     `history::longest_entry` is declared `pure` but calls \
+     `<store::log::LogLines as std::iter::Iterator>::next`, which has effect `fs`",
+    // The same impl reached through std's generic code: `count` calls
+    // `next` on the `LogLines` it is given.
+    "error [warrant_effects] app/src/history.rs:38:5: \
+     `history::entry_count` is declared `pure` but calls `std::iter::Iterator::count`, \
+     which may call `<store::log::LogLines as std::iter::Iterator>::next`, which has \
+     effect `fs`",
     // Cross-crate trait: `Mailer::notify` has no claim of its own, so it is
     // held to the one on `store::orders::Notifier::notify`, read from
     // `store`'s metadata.
@@ -56,7 +73,7 @@ const EXPECTED: &[&str] = &[
     "error [warrant_unverified] app/src/receipt.rs:60:5: \
      `receipt::receipt_tax` is declared `pure` but calls `store::pricing::sales_tax`, \
      which has no `#[warrant]` claim or table entry",
-    "warning [warrant_unknown_callee] app/src/main.rs:58:13: \
+    "warning [warrant_unknown_callee] app/src/main.rs:59:13: \
      `quote_with_tax` calls `store::pricing::sales_tax`, which has no `#[warrant]` claim \
      or table entry, so the claim `effects(db_read)` on `quote_with_tax` is not fully \
      checked",
@@ -70,7 +87,7 @@ const EXPECTED: &[&str] = &[
     // whose `idempotent` is asserted: the marker's `asserted=` part is read
     // from `store`'s metadata, and `export_prices`'s own call to
     // `std::fs::write` is not reported in `store`.)
-    "error [warrant_idempotent] app/src/main.rs:85:5: \
+    "error [warrant_idempotent] app/src/main.rs:86:5: \
      `retry_checkout` is declared `idempotent` but calls `store::db::save_order`, \
      which is not",
 ];

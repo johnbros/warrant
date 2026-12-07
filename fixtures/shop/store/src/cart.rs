@@ -38,10 +38,11 @@ impl Cart {
 impl Default for Cart {
     /// A trait impl method with a claim of its own: it is listed in the
     /// snapshot under `<cart::Cart as std::default::Default>::default`. The
-    /// built-in table says `Default::default` is `pure, deterministic`
-    /// (#15), and an impl must claim no less, so `pure` alone would be an
-    /// error here.
-    #[warrant(pure, deterministic)]
+    /// built-in table says `Default::default` is `pure, deterministic`, but
+    /// a table entry does not bind the crate's own impls (#16): this one may
+    /// say `pure` alone, and a `deterministic` caller that reaches it is
+    /// told so at the call.
+    #[warrant(pure)]
     fn default() -> Cart {
         Cart::new()
     }

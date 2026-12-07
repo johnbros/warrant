@@ -1,0 +1,263 @@
+error: `loop_over` is declared `pure` but calls `<Lines as std::iter::Iterator>::next`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:49:17
+   |
+LL |     for line in lines(path) {
+   |                 ^^^^^^^^^^^
+   |
+note: `<Lines as std::iter::Iterator>::next` is declared here
+  --> $DIR/traits_table_fail.rs:36:5
+   |
+LL |     fn next(&mut self) -> Option<String> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `collect_lengths` is declared `pure` but calls `std::iter::Iterator::collect`, which may call `<Lines as std::iter::Iterator>::next`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:59:5
+   |
+LL |     lines(path).map(|line| line.len()).collect()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Lines as std::iter::Iterator>::next` is declared here
+  --> $DIR/traits_table_fail.rs:36:5
+   |
+LL |     fn next(&mut self) -> Option<String> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Lines` is passed to `std::iter::Iterator::collect`, whose claims hold for implementations of `std::iter::Iterator::next` that keep to the table's; `<Lines as std::iter::Iterator>::next` declares `effects(fs)`
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+
+error: `count_lines` is declared `pure` but calls `std::iter::Iterator::count`, which may call `<Lines as std::iter::Iterator>::next`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:64:5
+   |
+LL |     lines(path).count()
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Lines as std::iter::Iterator>::next` is declared here
+  --> $DIR/traits_table_fail.rs:36:5
+   |
+LL |     fn next(&mut self) -> Option<String> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Lines` is passed to `std::iter::Iterator::count`, whose claims hold for implementations of `std::iter::Iterator::next` that keep to the table's; `<Lines as std::iter::Iterator>::next` declares `effects(fs)`
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+
+error: `count_rest` is declared `pure` but calls `std::iter::Iterator::count`, which may call `<Lines as std::iter::Iterator>::next`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:71:5
+   |
+LL |     (&mut it).filter(|line| !line.is_empty()).count()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Lines as std::iter::Iterator>::next` is declared here
+  --> $DIR/traits_table_fail.rs:36:5
+   |
+LL |     fn next(&mut self) -> Option<String> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Lines` is passed to `std::iter::Iterator::count`, whose claims hold for implementations of `std::iter::Iterator::next` that keep to the table's; `<Lines as std::iter::Iterator>::next` declares `effects(fs)`
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+
+error: `loop_filtered` is declared `pure` but calls `std::iter::Iterator::next`, which may call `<Lines as std::iter::Iterator>::next`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:77:17
+   |
+LL |     for line in lines(path).filter(|line| line.starts_with('#')) {
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Lines as std::iter::Iterator>::next` is declared here
+  --> $DIR/traits_table_fail.rs:36:5
+   |
+LL |     fn next(&mut self) -> Option<String> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Lines` is passed to `std::iter::Iterator::next`, whose claims hold for implementations of `std::iter::Iterator::next` that keep to the table's; `<Lines as std::iter::Iterator>::next` declares `effects(fs)`
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+
+error: `longest_line` is declared `pure` but calls `longest`, which may call `<Lines as std::iter::Iterator>::next`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:92:5
+   |
+LL |     longest(lines(path))
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Lines as std::iter::Iterator>::next` is declared here
+  --> $DIR/traits_table_fail.rs:36:5
+   |
+LL |     fn next(&mut self) -> Option<String> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Lines` is passed to `longest`, whose claims hold for implementations of `std::iter::Iterator::next` that keep to the table's; `<Lines as std::iter::Iterator>::next` declares `effects(fs)`
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+
+error: `count_opaque` is declared `pure` but calls `std::iter::Iterator::count`, which may call `<Lines as std::iter::Iterator>::next`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:104:5
+   |
+LL |     lines_of(path).count()
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Lines as std::iter::Iterator>::next` is declared here
+  --> $DIR/traits_table_fail.rs:36:5
+   |
+LL |     fn next(&mut self) -> Option<String> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Lines` is passed to `std::iter::Iterator::count`, whose claims hold for implementations of `std::iter::Iterator::next` that keep to the table's; `<Lines as std::iter::Iterator>::next` declares `effects(fs)`
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+
+error: `boxed` is declared `pure` but converts `Lines` to `dyn std::iter::Iterator<Item = std::string::String>`, so calls through it may run `<Lines as std::iter::Iterator>::next`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:111:5
+   |
+LL |     Box::new(lines(path))
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Lines as std::iter::Iterator>::next` is declared here
+  --> $DIR/traits_table_fail.rs:36:5
+   |
+LL |     fn next(&mut self) -> Option<String> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: calls through `dyn std::iter::Iterator<Item = std::string::String>` are checked against the table's claims for `std::iter::Iterator::next`; `<Lines as std::iter::Iterator>::next` declares `effects(fs)`
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+
+error: `describe` is declared `pure` but calls `std::string::ToString::to_string`, which may call `<Loud as std::fmt::Display>::fmt`, which has effect `console`
+  --> $DIR/traits_table_fail.rs:128:16
+   |
+LL |     let text = loud.to_string();
+   |                ^^^^^^^^^^^^^^^^
+   |
+note: `<Loud as std::fmt::Display>::fmt` is declared here
+  --> $DIR/traits_table_fail.rs:120:5
+   |
+LL |     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Loud` is passed to `std::string::ToString::to_string`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<Loud as std::fmt::Display>::fmt` declares `effects(console)`
+   = note: the claims on `std::fmt::Display::fmt` come from the built-in table: `"std::fmt::*" = "pure"`
+
+error: `describe` is declared `pure` but calls `core::fmt::rt::Argument::new_display`, which may call `<Loud as std::fmt::Display>::fmt`, which has effect `console`
+  --> $DIR/traits_table_fail.rs:129:5
+   |
+LL |     format!("{loud}: {text}")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Loud as std::fmt::Display>::fmt` is declared here
+  --> $DIR/traits_table_fail.rs:120:5
+   |
+LL |     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Loud` is passed to `core::fmt::rt::Argument::new_display`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<Loud as std::fmt::Display>::fmt` declares `effects(console)`
+   = note: the claims on `std::fmt::Display::fmt` come from the built-in table: `"std::fmt::*" = "pure"`
+
+warning: `<Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`
+  --> $DIR/traits_table_fail.rs:139:5
+   |
+LL |     fn next(&mut self) -> Option<u32> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `send`, which has effect `network`
+  --> $DIR/traits_table_fail.rs:140:9
+   |
+LL |         send(self.0);
+   |         ^^^^^^^^^^^^
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Ticks as std::iter::Iterator>::next` on a known type, or passes the type to code that may call it, is told the call's claims are unknown
+   = help: declare what `<Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+   = note: `#[warn(warrant_impl_exceeds_default)]` on by default
+
+error: `tick` is declared `pure` but calls `<Ticks as std::iter::Iterator>::next`, which has no `#[warrant]` claim and does more than the claims the table gives `std::iter::Iterator::next`
+  --> $DIR/traits_table_fail.rs:150:5
+   |
+LL |     ticks.next()
+   |     ^^^^^^^^^^^^
+   |
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+   = note: those claims hold for implementations that keep to them; `<Ticks as std::iter::Iterator>::next` does not (see the warning on it), so what it does is unknown
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `<Ticks as std::iter::Iterator>::next` saying what it does
+   = help: otherwise, weaken the claim: declare the `effects(...)` `tick` may have instead of `pure`
+   = note: `#[deny(warrant_unverified)]` on by default
+
+error: `tick_three` is declared `pure` but calls `std::iter::Iterator::sum`, which may call `<Ticks as std::iter::Iterator>::next`, which has no `#[warrant]` claim and does more than the claims the table gives `std::iter::Iterator::next`
+  --> $DIR/traits_table_fail.rs:155:5
+   |
+LL |     ticks.take(3).sum()
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `Ticks` is passed to `std::iter::Iterator::sum`, whose claims hold for implementations of `std::iter::Iterator::next` that keep to the table's; `<Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim and does more (see the warning on it)
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `<Ticks as std::iter::Iterator>::next` saying what it does
+   = help: otherwise, weaken the claim: declare the `effects(...)` `tick_three` may have instead of `pure`
+
+warning: `tick_and_send` calls `<Ticks as std::iter::Iterator>::next`, which has no `#[warrant]` claim and does more than the claims the table gives `std::iter::Iterator::next`, so the claim `effects(network)` on `tick_and_send` is not fully checked
+  --> $DIR/traits_table_fail.rs:162:5
+   |
+LL |     ticks.next()
+   |     ^^^^^^^^^^^^
+   |
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+   = note: those claims hold for implementations that keep to them; `<Ticks as std::iter::Iterator>::next` does not (see the warning on it), so what it does is unknown
+   = help: add a `#[warrant(...)]` claim to `<Ticks as std::iter::Iterator>::next` saying what it does
+   = note: `#[warn(warrant_unknown_callee)]` on by default
+
+warning: `<Config as std::clone::Clone>::clone` has no `#[warrant]` claim, and does more than the claims the table gives `std::clone::Clone::clone`
+  --> $DIR/traits_table_fail.rs:169:10
+   |
+LL | #[derive(Clone)]
+   |          ^^^^^
+   |
+   = note: it calls `std::sync::OnceLock::clone`, which is not `deterministic`
+   = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
+   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Config as std::clone::Clone>::clone` on a known type, or passes the type to code that may call it, is checked as if `<Config as std::clone::Clone>::clone` claimed `pure`
+   = help: `<Config as std::clone::Clone>::clone` is derived, so it can't carry a claim; implement the trait by hand with a `#[warrant(...)]` claim to give it one
+
+error: `copy_config_exactly` is declared `deterministic` but calls `<Config as std::clone::Clone>::clone`, which is not
+  --> $DIR/traits_table_fail.rs:181:6
+   |
+LL |     (config.clone(), all.clone())
+   |      ^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
+   = note: `<Config as std::clone::Clone>::clone` has no `#[warrant]` claim and does not keep to every claim the table gives `std::clone::Clone::clone` (see the warning on it), so it is held to those it keeps: `pure`
+   = note: `<Config as std::clone::Clone>::clone` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: `<Config as std::clone::Clone>::clone` is derived, so it can't carry a claim; if it should be deterministic, implement the trait by hand with a `#[warrant(...)]` claim saying so
+   = help: if `copy_config_exactly` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = note: `#[deny(warrant_deterministic)]` on by default
+
+error: `copy_config_exactly` is declared `deterministic` but calls `std::clone::Clone::clone`, which may call `<Config as std::clone::Clone>::clone`, which is not
+  --> $DIR/traits_table_fail.rs:181:22
+   |
+LL |     (config.clone(), all.clone())
+   |                      ^^^^^^^^^^^
+   |
+   = note: `Config` is passed to `std::clone::Clone::clone`, whose claims hold for implementations of `std::clone::Clone::clone` that keep to the table's; `<Config as std::clone::Clone>::clone` has no `#[warrant]` claim and keeps only to `pure` (see the warning on it)
+   = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
+   = note: `<Config as std::clone::Clone>::clone` is not declared `deterministic`, so it may give different results on different runs or machines
+   = help: `<Config as std::clone::Clone>::clone` is derived, so it can't carry a claim; if it should be deterministic, implement the trait by hand with a `#[warrant(...)]` claim saying so
+   = help: if `copy_config_exactly` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `fresh_cart` is declared `deterministic` but calls `<Cart as std::default::Default>::default`, which is not
+  --> $DIR/traits_table_fail.rs:200:6
+   |
+LL |     (Cart::default(), std::mem::take(cart))
+   |      ^^^^^^^^^^^^^^^
+   |
+note: `<Cart as std::default::Default>::default` is declared here
+  --> $DIR/traits_table_fail.rs:193:5
+   |
+LL |     fn default() -> Cart {
+   |     ^^^^^^^^^^^^^^^^^^^^
+   = note: `<Cart as std::default::Default>::default` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `<Cart as std::default::Default>::default` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `fresh_cart` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `fresh_cart` is declared `deterministic` but calls `std::mem::take`, which may call `<Cart as std::default::Default>::default`, which is not
+  --> $DIR/traits_table_fail.rs:200:23
+   |
+LL |     (Cart::default(), std::mem::take(cart))
+   |                       ^^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Cart as std::default::Default>::default` is declared here
+  --> $DIR/traits_table_fail.rs:193:5
+   |
+LL |     fn default() -> Cart {
+   |     ^^^^^^^^^^^^^^^^^^^^
+   = note: `Cart` is passed to `std::mem::take`, whose claims hold for implementations of `std::default::Default::default` that keep to the table's; `<Cart as std::default::Default>::default` declares `pure`
+   = note: the claims on `std::default::Default::default` come from the built-in table: `"std::default::Default::default" = "pure, deterministic"`
+   = note: `<Cart as std::default::Default>::default` is not declared `deterministic`, so it may give different results on different runs or machines
+   = help: if `<Cart as std::default::Default>::default` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `fresh_cart` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: aborting due to 16 previous errors; 3 warnings emitted
+
