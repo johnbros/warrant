@@ -1,0 +1,6 @@
+# Passed to the `default_pass` UI test as the workspace's `dylint.toml`. The
+# fixture's crate is `default_pass`.
+
+[warrant_lint.default]
+"default_pass::sim" = "pure, deterministic"
+"default_pass::sim::report" = "effects(console)"

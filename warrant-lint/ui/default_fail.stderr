@@ -1,0 +1,284 @@
+error: `print_score` is held to `pure` by default but calls `std::io::_print`, which has effect `console`
+  --> $DIR/default_fail.rs:19:5
+   |
+LL |     println!("{score}");
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `print_score` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
+   = help: to make an exception, give `print_score` its own `#[warrant(...)]`
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `print_score` is held to `deterministic` by default but calls `core::fmt::rt::Argument::new_display`, which is not
+  --> $DIR/default_fail.rs:19:5
+   |
+LL |     println!("{score}");
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `print_score` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: the claims on `core::fmt::rt::Argument::new_display` come from the built-in table: `"core::fmt::rt::*" = "pure"`
+   = note: `core::fmt::rt::Argument::new_display` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = note: this macro call also calls `std::fmt::Arguments::new`, which is not `deterministic` either
+   = help: if `core::fmt::rt::Argument::new_display` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "core::fmt::rt::Argument::new_display" = "deterministic, pure"
+   = help: if `print_score` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+   = help: to make an exception, give `print_score` its own `#[warrant(...)]`
+   = note: `#[deny(warrant_deterministic)]` on by default
+
+error: `wobble` is held to `deterministic` by default but calls `f64::sin`, which is not
+  --> $DIR/default_fail.rs:24:5
+   |
+LL |     angle.sin()
+   |     ^^^^^^^^^^^
+   |
+   = note: `wobble` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: the claims on `f64::sin` come from the built-in table: `"f64::*" = "pure"`
+   = note: `f64::sin` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `f64::sin` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "f64::sin" = "deterministic, pure"
+   = help: if `wobble` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+   = help: to make an exception, give `wobble` its own `#[warrant(...)]`
+
+error: `relay` is held to `pure` by default but calls `shout`, which has effect `console`
+  --> $DIR/default_fail.rs:35:5
+   |
+LL |     shout(score);
+   |     ^^^^^^^^^^^^
+   |
+note: `shout` is declared here
+  --> $DIR/default_fail.rs:29:1
+   |
+LL | fn shout(score: i64) {
+   | ^^^^^^^^^^^^^^^^^^^^
+   = note: `relay` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = help: to make an exception, give `relay` its own `#[warrant(...)]`
+
+error: `best` is held to `deterministic` by default but calls `loose::pick`, which is not
+  --> $DIR/default_fail.rs:55:5
+   |
+LL |     loose::pick(a, b)
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `best` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: the claims on `loose::pick` come from the default for `default_fail::loose` in `dylint.toml`: `pure`; it has no `#[warrant]` of its own
+   = note: `loose::pick` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `loose::pick` always gives the same result for the same arguments, give it its own `#[warrant(...)]` claim that says `deterministic`
+   = help: if `best` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+   = help: to make an exception, give `best` its own `#[warrant(...)]`
+
+error: `<Score as std::fmt::Display>::fmt` is held to `deterministic` by default but calls `std::fmt::Formatter::write_fmt`, which is not
+  --> $DIR/default_fail.rs:64:9
+   |
+LL |         write!(f, "{}", self.0)
+   |         ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `<Score as std::fmt::Display>::fmt` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: the claims on `std::fmt::Formatter::write_fmt` come from the built-in table: `"std::fmt::*" = "pure"`
+   = note: `std::fmt::Formatter::write_fmt` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = note: this macro call also calls `core::fmt::rt::Argument::new_display` and `std::fmt::Arguments::new`, which are not `deterministic` either
+   = help: if `std::fmt::Formatter::write_fmt` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "std::fmt::Formatter::write_fmt" = "deterministic, pure"
+   = help: if `<Score as std::fmt::Display>::fmt` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+   = help: to make an exception, give `<Score as std::fmt::Display>::fmt` its own `#[warrant(...)]`
+
+error: `<Point as Render>::render` implements `Render::render`, which is `deterministic`, but calls `std::fmt::format`, which is not
+  --> $DIR/default_fail.rs:76:9
+   |
+LL |         format!("{}", self.x)
+   |         ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `<Point as Render>::render` has no `#[warrant]` of its own, so it is held to the claims on `Render::render`, the trait method it implements: calls through the trait were checked against them
+   = note: the claims on `Render::render` come from the default for `default_fail` in `dylint.toml`: `pure, deterministic`; it has no `#[warrant]` of its own
+   = note: the claims on `std::fmt::format` come from the built-in table: `"std::fmt::*" = "pure"`
+   = note: `std::fmt::format` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = note: this macro call also calls `core::fmt::rt::Argument::new_display` and `std::fmt::Arguments::new`, which are not `deterministic` either
+   = help: if `std::fmt::format` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "std::fmt::format" = "deterministic, pure"
+   = help: if `<Point as Render>::render` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+
+error: `<Score as Render>::render` declares effect `console`, but implements `Render::render`, which is `pure`
+  --> $DIR/default_fail.rs:83:5
+   |
+LL |     fn render(&self) -> String {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `Render::render` come from the default for `default_fail` in `dylint.toml`: `pure, deterministic`; it has no `#[warrant]` of its own
+   = note: calls through the trait are checked against the claims on `Render::render`, so every implementation must keep within them
+   = help: move the effect out of this implementation (an inherent method can have a claim of its own), or give `Render::render` its own `#[warrant(...)]` with a wider claim; every caller through the trait must then declare it
+
+error: `describe` is held to `deterministic` by default but calls `std::fmt::format`, which is not
+  --> $DIR/default_fail.rs:98:5
+   |
+LL |     format!("{point:?}")
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `describe` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: the claims on `std::fmt::format` come from the built-in table: `"std::fmt::*" = "pure"`
+   = note: `std::fmt::format` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = note: this macro call also calls `core::fmt::rt::Argument::new_debug` and `std::fmt::Arguments::new`, which are not `deterministic` either
+   = help: if `std::fmt::format` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "std::fmt::format" = "deterministic, pure"
+   = help: if `describe` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+   = help: to make an exception, give `describe` its own `#[warrant(...)]`
+
+error: `digest` is held to `deterministic` and `pure` by default but calls `std::hash::DefaultHasher::new`, which has no `#[warrant]` claim or table entry
+  --> $DIR/default_fail.rs:102:22
+   |
+LL |     let mut hasher = DefaultHasher::new();
+   |                      ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `digest` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: `deterministic` and `pure` are checked against every call in the body, so a call with unknown claims leaves them unverified
+   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::hash::DefaultHasher::new" = "..."
+   = help: `digest` also calls `std::hash::DefaultHasher::finish` with no claims; if one claim fits all of them, one entry covers everything under `std::hash::DefaultHasher`:
+           [warrant_lint.claims]
+           "std::hash::DefaultHasher::*" = "..."
+   = help: otherwise, if `digest` can't keep these claims, give it its own `#[warrant(...)]` with weaker claims: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
+   = help: to make an exception, give `digest` its own `#[warrant(...)]`
+   = note: `#[deny(warrant_unverified)]` on by default
+
+error: `digest` is held to `deterministic` and `pure` by default but calls `<Point as std::hash::Hash>::hash`, which has no `#[warrant]` claim, and `std::hash::Hash::hash`, the trait method it implements, has no table entry
+  --> $DIR/default_fail.rs:103:5
+   |
+LL |     point.hash(&mut hasher);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `digest` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: `deterministic` and `pure` are checked against every call in the body, so a call with unknown claims leaves them unverified
+   = help: add a `#[warrant(...)]` claim to `<Point as std::hash::Hash>::hash`
+   = help: otherwise, if `digest` can't keep these claims, give it its own `#[warrant(...)]` with weaker claims: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
+   = help: to make an exception, give `digest` its own `#[warrant(...)]`
+
+error: `digest` is held to `deterministic` and `pure` by default but calls `std::hash::Hasher::finish`, which has no `#[warrant]` claim or table entry
+  --> $DIR/default_fail.rs:104:5
+   |
+LL |     hasher.finish()
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `digest` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: `deterministic` and `pure` are checked against every call in the body, so a call with unknown claims leaves them unverified
+   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::hash::Hasher::finish" = "..."
+           "std::hash::DefaultHasher::finish" = "..."
+           (the first line covers every type; the second only this one)
+   = help: otherwise, if `digest` can't keep these claims, give it its own `#[warrant(...)]` with weaker claims: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
+   = help: to make an exception, give `digest` its own `#[warrant(...)]`
+
+warning: `<Cache as std::clone::Clone>::clone` has no `#[warrant]` claim, and does more than the claims the table gives `std::clone::Clone::clone`
+  --> $DIR/default_fail.rs:109:10
+   |
+LL | #[derive(Clone)]
+   |          ^^^^^
+   |
+   = note: it calls `std::sync::OnceLock::clone`, which is not `deterministic`
+   = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
+   = note: code with a claim that calls `<Cache as std::clone::Clone>::clone` on a known type, passes the type to generic code, or converts it to `dyn`, is checked as if `<Cache as std::clone::Clone>::clone` claimed `pure`; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
+   = help: `<Cache as std::clone::Clone>::clone` is derived, so it can't carry a claim; implement the trait by hand with a `#[warrant(...)]` claim to give it one
+   = note: `#[warn(warrant_impl_exceeds_default)]` on by default
+
+error: `copy_cache` is held to `deterministic` by default but calls `<Cache as std::clone::Clone>::clone`, which is not
+  --> $DIR/default_fail.rs:115:5
+   |
+LL |     cache.clone()
+   |     ^^^^^^^^^^^^^
+   |
+   = note: `copy_cache` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
+   = note: `<Cache as std::clone::Clone>::clone` has no `#[warrant]` claim and does not keep to every claim the table gives `std::clone::Clone::clone` (see the warning on it), so it is held to those it keeps: `pure`
+   = note: `<Cache as std::clone::Clone>::clone` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: `<Cache as std::clone::Clone>::clone` is derived, so it can't carry a claim; if it should be deterministic, implement the trait by hand with a `#[warrant(...)]` claim saying so
+   = help: if `copy_cache` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+   = help: to make an exception, give `copy_cache` its own `#[warrant(...)]`
+
+error: `passes_shout` is held to `pure` by default but calls `shout`, which has effect `console`
+  --> $DIR/default_fail.rs:124:11
+   |
+LL |     apply(shout, score);
+   |           ^^^^^
+   |
+note: `shout` is declared here
+  --> $DIR/default_fail.rs:29:1
+   |
+LL | fn shout(score: i64) {
+   | ^^^^^^^^^^^^^^^^^^^^
+   = note: `passes_shout` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: `shout` is passed to `apply`, which may call it
+   = help: to make an exception, give `passes_shout` its own `#[warrant(...)]`
+
+error: `noisy_sum` is held to `pure` by default but calls `std::io::_print`, which has effect `console`
+  --> $DIR/default_fail.rs:132:13
+   |
+LL |             println!("{score}");
+   |             ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `noisy_sum` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
+   = help: to make an exception, give `noisy_sum` its own `#[warrant(...)]`
+
+error: `noisy_sum` is held to `deterministic` by default but calls `core::fmt::rt::Argument::new_display`, which is not
+  --> $DIR/default_fail.rs:132:13
+   |
+LL |             println!("{score}");
+   |             ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `noisy_sum` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: the claims on `core::fmt::rt::Argument::new_display` come from the built-in table: `"core::fmt::rt::*" = "pure"`
+   = note: `core::fmt::rt::Argument::new_display` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = note: this macro call also calls `std::fmt::Arguments::new`, which is not `deterministic` either
+   = help: if `core::fmt::rt::Argument::new_display` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "core::fmt::rt::Argument::new_display" = "deterministic, pure"
+   = help: if `noisy_sum` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+   = help: to make an exception, give `noisy_sum` its own `#[warrant(...)]`
+
+warning: `shell::show` calls `labs`, which has no `#[warrant]` claim, so the claim `effects(console)` it has by default is not fully checked
+  --> $DIR/default_fail.rs:149:24
+   |
+LL |         println!("{}", super::labs(x));
+   |                        ^^^^^^^^^^^^^^
+   |
+   = note: `shell::show` has no `#[warrant]`, so it is checked against the default for `default_fail::shell` in `dylint.toml`: `effects(console)`
+   = help: add a `#[warrant(...)]` claim to `labs`
+   = help: to make an exception, give `shell::show` its own `#[warrant(...)]`
+   = note: `#[warn(warrant_unknown_callee)]` on by default
+
+error: `shell::load` calls `std::fs::read`, which has effect `fs` that the default claim on `shell::load` does not include
+  --> $DIR/default_fail.rs:153:9
+   |
+LL |         std::fs::read("save").unwrap_or_default()
+   |         ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `shell::load` has no `#[warrant]`, so it is checked against the default for `default_fail::shell` in `dylint.toml`: `effects(console)`
+   = note: the claims on `std::fs::read` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+   = help: to make an exception, give `shell::load` its own `#[warrant(...)]`
+
+error: `magnitude` is held to `deterministic` and `pure` by default but calls `labs`, which has no `#[warrant]` claim
+  --> $DIR/default_fail.rs:164:5
+   |
+LL |     labs(x)
+   |     ^^^^^^^
+   |
+   = note: `magnitude` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: `deterministic` and `pure` are checked against every call in the body, so a call with unknown claims leaves them unverified
+   = help: add a `#[warrant(...)]` claim to `labs`
+   = help: otherwise, if `magnitude` can't keep these claims, give it its own `#[warrant(...)]` with weaker claims: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
+   = help: to make an exception, give `magnitude` its own `#[warrant(...)]`
+
+error: aborting due to 18 previous errors; 2 warnings emitted
+

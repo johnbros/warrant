@@ -2,9 +2,20 @@
 //! written to a file that is committed with the code (#13, provisional).
 //!
 //! ```text
-//! # warrant claims v2: crate `store` (lib). Written by warrant-lint; do not edit.
+//! # warrant claims v3: crate `store` (lib). Written by warrant-lint; do not edit.
 //! cart::Cart::add = pure
 //! db::export_prices = assert(idempotent), effects(fs)
+//! ```
+//!
+//! The defaults that cover the crate's modules (#23, provisional) follow the
+//! first line, one per module, sorted. A function covered by one with no
+//! `#[warrant]` of its own has no line; one with its own (an exception) does:
+//!
+//! ```text
+//! # warrant claims v3: crate `sim` (lib). Written by warrant-lint; do not edit.
+//! # default `sim` = deterministic, pure
+//! # default `sim::debug` = effects(console)
+//! sim::world::checksum = pure, assert(deterministic)
 //! ```
 //!
 //! The lint collects the entries and writes the file; this module only says
@@ -15,8 +26,9 @@
 use crate::Claims;
 
 /// The version in a snapshot's first line. Bump it when the line format
-/// changes in a way a reader could misread.
-pub const SNAPSHOT_VERSION: u32 = 2;
+/// changes in a way a reader could misread. `3` added the lines for
+/// defaults (#23), which a reader of `2` would take for a function's line.
+pub const SNAPSHOT_VERSION: u32 = 3;
 
 /// The separator between a function's path and its claims. Claims never
 /// contain `=`, so a reader splits a line at its last ` = `.
@@ -27,6 +39,9 @@ pub const SNAPSHOT_SEPARATOR: &str = " = ";
 pub struct Snapshot {
     /// `(path, claims)` pairs, in no particular order.
     entries: Vec<(String, String)>,
+    /// `(module, claims)` for each default that covers a module of the
+    /// crate, in no particular order.
+    defaults: Vec<(String, String)>,
 }
 
 impl Snapshot {
@@ -40,9 +55,15 @@ impl Snapshot {
         self.entries.push((path.into(), claims.to_string()));
     }
 
-    /// Whether no function declares claims.
+    /// Records that functions in `module` (the crate's name first) with no
+    /// `#[warrant]` of their own have the default `claims`.
+    pub fn add_default(&mut self, module: impl Into<String>, claims: &Claims) {
+        self.defaults.push((module.into(), claims.to_string()));
+    }
+
+    /// Whether no function declares claims and no default covers the crate.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.defaults.is_empty()
     }
 
     /// Paths that more than one entry has, sorted. A reader can't tell such
@@ -60,16 +81,24 @@ impl Snapshot {
     }
 
     /// The file's text: a header naming the format version, the crate and
-    /// what kind of target it is (`lib`, `bin`), then one line per entry,
-    /// `path = claims`, sorted by path (then by claims, so the order is total
-    /// even when two paths are the same). Ends with a newline.
+    /// what kind of target it is (`lib`, `bin`), then one line per default,
+    /// ``# default `module` = claims``, sorted by module, then one line per
+    /// entry, `path = claims`, sorted by path (then by claims, so the order
+    /// is total even when two paths are the same). Ends with a newline.
     pub fn render(&self, crate_name: &str, kind: &str) -> String {
         let mut entries: Vec<&(String, String)> = self.entries.iter().collect();
         entries.sort_unstable();
+        let mut defaults: Vec<&(String, String)> = self.defaults.iter().collect();
+        defaults.sort_unstable();
         let mut text = format!(
             "# warrant claims v{SNAPSHOT_VERSION}: crate `{crate_name}` ({kind}). \
              Written by warrant-lint; do not edit.\n"
         );
+        for (module, claims) in defaults {
+            text.push_str(&format!(
+                "# default `{module}`{SNAPSHOT_SEPARATOR}{claims}\n"
+            ));
+        }
         for (path, claims) in entries {
             text.push_str(&format!("{path}{SNAPSHOT_SEPARATOR}{claims}\n"));
         }
@@ -105,7 +134,7 @@ mod tests {
     fn renders_a_header_then_sorted_lines_in_attribute_syntax() {
         assert_eq!(
             sample().render("store", "lib"),
-            "# warrant claims v2: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v3: crate `store` (lib). Written by warrant-lint; do not edit.\n\
              <cart::Cart as std::default::Default>::default = pure\n\
              cart::Cart::add = pure\n\
              db::export_prices = assert(idempotent), effects(fs)\n\
@@ -134,10 +163,39 @@ mod tests {
         snapshot.add("sim::hash", &claims("assert(deterministic), pure"));
         assert_eq!(
             snapshot.render("sim", "lib"),
-            "# warrant claims v2: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v3: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              sim::hash = pure, assert(deterministic)\n\
              sim::sorted_ids = assert(deterministic), effects(may_panic)\n\
              sim::step = deterministic, pure\n"
+        );
+    }
+
+    /// Defaults are listed after the first line, sorted, as comments; a
+    /// function a default covers has no line, and an exception has one.
+    #[test]
+    fn defaults_are_listed_in_the_header_sorted() {
+        let mut snapshot = Snapshot::new();
+        snapshot.add(
+            "sim::world::checksum",
+            &claims("pure, assert(deterministic)"),
+        );
+        snapshot.add_default("sim::debug", &claims("effects(console)"));
+        snapshot.add_default("sim", &claims("pure, deterministic"));
+        assert!(!snapshot.is_empty());
+        assert_eq!(
+            snapshot.render("sim", "lib"),
+            "# warrant claims v3: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+             # default `sim` = deterministic, pure\n\
+             # default `sim::debug` = effects(console)\n\
+             sim::world::checksum = pure, assert(deterministic)\n"
+        );
+        let mut only_default = Snapshot::new();
+        only_default.add_default("sim", &claims("pure, deterministic"));
+        assert!(!only_default.is_empty());
+        assert_eq!(
+            only_default.render("sim", "lib"),
+            "# warrant claims v3: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+             # default `sim` = deterministic, pure\n"
         );
     }
 
@@ -158,7 +216,7 @@ mod tests {
     fn empty_snapshot_is_only_the_header() {
         assert_eq!(
             Snapshot::new().render("app", "bin"),
-            "# warrant claims v2: crate `app` (bin). Written by warrant-lint; do not edit.\n"
+            "# warrant claims v3: crate `app` (bin). Written by warrant-lint; do not edit.\n"
         );
     }
 
@@ -206,7 +264,7 @@ mod tests {
         assert_eq!(snapshot.duplicate_paths(), ["outer::inner"]);
         assert_eq!(
             snapshot.render("c", "lib"),
-            "# warrant claims v2: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v3: crate `c` (lib). Written by warrant-lint; do not edit.\n\
              other = pure\n\
              outer::inner = effects(fs)\n\
              outer::inner = pure\n\
@@ -237,7 +295,7 @@ mod tests {
         let text = snapshot.render("store", "lib");
         assert_eq!(
             text,
-            "# warrant claims v2: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v3: crate `store` (lib). Written by warrant-lint; do not edit.\n\
              <std::vec::Vec<units::Qty<_>> as units::Unit>::unit = pure\n\
              <units::Cents as std::convert::From<u32>>::from = pure\n\
              <units::Cents as std::convert::From<u64>>::from = pure\n\

@@ -1,0 +1,12 @@
+# Passed to the `default_fail` UI test as the workspace's `dylint.toml`. The
+# fixture's crate is `default_fail`.
+
+[warrant_lint.default]
+"default_fail" = "pure, deterministic"
+"default_fail::loose" = "pure"
+"default_fail::shell" = "effects(console)"
+
+# Entries for code that can't carry a `#[warrant]`. This one names a function
+# written in the crate, which a default covers; it does not apply.
+[warrant_lint.claims]
+"default_fail::wobble" = "pure"

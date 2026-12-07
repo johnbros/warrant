@@ -12,3 +12,7 @@ snapshot = "/srv/claims"
 "std::process::exit" = "pure, effects(may_panic)"
 "std::thread::spawn" = ["effects(network)"]
 "std::fs::write" = "assert(idempotent), effects(fs)"
+
+# A default names a module, never with `::*`; nothing is covered.
+[warrant_lint.default]
+"bad_config::*" = "pure"

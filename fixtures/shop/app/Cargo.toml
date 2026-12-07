@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 labels.workspace = true
+sim.workspace = true
 store.workspace = true
 warrant-macros.workspace = true
 

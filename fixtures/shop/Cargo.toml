@@ -1,15 +1,17 @@
 # A small two-crate workspace, plus a proc-macro crate `labels` that `app`
-# uses, that `warrant-lint/tests/shop.rs` runs `cargo dylint` against. It is its own workspace, excluded from the one at
-# the repo root, so that it is linted the way a user's project would be.
+# uses and a crate `sim` covered by a default claim, that
+# `warrant-lint/tests/shop.rs` runs `cargo dylint` against. It is its own
+# workspace, excluded from the one at the repo root, so that it is linted the
+# way a user's project would be.
 #
 # Expected diagnostics are listed in `warrant-lint/tests/shop.rs`. Each
 # deliberate violation is marked `VIOLATION` in the source. `dylint.toml`
 # declares claims for one module that has no attributes, and for one method
-# `labels`'s derive generates in `app`.
+# `labels`'s derive generates in `app`, and default claims for `sim`.
 
 [workspace]
 resolver = "3"
-members = ["store", "app", "labels"]
+members = ["store", "app", "labels", "sim"]
 
 [workspace.package]
 version = "0.0.0"
@@ -18,6 +20,7 @@ publish = false
 
 [workspace.dependencies]
 store = { path = "store" }
+sim = { path = "sim" }
 labels = { path = "labels" }
 warrant-macros = { path = "../../warrant-macros" }
 

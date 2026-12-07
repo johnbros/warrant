@@ -2,6 +2,7 @@
 //! in `store`, so these checks only work if claims cross the crate boundary.
 
 mod audit;
+mod game;
 mod history;
 mod mailer;
 mod receipt;
@@ -138,4 +139,9 @@ fn main() {
     let _ = history::log_size("orders.log");
     let _ = history::longest_entry("orders.log");
     let _ = history::entry_count("orders.log");
+    let _ = game::replay_run(1);
+    game::narrate(1);
+    let _ = game::camera(0.5);
+    let _ = sim::Rule::apply(&game::Gravity, sim::Pos(1));
+    game::position_hash(sim::Pos(1), &mut Default::default());
 }

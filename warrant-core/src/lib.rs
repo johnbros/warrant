@@ -13,8 +13,10 @@
 //! - The marker the macro leaves for the lint: [`Claims::to_marker`],
 //!   [`Claims::from_marker`].
 //! - Tables of claims for code without attributes: [`Table`].
+//! - Default claims for whole crates or modules: [`Defaults`].
 //! - The committed snapshot of every claim in a crate: [`Snapshot`].
 
+mod defaults;
 mod grammar;
 mod snapshot;
 mod table;
@@ -22,6 +24,7 @@ mod table;
 use std::collections::BTreeSet;
 use std::fmt;
 
+pub use defaults::{DefaultError, DefaultErrorKind, Defaults};
 pub use grammar::{ClaimsBuilder, SyntaxError};
 pub use snapshot::{SNAPSHOT_SEPARATOR, SNAPSHOT_VERSION, Snapshot};
 pub use table::{Entry, EntryError, EntryErrorKind, Found, Pattern, PatternError, Table};

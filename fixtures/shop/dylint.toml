@@ -13,3 +13,12 @@ snapshot = "warrant"
 # A method `labels`'s derive generates in `app`: it can't carry a `#[warrant]`,
 # so the table may cover it. An unchecked assertion about generated code.
 "app::receipt::Heading::label" = "pure"
+
+# Default claims (#23): every function in crate `sim` with no `#[warrant]` of
+# its own is checked as if it said `pure, deterministic`, and code in `app`
+# that calls one sees that claim. `sim::render` is only `pure`. A function
+# with its own `#[warrant]` is an exception; the snapshot lists the defaults
+# in `sim`'s header and the exceptions as lines.
+[warrant_lint.default]
+"sim" = "pure, deterministic"
+"sim::render" = "pure"

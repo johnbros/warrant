@@ -1,6 +1,7 @@
 //! Writes the claims snapshot (#13, provisional): every `#[warrant]` claim
 //! declared in the crate being checked, one sorted line per function, in a
-//! file committed with the code. What the file says is `warrant-core`'s
+//! file committed with the code, after the defaults that cover the crate's
+//! modules (#23). A function a default covers has no line of its own. What the file says is `warrant-core`'s
 //! [`Snapshot`]; this module collects the entries and writes the file.
 //!
 //! Off unless `dylint.toml` sets `[warrant_lint] snapshot = "dir"`. Each
@@ -20,13 +21,14 @@ use rustc_middle::ty::{
     self, GenericArg, GenericArgKind, Ty, TyCtxt, TypeFoldable, TypeFolder, TypeSuperFoldable,
 };
 use rustc_structures::CrateType;
-use warrant_core::Snapshot;
+use warrant_core::{Defaults, Snapshot};
 
 use crate::claims_of;
+use crate::config::Origin;
 
 /// Writes the snapshot for the crate being checked into `dir`, relative to
 /// the workspace root. Problems are reported as errors.
-pub fn write(cx: &LateContext<'_>, dir: &str) {
+pub fn write(cx: &LateContext<'_>, dir: &str, defaults: &Defaults<Origin>) {
     let tcx = cx.tcx;
     let sess = tcx.sess;
     let crate_name = tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE);
@@ -44,6 +46,9 @@ pub fn write(cx: &LateContext<'_>, dir: &str) {
     };
 
     let mut snapshot = Snapshot::new();
+    for entry in defaults.for_crate(crate_name) {
+        snapshot.add_default(entry.pattern.as_str(), &entry.claims);
+    }
     for def_id in tcx.hir_crate_items(()).definitions() {
         let def_id = def_id.to_def_id();
         if !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) {

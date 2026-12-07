@@ -24,6 +24,16 @@
 //! A function declared `deterministic` may only call functions that are
 //! `deterministic` too (`warrant_deterministic`).
 //!
+//! `[warrant_lint.default]` in `dylint.toml` gives whole crates or modules a
+//! default claim (#23, provisional): a function defined there with no
+//! `#[warrant]` of its own is checked, and seen by its callers in every crate
+//! of the workspace, exactly as if it carried the default. Its own
+//! `#[warrant]` always wins. Not covered: functions in `extern` blocks, trait
+//! impl methods held to a trait method's declared contract (they inherit
+//! it), and trait impls a macro from another crate generated, every
+//! `#[derive]` included, which keep the rules below. See
+//! [`Warrant::default_for`].
+//!
 //! A trait method's claims come from one of two places, and they bind the
 //! crate's impls differently (#16, provisional):
 //!
@@ -90,7 +100,8 @@ dylint_linting::dylint_library!();
 declare_lint! {
     /// ### What it does
     ///
-    /// Checks that a function with a `#[warrant(...)]` claim only calls
+    /// Checks that a function with a `#[warrant(...)]` claim, or a default
+    /// claim from `[warrant_lint.default]` in `dylint.toml`, only calls
     /// functions whose declared effects it also declares, and that a trait
     /// impl method declares no effects the trait method it implements does
     /// not, when the trait method has a `#[warrant]` of its own. An impl
@@ -134,11 +145,13 @@ declare_lint! {
     /// callback, and the function's callers answer for it where they pass
     /// it, by the same checks as any call.
     ///
-    /// A function has claims if it carries a `#[warrant(...)]` attribute or,
-    /// for code outside the crate being checked or a function a macro from
-    /// another crate generated in it, if the claims table has an entry for
-    /// it: the built-in table for the standard library, extended
-    /// by `[warrant_lint.claims]` in the workspace's `dylint.toml`.
+    /// A function has claims if it carries a `#[warrant(...)]` attribute, if
+    /// a default in `[warrant_lint.default]` covers the module it is defined
+    /// in (in this crate or another of the workspace), or, for code outside
+    /// the crate being checked or a function a macro from another crate
+    /// generated in it, if the claims table has an entry for it: the
+    /// built-in table for the standard library, extended by
+    /// `[warrant_lint.claims]` in the workspace's `dylint.toml`.
     ///
     /// This lint covers callers whose claim is only `effects(...)`, or an
     /// asserted `idempotent` or `deterministic`. In a function declared
@@ -299,7 +312,9 @@ declare_lint! {
     /// body does not keep to the claims a claims table gives the trait method
     /// it implements: an `Iterator::next` that reads a file, a `Display::fmt`
     /// that prints, a derived `Clone` that clones a `OnceLock` (not
-    /// `deterministic`).
+    /// `deterministic`). An impl a default from `[warrant_lint.default]`
+    /// covers is not checked quietly: its body is held to the default, with
+    /// errors; derived impls are never covered, and are checked this way.
     ///
     /// A table entry for a trait method (`"std::iter::Iterator::next" =
     /// "pure, deterministic"`) is an assumption about the impls the lint
@@ -403,7 +418,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         // Anything not flushed at the end of its function's body.
         self.flush(cx, None);
         if let Some(dir) = &self.config.snapshot {
-            snapshot::write(cx, dir);
+            snapshot::write(cx, dir, &self.config.defaults);
         }
     }
 
@@ -472,6 +487,7 @@ impl Warrant {
             caller_name: &caller_name,
             caller_claims: &governing.claims,
             inherited: governing.inherited.as_ref(),
+            default: governing.default,
             span: report_span(cx, expr.span),
             hir_id: expr.hir_id,
             macro_call: macro_call(cx.tcx, expr),
@@ -676,21 +692,109 @@ impl Warrant {
     /// impl: its body is checked quietly against them instead (see
     /// [`Self::table_default`]).
     fn governing<'a>(&'a self, cx: &LateContext<'_>, def_id: DefId) -> Option<Governing<'a>> {
-        if let Some(claims) = claims_of(cx, def_id) {
+        // A test harness build (`--tests`) checks nothing against a default:
+        // the crate's own build checks every function a default covers, and
+        // tests and `#[cfg(test)]` code are not covered. Calls still see
+        // defaults, so the rest of the build checks the same as without
+        // tests.
+        let test_build = cx.tcx.sess.opts.test;
+        if let Some((claims, default)) = self.declared(cx, def_id) {
+            if default.is_some() && test_build {
+                return None;
+            }
             return Some(Governing {
                 claims,
                 inherited: None,
+                default,
             });
         }
         let trait_fn = cx.tcx.trait_item_of(def_id)?;
         let bound = self.resolve(cx, trait_fn, None, None);
-        let Some((claims, Source::Marker)) = bound.claims.as_ref() else {
-            return None;
+        let claims = match bound.claims.as_ref()? {
+            (claims, Source::Marker) => claims.without_assertions(),
+            (claims, Source::Covered(_)) if !test_build => claims.without_assertions(),
+            _ => return None,
         };
         Some(Governing {
-            claims: claims.without_assertions(),
+            claims,
             inherited: Some(bound),
+            default: None,
         })
+    }
+
+    /// The claims `def_id` declares: its own `#[warrant]`, or else the
+    /// default from `[warrant_lint.default]` that covers it (see
+    /// [`Self::default_for`]), with that default.
+    fn declared(
+        &self,
+        cx: &LateContext<'_>,
+        def_id: DefId,
+    ) -> Option<(Claims, Option<&Entry<Origin>>)> {
+        if let Some(claims) = claims_of(cx, def_id) {
+            return Some((claims, None));
+        }
+        let entry = self.default_for(cx, def_id)?;
+        Some((entry.claims.clone(), Some(entry)))
+    }
+
+    /// The default from `[warrant_lint.default]` that `def_id`, a function
+    /// with no `#[warrant]` of its own in this crate or another, is treated
+    /// as declaring (#23, provisional): the one for the most specific module
+    /// it is defined in, if any. Every crate of the workspace reads the same
+    /// `dylint.toml`, so a call from another crate sees the same claim the
+    /// function's body was checked against in its own.
+    ///
+    /// Not covered, whatever the module:
+    ///
+    /// - anything but a function or method (closures are part of the
+    ///   function they are written in; `const` and `static` items are not
+    ///   functions), a function in an `extern` block (it has no body to
+    ///   check), and build scripts;
+    /// - a trait impl method whose trait method has a declared contract (a
+    ///   `#[warrant]`, or a default of its own): it is held to that, as
+    ///   today;
+    /// - a trait impl method a macro from another crate generated, which
+    ///   includes every `#[derive]`, std's (`Clone`, `Debug`, `Hash`) and
+    ///   third-party ones: nobody wrote it and it can't carry a `#[warrant]`,
+    ///   so it keeps today's rules (checked quietly against a table entry
+    ///   for its trait method, or unknown), and calls to it are checked by
+    ///   those;
+    /// - a function a macro from another crate generated that a claims-table
+    ///   entry names (#22): the entry is the only exception such a function
+    ///   can have, so it wins.
+    fn default_for(&self, cx: &LateContext<'_>, def_id: DefId) -> Option<&Entry<Origin>> {
+        let defaults = &self.config.defaults;
+        if defaults.is_empty() {
+            return None;
+        }
+        let tcx = cx.tcx;
+        if !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn)
+            || tcx.is_foreign_item(def_id)
+            || tcx
+                .crate_name(def_id.krate)
+                .as_str()
+                .starts_with("build_script_")
+        {
+            return None;
+        }
+        let entry = defaults.lookup(&module_path(tcx, def_id))?;
+        let trait_fn = tcx.trait_item_of(def_id);
+        if Written::of(tcx, def_id).table_may_cover() {
+            if trait_fn.is_some() {
+                return None;
+            }
+            if paths::function_path(tcx, def_id)
+                .is_some_and(|path| self.config.table.lookup(&path).is_some())
+            {
+                return None;
+            }
+        }
+        if let Some(trait_fn) = trait_fn
+            && self.declared(cx, trait_fn).is_some()
+        {
+            return None;
+        }
+        Some(entry)
     }
 
     /// For a local trait impl method with no `#[warrant]` of its own, whose
@@ -712,7 +816,7 @@ impl Warrant {
         impl_fn: DefId,
     ) -> Option<TableDefault<'a>> {
         let tcx = cx.tcx;
-        if !impl_fn.is_local() || claims_of(cx, impl_fn).is_some() {
+        if !impl_fn.is_local() || self.declared(cx, impl_fn).is_some() {
             return None;
         }
         let trait_fn = tcx.trait_item_of(impl_fn)?;
@@ -788,6 +892,7 @@ impl Warrant {
         let governing = Governing {
             claims,
             inherited: Some(trait_fn.clone()),
+            default: None,
         };
         let sink = Sink::Collect(RefCell::default());
         let mut walker = BodyWalker {
@@ -891,8 +996,10 @@ impl Warrant {
         let bound = self.resolve(cx, trait_fn, None, None);
         // A trait method with no claims promises callers nothing, and
         // callers through it are already told its effects are unknown.
-        let Some((bound_claims, Source::Marker)) = &bound.claims else {
-            return;
+        let (bound_claims, default) = match &bound.claims {
+            Some((claims, Source::Marker)) => (claims, None),
+            Some((claims, Source::Covered(entry))) => (claims, Some(*entry)),
+            _ => return,
         };
         let excess = claims.excess_over(bound_claims);
         if excess.is_empty() {
@@ -901,15 +1008,25 @@ impl Warrant {
 
         let name = tcx.def_path_str(impl_fn);
         let trait_name = &bound.name;
-        let span_notes = vec![(
-            tcx.def_span(bound.def_id),
-            format!("`{trait_name}` is declared here"),
-        )];
-        let notes = vec![format!(
+        let mut span_notes = Vec::new();
+        let mut notes = Vec::new();
+        let widen = match default {
+            None => {
+                span_notes.push((
+                    tcx.def_span(bound.def_id),
+                    format!("`{trait_name}` is declared here"),
+                ));
+                format!("widen the claim on `{trait_name}`")
+            }
+            Some(entry) => {
+                notes.push(covered_note(trait_name, entry));
+                format!("give `{trait_name}` its own `#[warrant(...)]` with a wider claim")
+            }
+        };
+        notes.push(format!(
             "calls through the trait are checked against the claims on `{trait_name}`, so \
              every implementation must keep within them"
-        )];
-        let widen = format!("widen the claim on `{trait_name}`");
+        ));
         let span = tcx.def_span(impl_fn);
 
         if !excess.effects.is_empty() {
@@ -1030,24 +1147,26 @@ impl Warrant {
     ) -> Callee<'a> {
         let tcx = cx.tcx;
         let impl_fn = args.and_then(|args| impl_of_call(cx, def_id, args));
+        let source =
+            |default: Option<&'a Entry<Origin>>| default.map_or(Source::Marker, Source::Covered);
         if let Some(impl_fn) = impl_fn
-            && let Some(claims) = claims_of(cx, impl_fn)
+            && let Some((claims, default)) = self.declared(cx, impl_fn)
         {
             return Callee {
                 def_id: impl_fn,
                 name: tcx.def_path_str(impl_fn),
-                claims: Some((Cow::Owned(claims), Source::Marker)),
+                claims: Some((Cow::Owned(claims), source(default))),
                 keys: Vec::new(),
                 impl_fn: None,
                 exceeds_default: None,
                 hand_written_entry: None,
             };
         }
-        if let Some(claims) = claims_of(cx, def_id) {
+        if let Some((claims, default)) = self.declared(cx, def_id) {
             return Callee {
                 def_id,
                 name: tcx.def_path_str(def_id),
-                claims: Some((Cow::Owned(claims), Source::Marker)),
+                claims: Some((Cow::Owned(claims), source(default))),
                 keys: Vec::new(),
                 impl_fn,
                 exceeds_default: None,
@@ -1319,11 +1438,11 @@ impl Warrant {
             let Some((table_claims, Source::Table(entries))) = &bound.claims else {
                 continue;
             };
-            let (claims, declared) = match claims_of(cx, impl_fn) {
-                Some(claims) if claims.excess_over(table_claims).is_empty() => continue,
-                Some(claims) => (Some(claims), true),
+            let (claims, declared, by_default) = match self.declared(cx, impl_fn) {
+                Some((claims, _)) if claims.excess_over(table_claims).is_empty() => continue,
+                Some((claims, default)) => (Some(claims), true, default.is_some()),
                 None => match self.table_default(cx, impl_fn) {
-                    Some(default) if !default.keeps() => (default.claims(), false),
+                    Some(default) if !default.keeps() => (default.claims(), false, false),
                     _ => continue,
                 },
             };
@@ -1336,6 +1455,7 @@ impl Warrant {
                 table_note: table_note(&bound.name, entries),
                 claims,
                 declared,
+                by_default,
             });
         }
         found
@@ -1528,6 +1648,9 @@ struct Governing<'a> {
     /// For a trait impl method with no `#[warrant]` of its own, the trait
     /// method whose claims it is held to.
     inherited: Option<Callee<'a>>,
+    /// For a function with no `#[warrant]` of its own that a default covers,
+    /// that default; `claims` are its claims.
+    default: Option<&'a Entry<Origin>>,
 }
 
 /// A call from a function with claims, as seen from the caller.
@@ -1539,6 +1662,9 @@ struct Site<'a> {
     caller_claims: &'a Claims,
     /// Set when `caller_claims` are inherited from this trait method.
     inherited: Option<&'a Callee<'a>>,
+    /// Set when `caller_claims` are this default's, the caller having no
+    /// `#[warrant]` of its own.
+    default: Option<&'a Entry<Origin>>,
     /// Where to report: the call, or the outermost macro call it came from.
     span: Span,
     /// The expression checked, for its lint levels.
@@ -1638,10 +1764,16 @@ fn emit(
     site: &Site<'_>,
     lint: &'static Lint,
     span: Span,
-    diag: ClaimDiag,
+    mut diag: ClaimDiag,
     short: String,
     grouping: Grouping,
 ) {
+    // A caller whose claims come from a default says so, first, and how to
+    // make it an exception, last.
+    if let Some((note, help)) = default_context(site) {
+        diag.notes.insert(0, note);
+        diag.helps.push(help);
+    }
     match site.sink {
         Sink::Emit(pending) => pending.borrow_mut().push(Pending {
             caller: site.caller,
@@ -1910,6 +2042,9 @@ struct Callee<'a> {
 enum Source<'a> {
     /// Its own `#[warrant(...)]` attribute.
     Marker,
+    /// No `#[warrant]` of its own, but a default from `[warrant_lint.default]`
+    /// covers it, and it is treated as declaring that (#23).
+    Covered(&'a Entry<Origin>),
     /// A claims-table entry, or, for a trait method on a type that neither
     /// key names exactly, the type's entry and the trait's, combined
     /// (`Table::lookup_method`).
@@ -1998,8 +2133,11 @@ struct Reached {
     /// `None` if it has none and does more than the table's, so what it
     /// does is unknown.
     claims: Option<Claims>,
-    /// Whether `claims` are the impl method's own `#[warrant]`.
+    /// Whether `claims` are the impl method's own `#[warrant]`, or a default
+    /// that covers it.
     declared: bool,
+    /// Whether they are a default's.
+    by_default: bool,
 }
 
 /// How a function reaches trait impls it does not call by name.
@@ -2100,13 +2238,16 @@ fn check_reached(
         let mut context = inherited_context(cx, site);
         for reached in by {
             let has = match &reached.claims {
+                Some(claims) if reached.by_default => {
+                    format!("has `{claims}` from a default, with no `#[warrant]` of its own")
+                }
                 Some(claims) if reached.declared => format!("declares `{claims}`"),
                 Some(claims) => format!(
                     "has no `#[warrant]` claim and keeps only to `{claims}` (see the warning on it)"
                 ),
                 None => "has no `#[warrant]` claim and does more (see the warning on it)".into(),
             };
-            if reached.declared {
+            if reached.declared && !reached.by_default {
                 context.span_notes.push((
                     report_span(cx, cx.tcx.def_span(reached.impl_fn)),
                     format!("`{}` is declared here", reached.name),
@@ -2142,9 +2283,10 @@ fn check_reached(
                 "`{caller}` {} but {phrase}, which {has} {list}",
                 caller_is(site, property.name())
             ),
-            (None, None) => {
-                format!("`{caller}` {phrase}, which {has} {list} that `{caller}` does not declare")
-            }
+            (None, None) => format!(
+                "`{caller}` {phrase}, which {has} {list} that {}",
+                caller_lacks(site)
+            ),
             (None, Some(trait_fn)) => format!(
                 "`{caller}` {phrase}, which {has} {list} that `{}`, the trait method it \
                  implements, does not declare",
@@ -2227,7 +2369,12 @@ fn check_reached(
             .iter()
             .map(|reached| {
                 let name = &reached.name;
-                if reached.declared {
+                if reached.by_default {
+                    format!(
+                        "if `{name}` always gives the same result for the same arguments, give it \
+                         its own `#[warrant(...)]` claim that says `deterministic`"
+                    )
+                } else if reached.declared {
                     format!(
                         "if `{name}` always gives the same result for the same arguments, \
                          declare it `deterministic` (or `assert(deterministic)` if what it calls \
@@ -2353,6 +2500,7 @@ fn check_call(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, why: O
             format!("`{}` is declared here", callee.name),
         )),
         Source::Table(entries) => context.notes.push(table_note(&callee.name, entries)),
+        Source::Covered(entry) => context.notes.push(covered_note(&callee.name, entry)),
         Source::Default(trait_fn) => {
             if let Some((_, Source::Table(entries))) = &trait_fn.claims {
                 context.notes.push(table_note(&trait_fn.name, entries));
@@ -2434,6 +2582,10 @@ fn check_deterministic(
                  [warrant_lint.claims]\n\"{name}\" = \"{claims}\""
             ));
         }
+        Some((_, Source::Covered(_))) => helps.push(format!(
+            "if `{name}` always gives the same result for the same arguments, give it its own \
+             `#[warrant(...)]` claim that says `deterministic`"
+        )),
         Some((_, Source::Default(_))) if is_derived(cx.tcx, callee.def_id) => helps.push(format!(
             "`{name}` is derived, so it can't carry a claim; if it should be deterministic, \
              implement the trait by hand with a `#[warrant(...)]` claim saying so"
@@ -2502,9 +2654,37 @@ fn inherited_context(cx: &LateContext<'_>, site: &Site<'_>) -> Context {
             context.notes.push(why);
             context.notes.push(table_note(name, entries));
         }
+        Some((_, Source::Covered(entry))) => {
+            context.notes.push(why);
+            context.notes.push(covered_note(name, entry));
+        }
         Some((_, Source::Default(_))) | None => {}
     }
     context
+}
+
+/// The note saying a callee's claims come from a default (#23).
+fn covered_note(name: &str, entry: &Entry<Origin>) -> String {
+    format!(
+        "the claims on `{name}` come from the default for `{}` in {}: `{}`; it has no \
+         `#[warrant]` of its own",
+        entry.pattern, entry.source, entry.text
+    )
+}
+
+/// The note saying the caller at `site` is checked against a default, and
+/// the help saying how to make an exception, if it is (#23).
+fn default_context(site: &Site<'_>) -> Option<(String, String)> {
+    let entry = site.default?;
+    let caller = site.caller_name;
+    Some((
+        format!(
+            "`{caller}` has no `#[warrant]`, so it is checked against the default for `{}` in \
+             {}: `{}`",
+            entry.pattern, entry.source, entry.text
+        ),
+        format!("to make an exception, give `{caller}` its own `#[warrant(...)]`"),
+    ))
 }
 
 /// How diagnostics describe the caller's claim: "is declared `pure`", or,
@@ -2517,9 +2697,22 @@ fn caller_is(site: &Site<'_>, property: &str) -> String {
 /// [`caller_is`] for a list of properties already quoted: "is declared
 /// `deterministic` and `pure`".
 fn caller_is_all(site: &Site<'_>, properties: &str) -> String {
-    match site.inherited {
-        None => format!("is declared {properties}"),
-        Some(trait_fn) => format!("implements `{}`, which is {properties},", trait_fn.name),
+    match (site.inherited, site.default) {
+        (None, None) => format!("is declared {properties}"),
+        (None, Some(_)) => format!("is held to {properties} by default"),
+        (Some(trait_fn), _) => format!("implements `{}`, which is {properties},", trait_fn.name),
+    }
+}
+
+/// How diagnostics say a caller that is not held to a property lacks an
+/// effect, completing "has effect `fs` that ...".
+fn caller_lacks(site: &Site<'_>) -> String {
+    match site.default {
+        None => format!("`{}` does not declare", site.caller_name),
+        Some(_) => format!(
+            "the default claim on `{}` does not include",
+            site.caller_name
+        ),
     }
 }
 
@@ -2548,7 +2741,8 @@ fn check_effects(
             caller_is(site, property.name())
         ),
         (None, None) => format!(
-            "`{caller}` calls `{callee}`, which has {effects} that `{caller}` does not declare"
+            "`{caller}` calls `{callee}`, which has {effects} that {}",
+            caller_lacks(site)
         ),
         (None, Some(trait_fn)) => format!(
             "`{caller}` calls `{callee}`, which has {effects} that `{}`, the trait method it \
@@ -2634,12 +2828,12 @@ fn assert_help(site: &Site<'_>, property: Property) -> String {
         Property::Idempotent => "safe to retry",
         _ => "deterministic",
     };
-    match site.inherited {
-        None => format!(
+    match (site.inherited, site.default) {
+        (None, None) => format!(
             "if `{caller}` really is {really}, write `assert({property})` instead of \
              `{property}`; nothing will check it"
         ),
-        Some(_) => format!(
+        _ => format!(
             "if `{caller}` really is {really}, give it its own \
              `#[warrant(assert({property}), ...)]`; nothing will check it"
         ),
@@ -2836,16 +3030,16 @@ fn is_iterator_trait(tcx: TyCtxt<'_>, trait_id: DefId) -> bool {
     )
 }
 
-/// Who wrote a function's definition, as far as claims tables care. Read
-/// from the expansion its definition's span comes from.
+/// Who wrote a function's definition, as far as claims tables and defaults
+/// care. Read from the expansion its definition's span comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Written {
     /// The user, in the source: not from a macro expansion, or passed
     /// through one with the user's own tokens (an attribute macro that
     /// re-emits the function it is put on).
     ByHand,
-    /// A macro expansion of this kind, from a macro defined in the crate
-    /// being checked (`Some(true)`, a `macro_rules!`), in another crate
+    /// A macro expansion of this kind, from a macro defined in the
+    /// function's own crate (`Some(true)`, a `macro_rules!`), in another crate
     /// (`Some(false)`: a proc macro, attribute or derive, or another
     /// crate's `macro_rules!`), or one rustc does not name (`None`).
     ByMacro {
@@ -2864,9 +3058,12 @@ impl Written {
         }
         let data = span.ctxt().outer_expn_data();
         match data.kind {
+            // "Local" is the function's own crate, so a function in another
+            // crate of the workspace is judged as its own crate's build judges
+            // it.
             ExpnKind::Macro(kind, _) => Written::ByMacro {
                 kind,
-                local: data.macro_def_id.map(|id| id.is_local()),
+                local: data.macro_def_id.map(|id| id.krate == def_id.krate),
             },
             _ => Written::ByCompiler,
         }
@@ -2892,6 +3089,26 @@ impl Written {
 /// crate, so that a claims-table entry may cover it (see [`Written`]).
 fn generated_elsewhere(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     def_id.is_local() && Written::of(tcx, def_id).table_may_cover()
+}
+
+/// The path of the module `def_id` is defined in, its crate's name first
+/// (`sim::world`), for looking up defaults. Built from the definition's own
+/// path, not a visible path, so it is the same from every crate and does not
+/// change when something re-exports the function. A function nested in
+/// another, or in a `const _` block, is in the module around them.
+fn module_path(tcx: TyCtxt<'_>, def_id: DefId) -> String {
+    let mut module = def_id;
+    while tcx.def_kind(module) != DefKind::Mod {
+        module = tcx.parent(module);
+    }
+    let mut path = tcx.crate_name(def_id.krate).to_string();
+    for segment in tcx.def_path(module).data {
+        if let Some(name) = segment.data.get_opt_name() {
+            path.push_str("::");
+            path.push_str(name.as_str());
+        }
+    }
+    path
 }
 
 /// Whether `impl_fn` is a method of an impl a `#[derive]` generated.
@@ -3125,6 +3342,10 @@ fn report_unknown_call(
     let checked = site.caller_claims.checked_properties();
     let message = match checked.as_slice() {
         [] => match site.inherited {
+            None if site.default.is_some() => format!(
+                "`{caller}` {what}, so the claim `{}` it has by default is not fully checked",
+                site.caller_claims
+            ),
             None => format!(
                 "`{caller}` {what}, so the claim `{}` on `{caller}` is not fully checked",
                 site.caller_claims
@@ -3219,6 +3440,12 @@ fn weaken_help(site: &Site<'_>, properties: &[Property]) -> String {
     } else {
         ("these claims", "them")
     };
+    if site.default.is_some() && site.inherited.is_none() {
+        return format!(
+            "otherwise, if `{caller}` can't keep {claims}, give it its own `#[warrant(...)]` with \
+             weaker claims: {ways}"
+        );
+    }
     format!("otherwise, if `{caller}` can't keep {claims}, weaken {them}: {ways}")
 }
 
@@ -3737,6 +3964,13 @@ mod tests {
             .run();
         Test::example(NAME, "bad_config")
             .dylint_toml(include_str!("../ui/bad_config.dylint.toml"))
+            .run();
+        // Default claims for a module or a whole crate (#23).
+        Test::example(NAME, "default_pass")
+            .dylint_toml(include_str!("../ui/default_pass.dylint.toml"))
+            .run();
+        Test::example(NAME, "default_fail")
+            .dylint_toml(include_str!("../ui/default_fail.dylint.toml"))
             .run();
     }
 }

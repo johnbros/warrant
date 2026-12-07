@@ -78,6 +78,16 @@ path = "ui/config.rs"
 name = "bad_config"
 path = "ui/bad_config.rs"
 
+# Run with `ui/default_pass.dylint.toml` as the workspace's `dylint.toml`.
+[[example]]
+name = "default_pass"
+path = "ui/default_pass.rs"
+
+# Run with `ui/default_fail.dylint.toml` as the workspace's `dylint.toml`.
+[[example]]
+name = "default_fail"
+path = "ui/default_fail.rs"
+
 [dependencies]
 dylint_linting = "6.0"
 # Same major version as `dylint_linting`, whose config API returns `toml::Value`.

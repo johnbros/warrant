@@ -9,8 +9,9 @@
 //! claims from the workspace's own `dylint.toml`, `#[allow]` at one call
 //! site, an unknown callee from another crate (an error under `pure`, a
 //! warning under `effects(...)`), a function passed to another crate's
-//! higher-order function (charged to the caller), and whether two runs print exactly the
-//! same diagnostics.
+//! higher-order function (charged to the caller), default claims for a whole
+//! crate (`sim`, #23) seen from another crate, and whether two runs print
+//! exactly the same diagnostics.
 //!
 //! It also checks the claims snapshot (#13): the fixture's `dylint.toml`
 //! turns it on, and the files the lint writes must equal the ones committed
@@ -31,6 +32,32 @@ use serde_json::Value;
 /// `level [code] file:line:column: message`, in the order rustc emits them.
 /// Anything missing or extra fails the test.
 const EXPECTED: &[&str] = &[
+    // Default claims (#23): `sim` has almost no `#[warrant]`; `dylint.toml`
+    // makes its functions `pure, deterministic` (`sim::render` only `pure`),
+    // and `sim` builds clean against that. (`game::replay_run`, declared
+    // `pure, deterministic`, passes: it calls `sim::advance` and `sim::step`,
+    // which have no `#[warrant]`, and sees the default from `app`. Without
+    // the `"sim"` entry both calls are `warrant_unverified` errors.) An
+    // exception in `sim` is seen by its own claim:
+    "error [warrant_effects] app/src/game.rs:23:5: \
+     `game::narrate` is declared `pure` but calls `sim::trace`, which has effect `console`",
+    // A more specific, weaker default, named in a note:
+    "error [warrant_deterministic] app/src/game.rs:30:5: \
+     `game::camera` is declared `deterministic` but calls `sim::render::sway`, which is not",
+    // A trait in `sim` with no `#[warrant]`: the default is its contract,
+    // and an unannotated impl in `app` inherits it.
+    "error [warrant_effects] app/src/game.rs:41:9: \
+     `<game::Gravity as sim::Rule>::apply` implements `sim::Rule::apply`, which is `pure`, \
+     but calls `std::io::_print`, which has effect `console`",
+    "error [warrant_deterministic] app/src/game.rs:41:9: \
+     `<game::Gravity as sim::Rule>::apply` implements `sim::Rule::apply`, which is \
+     `deterministic`, but calls `std::fmt::Arguments::from_str`, which is not",
+    // Derived impls are never covered, in `sim`'s build or `app`'s: the
+    // derived `Hash` on `sim::Pos` is unknown, since `Hash::hash` has no
+    // table entry.
+    "error [warrant_unverified] app/src/game.rs:52:5: \
+     `game::position_hash` is declared `deterministic` and `pure` but calls \
+     `std::hash::Hash::hash`, which has no `#[warrant]` claim or table entry",
     // Cross-crate impl claim (#16): `store::log::LogLines`'s `next` declares
     // `effects(fs)` in `store`, beyond the built-in table's `pure` for
     // `Iterator::next`. A `for` loop resolves to the impl and uses its
@@ -74,7 +101,7 @@ const EXPECTED: &[&str] = &[
     "error [warrant_unverified] app/src/receipt.rs:60:5: \
      `receipt::receipt_tax` is declared `pure` but calls `store::pricing::sales_tax`, \
      which has no `#[warrant]` claim or table entry",
-    "warning [warrant_unknown_callee] app/src/main.rs:59:13: \
+    "warning [warrant_unknown_callee] app/src/main.rs:60:13: \
      `quote_with_tax` calls `store::pricing::sales_tax`, which has no `#[warrant]` claim \
      or table entry, so the claim `effects(db_read)` on `quote_with_tax` is not fully \
      checked",
@@ -88,7 +115,7 @@ const EXPECTED: &[&str] = &[
     // whose `idempotent` is asserted: the marker's `asserted=` part is read
     // from `store`'s metadata, and `export_prices`'s own call to
     // `std::fs::write` is not reported in `store`.)
-    "error [warrant_idempotent] app/src/main.rs:86:5: \
+    "error [warrant_idempotent] app/src/main.rs:87:5: \
      `retry_checkout` is declared `idempotent` but calls `store::db::save_order`, \
      which is not",
     // (`receipt::heading_text`, declared `pure`, passes: it calls a method
@@ -101,7 +128,7 @@ const EXPECTED: &[&str] = &[
     // what it passes: a closure is checked where it is written
     // (`lines_sum` passes), a named function as if called where it is
     // passed. This does not depend on seeing `each_line_price`'s body.
-    "error [warrant_effects] app/src/main.rs:115:37: \
+    "error [warrant_effects] app/src/main.rs:116:37: \
      `audit_lines` is declared `pure` but calls `audit::append`, which has effect `fs`",
 ];
 
@@ -109,7 +136,7 @@ const EXPECTED: &[&str] = &[
 /// the lint writes there: one per crate. `app` has deliberate violations, so
 /// its file also shows the snapshot is written when a crate fails its checks.
 const SNAPSHOT_DIR: &str = "warrant";
-const SNAPSHOT_FILES: &[&str] = &["app.bin.claims", "store.lib.claims"];
+const SNAPSHOT_FILES: &[&str] = &["app.bin.claims", "sim.lib.claims", "store.lib.claims"];
 
 #[test]
 fn shop() {
@@ -143,6 +170,14 @@ fn shop() {
             == "the claims on `store::legacy::sku` come from `dylint.toml`: \
                 `\"store::legacy::*\" = \"effects(db_read)\"`"),
         "the `dylint.toml` entry is not cited: {:?}",
+        notes(&first)
+    );
+    // A callee's claims from a default are cited, cross-crate.
+    assert!(
+        notes(&first).iter().any(|note| note
+            == "the claims on `sim::render::sway` come from the default for `sim::render` in \
+                `dylint.toml`: `pure`; it has no `#[warrant]` of its own"),
+        "the default is not cited: {:?}",
         notes(&first)
     );
     // The cross-crate unknown callee says how to give it a claim, both in
@@ -267,7 +302,7 @@ fn force_recheck(fixture: &Path) {
             .current_dir(fixture)
             .args(["clean", "--quiet", "--target-dir"])
             .arg(&target_dir)
-            .args(["-p", "store", "-p", "app"]);
+            .args(["-p", "store", "-p", "sim", "-p", "app"]);
         scrub_env(&mut command);
         let status = command.status().expect("failed to run `cargo clean`");
         assert!(status.success(), "`cargo clean` failed in {target_dir:?}");
