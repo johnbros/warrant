@@ -52,10 +52,18 @@ fn to_json_strictly(qty: u32) -> String {
     serde_json::to_string(&qty).unwrap_or_default()
 }
 
-// `"serde_json::Value::*"` says `deterministic`, the built-in
-// `ToString::to_string` only `pure`. Neither names `to_string` on `Value`,
-// so the call keeps to both, whichever table each came from (#17); the help
-// gives the exact entry that would decide alone.
+// `"serde_json::Error::*"` says `deterministic`, the built-in
+// `Error::source` only `pure`. Neither names `source` on `Error`, so the
+// call keeps to both, whichever table each came from (#17); the help gives
+// the exact entry that would decide alone.
+#[warrant(pure, deterministic)]
+fn has_cause(error: &serde_json::Error) -> bool {
+    std::error::Error::source(error).is_some()
+}
+
+// Both say `deterministic` for `to_string` on a `Value` (formatting is, since
+// the #22 follow-up), and so does `Value`'s `Display` impl, which the call
+// reaches through `ToString`'s `T: Display` bound: no error.
 #[warrant(pure, deterministic)]
 fn render(value: &serde_json::Value) -> String {
     value.to_string()
@@ -94,5 +102,8 @@ fn main() {
     let _ = price_of(&HashMap::new(), "a");
     let _ = to_json_strictly(1);
     let _ = render(&serde_json::Value::Null);
+    if let Err(error) = serde_json::from_str::<u32>("x") {
+        let _ = has_cause(&error);
+    }
     let _ = uses_local_helpers(1);
 }

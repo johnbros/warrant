@@ -197,24 +197,23 @@ LL |     let _ = hide(file).write(b"x");
    |
    = note: the claims on `std::fs::File::write` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Write::write" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
-error: `render` is declared `deterministic` but calls `std::io::Write::write_fmt`, which is not
-  --> $DIR/io_fail.rs:181:5
+error: `render` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt`, which is not
+  --> $DIR/io_fail.rs:182:5
    |
-LL |     write!(w, "{n}")
-   |     ^^^^^^^^^^^^^^^^
+LL |     write!(w, "{seen:?}")
+   |     ^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `std::io::Write::write_fmt` come from the built-in table: `"std::io::Write::write_fmt" = "pure"`
-   = note: `std::io::Write::write_fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = note: this macro call also calls `core::fmt::rt::Argument::new_display` and `std::fmt::Arguments::new`, which are not `deterministic` either
-   = help: if `std::io::Write::write_fmt` really is deterministic, say so in `dylint.toml`:
+   = note: `std::collections::HashSet<u32>` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt` has `pure` from the table, under `std::collections::HashSet::fmt`
+   = note: the claims on `std::collections::HashSet::fmt` come from the built-in table: `"std::collections::HashSet::fmt" = "pure"`
+   = note: `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
+   = help: if `std::collections::HashSet::fmt` really is deterministic, say so in `dylint.toml`:
            [warrant_lint.claims]
-           "std::io::Write::write_fmt" = "deterministic, pure"
+           "std::collections::HashSet::fmt" = "deterministic, pure"
    = help: if `render` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
    = note: `#[deny(warrant_deterministic)]` on by default
 
 error: `position` is declared `pure` but calls `std::io::BufReader::stream_position`, which has effect `may_panic`
-  --> $DIR/io_fail.rs:188:5
+  --> $DIR/io_fail.rs:189:5
    |
 LL |     reader.stream_position().unwrap_or(0)
    |     ^^^^^^^^^^^^^^^^^^^^^^^^

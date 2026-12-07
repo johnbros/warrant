@@ -17,6 +17,7 @@
 # but a trait method keeps to the trait's entry too, unless an exact
 # `serde_json::Value::<method>` entry says otherwise.
 "serde_json::Value::*" = "pure, deterministic"
+"serde_json::Error::*" = "pure, deterministic"
 # Functions written in the crate being checked: these entries match, but
 # don't apply, since such functions can carry a `#[warrant]` (#22).
 "config::hand_written" = "pure"

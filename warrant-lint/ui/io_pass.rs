@@ -44,8 +44,9 @@ fn forward<W: Write>(w: &mut W) -> io::Result<()> {
     dump(w, b"forwarded")
 }
 
-// `write!` formats, which is `pure` but not `deterministic`.
-#[warrant(pure)]
+// `write!` formats, which is `deterministic` (#22 follow-up), as is what an
+// integer prints.
+#[warrant(pure, deterministic)]
 fn render<W: Write>(w: &mut W, n: u32) -> io::Result<()> {
     write!(w, "{n}")
 }
@@ -105,8 +106,8 @@ fn wrapped(text: &[u8]) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-// `write!` into a `String` goes through `fmt::Write`, unaffected.
-#[warrant(pure)]
+// `write!` into a `String` goes through `fmt::Write`.
+#[warrant(pure, deterministic)]
 fn into_string(n: u32) -> String {
     let mut s = String::new();
     let _ = write!(s, "{n}");

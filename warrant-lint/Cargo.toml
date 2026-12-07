@@ -76,6 +76,14 @@ path = "ui/io_pass.rs"
 name = "io_fail"
 path = "ui/io_fail.rs"
 
+[[example]]
+name = "fmt_pass"
+path = "ui/fmt_pass.rs"
+
+[[example]]
+name = "fmt_fail"
+path = "ui/fmt_fail.rs"
+
 # Run with `ui/config.dylint.toml` as the workspace's `dylint.toml`.
 [[example]]
 name = "config"

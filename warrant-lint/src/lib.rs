@@ -4227,6 +4227,8 @@ mod tests {
             "det_fail",
             "io_pass",
             "io_fail",
+            "fmt_pass",
+            "fmt_fail",
         ] {
             Test::example(NAME, example).run();
         }

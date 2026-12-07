@@ -153,7 +153,7 @@ error: `writes_to_stderr_twice` is declared `pure` but calls `std::io::Stderr::w
 LL |     let _ = writeln!(std::io::stderr(), "{n}");
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `std::io::Stderr::write_fmt` combine two entries in the built-in table, `"std::io::Stderr::*" = "effects(console)"` for its type and `"std::io::Write::write_fmt" = "pure"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+   = note: the claims on `std::io::Stderr::write_fmt` combine two entries in the built-in table, `"std::io::Stderr::*" = "effects(console)"` for its type and `"std::io::Write::write_fmt" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
    = note: this macro call also calls `std::io::stderr`, which has effect `console` too
 
 error: `writes_to_stderr_twice` is declared `pure` but calls `std::io::Stderr::write_fmt`, which has effect `console`
@@ -162,7 +162,7 @@ error: `writes_to_stderr_twice` is declared `pure` but calls `std::io::Stderr::w
 LL |     let _ = writeln!(std::io::stderr(), "{}", n + 1);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `std::io::Stderr::write_fmt` combine two entries in the built-in table, `"std::io::Stderr::*" = "effects(console)"` for its type and `"std::io::Write::write_fmt" = "pure"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+   = note: the claims on `std::io::Stderr::write_fmt` combine two entries in the built-in table, `"std::io::Stderr::*" = "effects(console)"` for its type and `"std::io::Write::write_fmt" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
    = note: this macro call also calls `std::io::stderr`, which has effect `console` too
 
 error: `flushes` is declared `pure` but calls `std::io::Stdout::flush`, which has effect `console`

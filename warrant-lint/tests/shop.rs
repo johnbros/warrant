@@ -51,7 +51,7 @@ const EXPECTED: &[&str] = &[
      but calls `std::io::_print`, which has effect `console`",
     "error [warrant_deterministic] app/src/game.rs:41:9: \
      `<game::Gravity as sim::Rule>::apply` implements `sim::Rule::apply`, which is \
-     `deterministic`, but calls `std::fmt::Arguments::from_str`, which is not",
+     `deterministic`, but calls `core::fmt::rt::Argument::new_pointer`, which is not",
     // Derived impls are never covered, in `sim`'s build or `app`'s: the
     // derived `Hash` on `sim::Pos` keeps to `Hash::hash`'s table entry. The
     // `DefaultHasher` it is given does not (#22 follow-up).

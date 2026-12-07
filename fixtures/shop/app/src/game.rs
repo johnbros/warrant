@@ -38,7 +38,7 @@ impl Rule for Gravity {
     /// no `#[warrant]`, but the default for `sim` is its contract, so this
     /// impl, with none of its own, is held to `pure, deterministic`.
     fn apply(&self, pos: Pos) -> Pos {
-        println!("falling");
+        println!("falling from {:p}", self);
         Pos(pos.0 - 1)
     }
 }

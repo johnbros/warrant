@@ -120,6 +120,12 @@ pub mod sim {
         pub phase: Phase,
     }
 
+    // A derived `Debug` on a covered struct prints what its fields print,
+    // so formatting it keeps to the default (#22 follow-up).
+    pub fn label(world: &World) -> String {
+        format!("{world:?} {}", world.tick)
+    }
+
     pub fn tick(world: &World) -> World {
         let mut next = world.clone();
         next.tick += 1;
@@ -201,6 +207,7 @@ fn main() {
     let world = sim::World::default();
     let _ = ten_ticks(&world);
     sim::report::show(&world);
+    let _ = sim::label(&world);
     sim::Reporter::report(&world);
     let _ = sim::Shape::double_area(&sim::Fixed(2));
     let _ = sim::fingerprint(&sim::Label {

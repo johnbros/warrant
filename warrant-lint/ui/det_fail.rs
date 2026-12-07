@@ -150,12 +150,14 @@ fn sharing(shared: &Arc<u32>, cell: &Cell<u32>) -> usize {
     Arc::strong_count(shared) + cell.as_ptr() as usize
 }
 
-// Formatting is not `deterministic` (`{:p}` prints an address), paths follow
-// the OS's syntax, and `size_of` is a fact about the target. `format!` is
-// one diagnostic, naming the other callees it expands to in a note.
+// Formatting an integer is `deterministic`, but `{:p}` prints an address
+// and `{:?}` on a path follows the OS's syntax, as do paths themselves, and
+// `size_of` is a fact about the target. The two `{:p}` are one diagnostic,
+// with a note for the second; the path's `Debug`, reached through
+// `new_debug`'s bound, is its own.
 #[warrant(pure, deterministic)]
 fn describe(id: u32, dir: &Path) -> (String, usize) {
-    let name = format!("{id}");
+    let name = format!("{id} {:p} {:p} {:?}", dir, &id, dir);
     let full = dir.join(&name);
     (
         name,

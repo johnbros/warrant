@@ -175,10 +175,11 @@ fn writes_hidden(file: std::fs::File) {
     let _ = hide(file).write(b"x");
 }
 
-// `write!` formats, which is not `deterministic`.
+// `write!` to a generic stream is `deterministic`, but what it prints may not
+// be: a hash set prints in its order.
 #[warrant(pure, deterministic)]
-fn render<W: Write>(w: &mut W, n: u32) -> io::Result<()> {
-    write!(w, "{n}")
+fn render<W: Write>(w: &mut W, seen: &std::collections::HashSet<u32>) -> io::Result<()> {
+    write!(w, "{seen:?}")
 }
 
 // `BufReader::stream_position` panics if the inner reader was moved.
@@ -189,7 +190,7 @@ fn position(reader: &mut BufReader<io::Cursor<Vec<u8>>>) -> u64 {
 }
 
 fn main() {
-    let _ = render(&mut Vec::new(), 1);
+    let _ = render(&mut Vec::new(), &std::collections::HashSet::new());
     let _ = position(&mut BufReader::new(io::Cursor::new(Vec::new())));
     if let Ok(mut file) = std::fs::File::open("x") {
         file_to_generic(&mut file);

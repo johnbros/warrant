@@ -33,22 +33,22 @@ LL |     serde_json::to_string(&qty).unwrap_or_default()
    = help: if `to_json_strictly` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
    = note: `#[deny(warrant_deterministic)]` on by default
 
-error: `render` is declared `deterministic` but calls `serde_json::Value::to_string`, which is not
+error: `has_cause` is declared `deterministic` but calls `serde_json::Error::source`, which is not
   --> $DIR/config.rs:61:5
    |
-LL |     value.to_string()
-   |     ^^^^^^^^^^^^^^^^^
+LL |     std::error::Error::source(error).is_some()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `serde_json::Value::to_string` combine `"serde_json::Value::*" = "pure, deterministic"` from `dylint.toml`, for its type, and `"std::string::ToString::to_string" = "pure"` from the built-in table, for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
-   = note: `serde_json::Value::to_string` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: the claims on `serde_json::Error::source` combine `"serde_json::Error::*" = "pure, deterministic"` from `dylint.toml`, for its type, and `"std::error::Error::source" = "pure"` from the built-in table, for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+   = note: `serde_json::Error::source` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `serde_json::Value::to_string` really is deterministic, say so in `dylint.toml`:
+   = help: if `serde_json::Error::source` really is deterministic, say so in `dylint.toml`:
            [warrant_lint.claims]
-           "serde_json::Value::to_string" = "deterministic, pure"
-   = help: if `render` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+           "serde_json::Error::source" = "deterministic, pure"
+   = help: if `has_cause` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `uses_local_helpers` is declared `pure` but calls `hand_written`, which has no `#[warrant]` claim
-  --> $DIR/config.rs:86:5
+  --> $DIR/config.rs:94:5
    |
 LL |     hand_written(x) + generated_here(x)
    |     ^^^^^^^^^^^^^^^
@@ -60,7 +60,7 @@ LL |     hand_written(x) + generated_here(x)
    = note: `#[deny(warrant_unverified)]` on by default
 
 error: `uses_local_helpers` is declared `pure` but calls `generated_here`, which has no `#[warrant]` claim
-  --> $DIR/config.rs:86:23
+  --> $DIR/config.rs:94:23
    |
 LL |     hand_written(x) + generated_here(x)
    |                       ^^^^^^^^^^^^^^^^^

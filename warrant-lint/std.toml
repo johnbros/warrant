@@ -72,8 +72,9 @@
 #     decided by them, pointers as values (`as_ptr`), capacities,
 #     `size_of`/`align_of` ("the size of a type is not stable across
 #     compilations"), the float functions std says are not exactly specified
-#     (see Floats below), formatting (`{:p}` prints an address, `{:?}` on a
-#     `HashMap` its order), `DefaultHasher::finish` and hashing what differs
+#     (see Floats below), formatting what prints an address (`{:p}`), a
+#     `HashMap`'s order or a platform's text (see Formatting below),
+#     `DefaultHasher::finish` and hashing what differs
 #     between machines (see Hashing below), paths (their syntax is the OS's)
 #     and
 #     anything with an effect other than `may_panic`.
@@ -164,22 +165,129 @@
 # --- Formatting to strings -----------------------------------------------------
 # `format!`, `write!` into a `String` or a `Formatter`, and what they expand to.
 # Printing is `console`, below.
-# Not `deterministic` (#15): `{:p}` prints an address and `{:?}` on a
-# `HashMap` prints its order, and the formatting machinery reaches the
-# `Display`/`Debug` impl through a function pointer, so the lint can't tell
-# which type is formatted. Marking it would also hold every project's
-# `Display` and `Debug` impls to `deterministic`. `to_string` on std's own
-# plain values is listed under the type (`str::to_string`, `f64::to_string`,
-# `i32::to_string`), an exact entry that decides alone. A type's `::*`
-# entry does not do it: combined with the trait's `pure`, it gives `pure`
-# (#17). Network addresses and `io::ErrorKind` print fixed text by fixed
-# rules, the same on every OS. Not listed, so `pure`: `ExitStatus` and
-# `ExitStatusError` (the text differs between Unix and Windows), `VarError`
-# (it prints the variable's `OsString` with `{:?}`, which differs too).
-"std::fmt::*" = "pure"
-"core::fmt::rt::*" = "pure"
+# `deterministic` since the #22 follow-up (before, #15, only `pure`). The
+# machinery (`format`, `Arguments`, `Formatter` and its builders, the `rt`
+# functions `format_args!` expands to) puts together what the impls write,
+# and the trait methods (`Display::fmt`, `Debug::fmt`, `LowerHex::fmt` ...)
+# describe each impl apart from the value, like any trait entry. What a
+# value prints is charged where its type is known: `format_args!` hands each
+# argument to `Argument::new_display::<T>` (or `new_debug` ...), whose `T:
+# Display` bound rule 4 follows to the impl, and `ToString::to_string` and a
+# derive's `&dyn Debug` arguments the same way. So the project's own impls,
+# derived or hand-written, are checked like any impl of a table entry, and
+# std's are looked up under their type's key combined with the trait's.
+# Exceptions, as exact `::fmt` entries that are `pure` only (an exact
+# `::fmt` entry covers every formatting trait the type implements, so none
+# here says `deterministic` except the floats', which implement no
+# `Pointer`; below), are what prints an address, another thread's state, a
+# platform's representation, an OS message or path syntax, or a hash map's
+# order. `{:p}` is caught at `new_pointer` whatever the type, and `Pointer`
+# impls by `Pointer::fmt`. Not caught (a known hole): a type from another
+# crate whose `Debug` prints a `HashMap` or an address is vouched for by the
+# trait entry, like every trait entry; a project can add
+# `"other::Type::fmt" = "pure"` to its `dylint.toml`.
+"std::fmt::*" = "pure, deterministic"
+"core::fmt::rt::*" = "pure, deterministic"
+"core::fmt::rt::Argument::new_pointer" = "pure"
+"std::fmt::Pointer::fmt" = "pure"
+# Floats print by Grisu3 with a Dragon4 fallback, both integer-only and
+# correctly rounded (`core::num::imp::flt2dec`), in every form: shortest
+# (`{}`, `{:?}`), `{:e}` and with a precision (`{:.3}`, `{:.3e}`). A NaN
+# prints `NaN`, whatever its sign or payload. The type's `pure` prefix would
+# make them `pure` only.
+"f32::fmt" = "pure, deterministic"
+"f64::fmt" = "pure, deterministic"
+# Addresses.
+"fn::fmt" = "pure"
+"pointer::fmt" = "pure"
+"std::ptr::NonNull::fmt" = "pure"
+"std::task::Context::fmt" = "pure"
+"std::task::LocalWaker::fmt" = "pure"
+"std::task::RawWaker::fmt" = "pure"
+"std::task::RawWakerVTable::fmt" = "pure"
+"std::task::Waker::fmt" = "pure"
+# A hash map's or set's order, and a `DefaultHasher`'s keys.
+"std::collections::HashMap::fmt" = "pure"
+"std::collections::HashSet::fmt" = "pure"
+"std::collections::hash_map::Drain::fmt" = "pure"
+"std::collections::hash_map::ExtractIf::fmt" = "pure"
+"std::collections::hash_map::IntoIter::fmt" = "pure"
+"std::collections::hash_map::IntoKeys::fmt" = "pure"
+"std::collections::hash_map::IntoValues::fmt" = "pure"
+"std::collections::hash_map::Iter::fmt" = "pure"
+"std::collections::hash_map::IterMut::fmt" = "pure"
+"std::collections::hash_map::Keys::fmt" = "pure"
+"std::collections::hash_map::Values::fmt" = "pure"
+"std::collections::hash_map::ValuesMut::fmt" = "pure"
+"std::collections::hash_set::Difference::fmt" = "pure"
+"std::collections::hash_set::Drain::fmt" = "pure"
+"std::collections::hash_set::ExtractIf::fmt" = "pure"
+"std::collections::hash_set::Intersection::fmt" = "pure"
+"std::collections::hash_set::IntoIter::fmt" = "pure"
+"std::collections::hash_set::Iter::fmt" = "pure"
+"std::collections::hash_set::SymmetricDifference::fmt" = "pure"
+"std::collections::hash_set::Union::fmt" = "pure"
+"std::hash::DefaultHasher::fmt" = "pure"
+# Another thread's state: a lock or a cell another thread may hold or set,
+# which leader a barrier chose, a scope's running threads, a thread's id.
+"std::sync::BarrierWaitResult::fmt" = "pure"
+"std::sync::LazyLock::fmt" = "pure"
+"std::sync::Mutex::fmt" = "pure"
+"std::sync::OnceLock::fmt" = "pure"
+"std::sync::RwLock::fmt" = "pure"
+"std::thread::Scope::fmt" = "pure"
+"std::thread::Thread::fmt" = "pure"
+"std::thread::ThreadId::fmt" = "pure"
+# Where the crate was built (`TypeId`, a `Location`'s file), and a
+# backtrace.
+"std::any::TypeId::fmt" = "pure"
+"std::backtrace::Backtrace::fmt" = "pure"
+"std::backtrace::BacktraceFrame::fmt" = "pure"
+"std::panic::Location::fmt" = "pure"
+"std::panic::PanicHookInfo::fmt" = "pure"
+"std::panic::PanicInfo::fmt" = "pure"
+# A platform's representation or messages: clock readings, OS errors (an
+# `io::Error` from the OS prints its message), exit statuses (`exit status:
+# 1` on Unix, `exit code: 1` on Windows), file metadata and modes, an
+# environment variable's `OsString`, a file descriptor's number.
+"std::env::VarError::fmt" = "pure"
+"std::fs::FileTimes::fmt" = "pure"
+"std::fs::FileType::fmt" = "pure"
+"std::fs::Metadata::fmt" = "pure"
+"std::fs::Permissions::fmt" = "pure"
+"std::io::Error::fmt" = "pure"
+"std::io::IntoInnerError::fmt" = "pure"
+"std::io::PipeReader::fmt" = "pure"
+"std::io::PipeWriter::fmt" = "pure"
+"std::os::fd::BorrowedFd::fmt" = "pure"
+"std::os::fd::OwnedFd::fmt" = "pure"
+"std::os::unix::net::UnixDatagram::fmt" = "pure"
+"std::os::unix::net::UnixListener::fmt" = "pure"
+"std::os::unix::net::UnixStream::fmt" = "pure"
+"std::process::ExitCode::fmt" = "pure"
+"std::process::ExitStatus::fmt" = "pure"
+"std::process::ExitStatusError::fmt" = "pure"
+"std::process::Output::fmt" = "pure"
+"std::time::Instant::fmt" = "pure"
+"std::time::SystemTime::fmt" = "pure"
+# The OS's path syntax and encoding.
+"std::ffi::OsStr::fmt" = "pure"
+"std::ffi::OsString::fmt" = "pure"
+"std::ffi::os_str::Display::fmt" = "pure"
+"std::path::Ancestors::fmt" = "pure"
+"std::path::Component::fmt" = "pure"
+"std::path::Components::fmt" = "pure"
+"std::path::Display::fmt" = "pure"
+"std::path::Iter::fmt" = "pure"
+"std::path::Path::fmt" = "pure"
+"std::path::PathBuf::fmt" = "pure"
+"std::path::Prefix::fmt" = "pure"
+"std::path::PrefixComponent::fmt" = "pure"
 "std::hint::must_use" = "pure, deterministic"
-"std::string::ToString::to_string" = "pure"
+# `to_string` is `Display::fmt` into a `String`; rule 4 follows the
+# blanket impl's `T: Display` bound to the type's impl. The exact entries
+# below predate it and agree with it.
+"std::string::ToString::to_string" = "pure, deterministic"
 "bool::to_string" = "pure, deterministic"
 "char::to_string" = "pure, deterministic"
 "str::to_string" = "pure, deterministic"
@@ -585,8 +693,8 @@
 "std::vec::Vec::truncate" = "pure, deterministic"
 "std::vec::Vec::with_capacity" = "pure, deterministic"
 # `write!` into a `Vec<u8>` through `io::Write`, which appends and does not
-# fail. Formatting is not `deterministic` (see Formatting above).
-"std::vec::Vec::write_fmt" = "pure"
+# fail. Formatting is `deterministic` (see Formatting above).
+"std::vec::Vec::write_fmt" = "pure, deterministic"
 
 # --- Slices and arrays -------------------------------------------------------------
 # `std::array` builds arrays from a closure, a value or a reference (#19):
@@ -1119,7 +1227,7 @@
 # `std::iter::IntoIterator::into_iter`, which is `deterministic`), `retain`
 # (it calls its closure in that order), set operations that return an
 # iterator (`union`, `difference`, ...), and `capacity`. `Debug` prints in
-# that order, and formatting is not `deterministic` anyway. Code that needs a
+# that order (an exact `HashMap::fmt` entry says so). Code that needs a
 # map in deterministic code and iterates it should use `BTreeMap`, or sort
 # what it collects and `assert(deterministic)`.
 "std::collections::HashMap::capacity" = "pure"
@@ -1356,7 +1464,8 @@
 #     the type or converts it to `dyn`;
 #   - a concrete type from another crate that wraps no stream (it reads or
 #     writes something itself) and has no entry is unknown, not vouched for.
-# `write_fmt` formats its arguments, and formatting is not `deterministic`.
+# `write_fmt` formats its arguments; what the arguments print is charged where
+# they are formatted (see Formatting).
 "std::io::BufRead::consume" = "pure, deterministic"
 "std::io::BufRead::fill_buf" = "pure, deterministic"
 "std::io::BufRead::lines" = "pure, deterministic"
@@ -1381,7 +1490,7 @@
 "std::io::Write::flush" = "pure, deterministic"
 "std::io::Write::write" = "pure, deterministic"
 "std::io::Write::write_all" = "pure, deterministic"
-"std::io::Write::write_fmt" = "pure"
+"std::io::Write::write_fmt" = "pure, deterministic"
 "std::io::Write::write_vectored" = "pure, deterministic"
 # Generic over their streams, like the methods above.
 "std::io::copy" = "pure, deterministic"
@@ -1410,7 +1519,7 @@
 # --- I/O values ------------------------------------------------------------------
 # Errors are plain values (except `last_os_error`; see the header), and
 # `deterministic`, except that an OS error's message comes from the OS, so
-# `to_string` on an `io::Error` is not (formatting is not, either).
+# `to_string` and formatting on an `io::Error` are not.
 "std::io::Error::downcast" = "pure, deterministic"
 "std::io::Error::from_raw_os_error" = "pure, deterministic"
 "std::io::Error::get_mut" = "pure, deterministic"
@@ -1432,8 +1541,8 @@
 # slice or a short read is an `Err` or a short count, not a panic. `consume`
 # on a slice indexes `&self[amt..]`, and on a `VecDeque` drains `..amt`, so
 # an `amt` past the end, which `BufRead` calls a logic error, panics.
-# `write_fmt` formats, and formatting is not `deterministic` (see Formatting
-# above), as for `std::vec::Vec::write_fmt`. The adapters the traits provide
+# `write_fmt` formats, which is `deterministic` (see Formatting above), as
+# for `std::vec::Vec::write_fmt`. The adapters the traits provide
 # (`by_ref`, `bytes`, `chain`, `take`, `lines`, `split`) are listed too: a
 # type that reads or writes by itself needs an entry for every method called
 # on it (see I/O traits above). Unstable methods are left out.
@@ -1461,7 +1570,7 @@
 "std::collections::VecDeque::take" = "pure, deterministic"
 "std::collections::VecDeque::write" = "pure, deterministic"
 "std::collections::VecDeque::write_all" = "pure, deterministic"
-"std::collections::VecDeque::write_fmt" = "pure"
+"std::collections::VecDeque::write_fmt" = "pure, deterministic"
 "std::collections::VecDeque::write_vectored" = "pure, deterministic"
 "std::io::Cursor::by_ref" = "pure, deterministic"
 "std::io::Cursor::bytes" = "pure, deterministic"
@@ -1485,7 +1594,7 @@
 "slice::write_all" = "pure, deterministic"
 "slice::write_vectored" = "pure, deterministic"
 "slice::flush" = "pure, deterministic"
-"slice::write_fmt" = "pure"
+"slice::write_fmt" = "pure, deterministic"
 "std::vec::Vec::write" = "pure, deterministic"
 "std::vec::Vec::write_all" = "pure, deterministic"
 "std::vec::Vec::write_vectored" = "pure, deterministic"
@@ -1513,7 +1622,7 @@
 "std::io::Cursor::write_all" = "pure, deterministic"
 "std::io::Cursor::write_vectored" = "pure, deterministic"
 "std::io::Cursor::flush" = "pure, deterministic"
-"std::io::Cursor::write_fmt" = "pure"
+"std::io::Cursor::write_fmt" = "pure, deterministic"
 
 # --- Console ---------------------------------------------------------------------
 # `print!`/`println!` call `std::io::_print`; `eprint!`/`eprintln!`/`dbg!` call

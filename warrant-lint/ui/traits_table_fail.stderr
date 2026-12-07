@@ -121,7 +121,7 @@ note: `<Loud as std::fmt::Display>::fmt` is declared here
 LL |     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: `Loud` is passed to `std::string::ToString::to_string`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<Loud as std::fmt::Display>::fmt` declares `effects(console)`
-   = note: the claims on `std::fmt::Display::fmt` come from the built-in table: `"std::fmt::*" = "pure"`
+   = note: the claims on `std::fmt::Display::fmt` come from the built-in table: `"std::fmt::*" = "pure, deterministic"`
 
 error: `describe` is declared `pure` but calls `core::fmt::rt::Argument::new_display`, which may call `<Loud as std::fmt::Display>::fmt`, which has effect `console`
   --> $DIR/traits_table_fail.rs:129:5
@@ -135,7 +135,7 @@ note: `<Loud as std::fmt::Display>::fmt` is declared here
 LL |     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: `Loud` is passed to `core::fmt::rt::Argument::new_display`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<Loud as std::fmt::Display>::fmt` declares `effects(console)`
-   = note: the claims on `std::fmt::Display::fmt` come from the built-in table: `"std::fmt::*" = "pure"`
+   = note: the claims on `std::fmt::Display::fmt` come from the built-in table: `"std::fmt::*" = "pure, deterministic"`
 
 warning: `<Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`
   --> $DIR/traits_table_fail.rs:139:5

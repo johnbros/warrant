@@ -55,13 +55,13 @@ fn best(a: f64, b: f64) -> f64 {
     loose::pick(a, b)
 }
 
-// A hand-written impl of a std trait is covered, and checked for real:
-// `Display::fmt`'s table entry would allow formatting, the default does not.
+// A hand-written impl of a std trait is covered, and checked for real: here
+// against `deterministic`, which printing an address breaks.
 struct Score(i64);
 
 impl fmt::Display for Score {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+        write!(f, "{} at {:p}", self.0, self)
     }
 }
 
@@ -73,7 +73,7 @@ trait Render {
 
 impl Render for Point {
     fn render(&self) -> String {
-        format!("{}", self.x)
+        format!("{:?}", std::collections::HashSet::from([self.x, self.y]))
     }
 }
 
@@ -87,7 +87,9 @@ impl Render for Score {
 }
 
 // Derived impls are not covered: they keep today's rules, so `Debug` and
-// `Hash` derive without an error. Covered code that uses them is checked.
+// `Hash` derive without an error. Covered code that uses them is checked;
+// these keep to the table's entries, so `describe` keeps to the default
+// (formatting is `deterministic` since the #22 follow-up).
 #[derive(Clone, Debug, PartialEq, Hash)]
 struct Point {
     x: i64,
@@ -96,6 +98,17 @@ struct Point {
 
 fn describe(point: &Point) -> String {
     format!("{point:?}")
+}
+
+// One with a hash map field prints the map's order: no warning on the
+// derive, and covered code that formats it is told.
+#[derive(Debug, Default)]
+struct Stock {
+    counts: std::collections::HashMap<u32, u32>,
+}
+
+fn stock_label(stock: &Stock) -> String {
+    format!("{stock:?}")
 }
 
 fn digest(point: &Point) -> u64 {
@@ -211,6 +224,7 @@ fn main() {
     let point = Point { x: 1, y: 2 };
     let _ = (describe(&point), digest(&point), noisy_sum(&[1, 2]));
     let _ = seeded(&point);
+    let _ = stock_label(&Stock::default());
     place_digest(
         &Place {
             path: std::path::PathBuf::new(),
