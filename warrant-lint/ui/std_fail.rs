@@ -175,7 +175,40 @@ fn asserted_but_connects(path: &str) {
     let _ = std::net::TcpStream::connect("127.0.0.1:9");
 }
 
+// `Ord::clamp` panics if `min > max`, and its entry says so. Called on an
+// integer, the call is keyed both `i64::clamp` and `std::cmp::Ord::clamp`.
+// Neither entry names `clamp` on `i64` exactly, so the call keeps to both:
+// `"i64::*"` does not hide the trait's `may_panic` (#17), whether the call
+// is written as a method or through the trait.
+#[warrant(pure, deterministic)]
+fn clamp_method(x: i64, lo: i64, hi: i64) -> i64 {
+    x.clamp(lo, hi)
+}
+
+#[warrant(pure, deterministic)]
+fn clamp_trait(x: i64, lo: i64, hi: i64) -> i64 {
+    Ord::clamp(x, lo, hi)
+}
+
+// The control: an inherent integer method with an entry of its own.
+#[warrant(pure, deterministic)]
+fn isqrt_method(x: i64) -> i64 {
+    x.isqrt()
+}
+
+// Nor does a trait's entry drop a type's effect, or the type's `"::*"` the
+// trait's: `step_by` on `std::env::Args` is `env` from `"std::env::*"` and
+// `may_panic` (a zero step) from `Iterator::step_by`.
+#[warrant(effects(env))]
+fn every_other_argument(step: usize) -> Vec<String> {
+    std::env::args().step_by(step).collect()
+}
+
 fn main() {
+    let _ = clamp_method(1, 0, 2);
+    let _ = clamp_trait(1, 0, 2);
+    let _ = isqrt_method(4);
+    let _ = every_other_argument(2);
     let _ = pure_but_reads_a_file("x");
     let _ = pure_but_unwraps("1");
     let _ = pure_but_asserts(2);

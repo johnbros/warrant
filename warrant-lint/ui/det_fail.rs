@@ -120,6 +120,15 @@ fn float_family(x: f64) -> f64 {
     x.powi(2).to_degrees().max(0.0)
 }
 
+// `"f64::*"` is `pure` only. A trait method on a float with no exact entry
+// of its own keeps to that and to the trait's entry, so `to_owned` is not
+// `deterministic` even though `ToOwned::to_owned` is (#17): a float method
+// is `deterministic` only once someone has read its docs and listed it.
+#[warrant(pure, deterministic)]
+fn float_to_owned(x: f64) -> f64 {
+    x.to_owned()
+}
+
 // Removing from a `HashMap` is fine; `retain`, `drain` and `union` show its
 // order.
 #[warrant(pure, deterministic)]
@@ -252,6 +261,7 @@ fn main() {
     let _ = parse_strictly("2");
     let _ = wobble(1.0);
     let _ = float_family(1.0);
+    let _ = float_to_owned(1.0);
     let _ = prune(
         &mut HashMap::from([(1, 2)]),
         &HashSet::from([1]),

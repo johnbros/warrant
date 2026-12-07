@@ -14,6 +14,14 @@
 #     `u32::checked_add`, `char::is_alphabetic`.
 # A key ending in `::*` covers everything below that path. The most specific
 # key wins: exact beats prefix, a longer prefix beats a shorter one.
+# A trait method called on a concrete type has two keys, the type's
+# (`i64::clamp`) and the trait's (`std::cmp::Ord::clamp`). An exact entry
+# for the type's key decides alone. Otherwise, if both keys match (say
+# `"i64::*"` and the trait's entry), the call keeps to both: it gets the
+# effects of either and only the properties both give (#17). So a `::*`
+# entry on a type can't hide a trait entry's `may_panic`, and a trait entry
+# can't hide a type's effect; to give one method on one type other claims,
+# write its exact type-qualified key.
 #
 # How this table is written:
 #   - Unknown is not pure. A function is listed only when its claim is clear.
@@ -27,7 +35,9 @@
 #     indexing, arithmetic overflow, division by zero, allocation failure and
 #     capacity overflow, and panics that only happen when a trait impl breaks
 #     its contract (an `Ord` that is not a total order, a `Display` impl that
-#     returns `Err` when the writer did not fail).
+#     returns `Err` when the writer did not fail). So are failures of the
+#     environment that no argument causes: `println!` panics if writing to
+#     stdout fails (a closed pipe), and `std::io::_print` is `console` only.
 #   - Generic functions that call trait methods on their arguments
 #     (`Clone::clone`, `Iterator::map`, `str::parse`, `Vec::sort`) are listed
 #     as `pure` because std's own impls of those traits are. Calls through a
@@ -69,9 +79,8 @@
 #     A trait entry that says `deterministic` holds the project's own impls
 #     of the trait to it, like any claim on a trait entry, and vouches for
 #     every impl in std and other crates; where a std impl is not
-#     deterministic, the type has an entry of its own that says so
-#     (`std::sync::OnceLock::clone`), which the type-qualified lookup finds
-#     first.
+#     deterministic, the type has an exact entry of its own that says so
+#     (`std::sync::OnceLock::clone`), which decides alone.
 #
 # Deliberately not listed, so calls to them stay unknown:
 #   - `Read`/`Write`/`BufRead` in general: I/O whose target (file, socket,
@@ -136,6 +145,8 @@
 "std::path::Path::read_link" = "effects(fs)"
 "std::path::Path::symlink_metadata" = "effects(fs)"
 "std::path::Path::try_exists" = "effects(fs)"
+# Unix's `std::os::unix::fs` changes ownership with its own free functions.
+"std::os::unix::fs::fchown" = "effects(fs)"
 
 # --- Network -------------------------------------------------------------------
 # Sockets, and `ToSocketAddrs::to_socket_addrs` (a DNS lookup). Addresses are
@@ -159,8 +170,12 @@
 # which type is formatted. Marking it would also hold every project's
 # `Display` and `Debug` impls to `deterministic`. `to_string` on std's own
 # plain values is listed under the type (`str::to_string`, `f64::to_string`,
-# and every integer through `i32::*` and the rest), which the type-qualified
-# lookup tries first.
+# `i32::to_string`), an exact entry that decides alone. A type's `::*`
+# entry does not do it: combined with the trait's `pure`, it gives `pure`
+# (#17). Network addresses and `io::ErrorKind` print fixed text by fixed
+# rules, the same on every OS. Not listed, so `pure`: `ExitStatus` and
+# `ExitStatusError` (the text differs between Unix and Windows), `VarError`
+# (it prints the variable's `OsString` with `{:?}`, which differs too).
 "std::fmt::*" = "pure"
 "core::fmt::rt::*" = "pure"
 "std::hint::must_use" = "pure, deterministic"
@@ -170,6 +185,26 @@
 "str::to_string" = "pure, deterministic"
 "std::borrow::Cow::to_string" = "pure, deterministic"
 "std::string::String::to_string" = "pure, deterministic"
+"i8::to_string" = "pure, deterministic"
+"i16::to_string" = "pure, deterministic"
+"i32::to_string" = "pure, deterministic"
+"i64::to_string" = "pure, deterministic"
+"i128::to_string" = "pure, deterministic"
+"isize::to_string" = "pure, deterministic"
+"u8::to_string" = "pure, deterministic"
+"u16::to_string" = "pure, deterministic"
+"u32::to_string" = "pure, deterministic"
+"u64::to_string" = "pure, deterministic"
+"u128::to_string" = "pure, deterministic"
+"usize::to_string" = "pure, deterministic"
+"std::io::ErrorKind::to_string" = "pure, deterministic"
+"std::net::AddrParseError::to_string" = "pure, deterministic"
+"std::net::IpAddr::to_string" = "pure, deterministic"
+"std::net::Ipv4Addr::to_string" = "pure, deterministic"
+"std::net::Ipv6Addr::to_string" = "pure, deterministic"
+"std::net::SocketAddr::to_string" = "pure, deterministic"
+"std::net::SocketAddrV4::to_string" = "pure, deterministic"
+"std::net::SocketAddrV6::to_string" = "pure, deterministic"
 
 # --- Desugaring ----------------------------------------------------------------
 # `?` and `for` loops.
@@ -208,8 +243,8 @@
 "std::ops::DerefMut::deref_mut" = "pure, deterministic"
 "std::str::FromStr::from_str" = "pure, deterministic"
 
-# Std impls of the traits above that are not deterministic, found by the
-# type-qualified lookup before the trait's entry: forcing a lazy value runs
+# Std impls of the traits above that are not deterministic, exact
+# type-qualified entries that decide alone: forcing a lazy value runs
 # an initialiser the lint can't see (and, for `LazyLock`, races other
 # threads). `OnceLock`'s `clone` and `eq` are with the locks below.
 "std::cell::LazyCell::deref" = "pure"
@@ -547,10 +582,25 @@
 "std::vec::Vec::swap_remove" = "deterministic, effects(may_panic)"
 "std::vec::Vec::truncate" = "pure, deterministic"
 "std::vec::Vec::with_capacity" = "pure, deterministic"
+# `write!` into a `Vec<u8>` through `io::Write`, which appends and does not
+# fail. Formatting is not `deterministic` (see Formatting above).
+"std::vec::Vec::write_fmt" = "pure"
 
 # --- Slices and arrays -------------------------------------------------------------
-"array::map" = "pure, deterministic"
+# `std::array` builds arrays from a closure, a value or a reference (#19):
+# `from_fn` calls its closure for the indices `0..N` in order, and `repeat`
+# clones its value through `Clone`, whose entry vouches for std's impls.
+# Other array methods (`iter`, `len`, `contains`, ...) are slice methods
+# reached by auto-deref, and listed under `slice::` below.
+"std::array::from_fn" = "pure, deterministic"
+"std::array::from_mut" = "pure, deterministic"
+"std::array::from_ref" = "pure, deterministic"
+"std::array::repeat" = "pure, deterministic"
+"array::as_mut_slice" = "pure, deterministic"
 "array::as_slice" = "pure, deterministic"
+"array::each_mut" = "pure, deterministic"
+"array::each_ref" = "pure, deterministic"
+"array::map" = "pure, deterministic"
 
 # Which of several equal matches `binary_search` finds, and the order
 # `sort_unstable` and `select_nth_unstable` leave equal elements in, are
@@ -596,9 +646,11 @@
 "slice::split" = "pure, deterministic"
 "slice::split_at" = "deterministic, effects(may_panic)"
 "slice::split_at_mut" = "deterministic, effects(may_panic)"
+"slice::split_at_checked" = "pure, deterministic"
 "slice::split_first" = "pure, deterministic"
 "slice::split_last" = "pure, deterministic"
 "slice::starts_with" = "pure, deterministic"
+"slice::strip_prefix" = "pure, deterministic"
 "slice::swap" = "deterministic, effects(may_panic)"
 "slice::swap_with_slice" = "deterministic, effects(may_panic)"
 "slice::to_vec" = "pure, deterministic"
@@ -610,6 +662,8 @@
 # Unicode version of the std they were built with, so they are
 # `deterministic` under the same-build assumption in the header (#15).
 "std::str::from_utf8" = "pure, deterministic"
+# The same function as an associated function of `str` (Rust 1.87).
+"str::from_utf8" = "pure, deterministic"
 "std::borrow::Cow::into_owned" = "pure, deterministic"
 "std::borrow::Cow::is_borrowed" = "pure, deterministic"
 "std::borrow::Cow::is_owned" = "pure, deterministic"
@@ -736,6 +790,8 @@
 # by zero are out of scope for `may_panic`. The exceptions panic explicitly on
 # an argument: `ilog*` on zero or a negative number, `isqrt` on a negative
 # number, `from_str_radix` on a radix outside 2..=36, `clamp` when min > max.
+# `clamp` is `Ord::clamp`, whose entry says so and combines with `"i64::*"`
+# and the rest (#17), as for every `Ord` type below.
 "i8::*" = "pure, deterministic"
 "i8::from_str_radix" = "deterministic, effects(may_panic)"
 "i8::ilog" = "deterministic, effects(may_panic)"
@@ -1205,6 +1261,20 @@
 "std::path::PathBuf::push" = "pure"
 "std::path::PathBuf::set_extension" = "pure"
 "std::path::PathBuf::set_file_name" = "pure"
+"std::path::PrefixComponent::kind" = "pure"
+# `\` is a separator on Windows and not on Unix.
+"std::path::is_separator" = "pure"
+
+# --- OS strings ------------------------------------------------------------------
+# Whether an `OsStr` is empty, and whether it is valid Unicode (and if so,
+# which `str` it is), depend only on what it holds, not on how the platform
+# encodes it: `deterministic`. Its encoded bytes are that encoding, "an
+# unspecified, platform-specific, self-synchronizing superset of UTF-8"
+# that std says is "only comparable within the same Rust version built for
+# the same target platform": not `deterministic`.
+"std::ffi::OsStr::as_encoded_bytes" = "pure"
+"std::ffi::OsStr::is_empty" = "pure, deterministic"
+"std::ffi::OsStr::to_str" = "pure, deterministic"
 
 # --- Time ------------------------------------------------------------------------
 # `Duration::new` and the float constructors and multipliers panic on
@@ -1291,7 +1361,8 @@
 
 # --- Console ---------------------------------------------------------------------
 # `print!`/`println!` call `std::io::_print`; `eprint!`/`eprintln!`/`dbg!` call
-# `std::io::_eprint`. The standard streams and their locks are `console`,
+# `std::io::_eprint`. Their panic when the write fails is out of scope for
+# `may_panic` (see the header). The standard streams and their locks are `console`,
 # including getting a handle, and so is any `Read`/`Write`/`BufRead` method
 # called on them (looked up under the type first).
 "std::io::_eprint" = "effects(console)"

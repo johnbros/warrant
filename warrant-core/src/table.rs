@@ -20,7 +20,11 @@
 //! any prefix, and a prefix with more segments beats one with fewer. The
 //! result depends only on the set of entries, never on the order they were
 //! added in.
+//!
+//! A trait method called on a concrete type has two keys, the type's and
+//! the trait's; [`Table::lookup_method`] says how they combine.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -190,6 +194,28 @@ impl fmt::Display for EntryError {
 
 impl std::error::Error for EntryError {}
 
+/// What [`Table::lookup_method`] found for a call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found<'t, S> {
+    /// The claims the call is checked against.
+    pub claims: Cow<'t, Claims>,
+    /// The entries they come from: one, or the type's then the trait's when
+    /// both applied and were combined.
+    pub entries: Vec<&'t Entry<S>>,
+    /// Whether the type-qualified key matched, so it is the name to show.
+    pub typed: bool,
+}
+
+impl<'t, S> Found<'t, S> {
+    fn one(entry: &'t Entry<S>, typed: bool) -> Self {
+        Found {
+            claims: Cow::Borrowed(&entry.claims),
+            entries: vec![entry],
+            typed,
+        }
+    }
+}
+
 /// Claims for paths, looked up by the most specific matching pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table<S> {
@@ -274,6 +300,68 @@ impl<S> Table<S> {
             }
         }
         None
+    }
+
+    /// The claims for a call that can be named two ways: a trait method
+    /// called on a concrete type, keyed both under the type (`typed`,
+    /// `i64::clamp`) and under the trait (`path`,
+    /// `std::cmp::Ord::clamp`). Either key may be missing; with only
+    /// `path`, this is [`Table::lookup`].
+    ///
+    /// The rule (#17):
+    ///
+    /// 1. An exact entry for `typed` names this method on this type, and
+    ///    decides alone.
+    /// 2. Otherwise each key is looked up as usual (exact, then the longest
+    ///    prefix). If only one matches, it decides. If both match different
+    ///    entries, neither is specific to the call (one covers every method
+    ///    of the type, the other the method on every type), so the call must
+    ///    keep to both: it gets [`Claims::meet`] of the two, every effect
+    ///    either has and only the properties both give.
+    ///
+    /// So a wildcard on a type can't hide what a trait entry says about one
+    /// of its methods (`"i64::*"` and `Ord::clamp`'s `may_panic`), nor can a
+    /// trait entry hide what a wildcard says about a type (`"std::env::*"`
+    /// and `Iterator::next` on `std::env::Args`). Combining can only take
+    /// claims away, never add them. Which layer an entry came from does not
+    /// matter here: as in [`Table::lookup`], a layer replaces only the
+    /// entries with the same pattern.
+    ///
+    /// ```
+    /// use warrant_core::Table;
+    ///
+    /// let mut table = Table::new();
+    /// table.insert("i64::*", "pure, deterministic", ()).unwrap();
+    /// table.insert("std::cmp::Ord::clamp", "deterministic, effects(may_panic)", ()).unwrap();
+    /// table.insert("std::cmp::Ord::max", "pure, deterministic", ()).unwrap();
+    ///
+    /// let clamp = table.lookup_method(Some("i64::clamp"), Some("std::cmp::Ord::clamp")).unwrap();
+    /// assert_eq!(clamp.claims.to_string(), "deterministic, effects(may_panic)");
+    /// assert_eq!(clamp.entries.len(), 2);
+    ///
+    /// table.insert("i64::clamp", "pure, deterministic", ()).unwrap();
+    /// let clamp = table.lookup_method(Some("i64::clamp"), Some("std::cmp::Ord::clamp")).unwrap();
+    /// assert_eq!(clamp.claims.to_string(), "deterministic, pure");
+    /// assert_eq!(clamp.entries.len(), 1);
+    /// ```
+    pub fn lookup_method(&self, typed: Option<&str>, path: Option<&str>) -> Option<Found<'_, S>> {
+        if let Some(typed) = typed
+            && let Some(entry) = self.entries.get(typed)
+        {
+            return Some(Found::one(entry, true));
+        }
+        let by_type = typed.and_then(|typed| self.lookup(typed));
+        let by_trait = path.and_then(|path| self.lookup(path));
+        match (by_type, by_trait) {
+            (Some(t), Some(p)) if t.pattern != p.pattern => Some(Found {
+                claims: Cow::Owned(t.claims.meet(&p.claims)),
+                entries: vec![t, p],
+                typed: true,
+            }),
+            (Some(t), _) => Some(Found::one(t, true)),
+            (None, Some(p)) => Some(Found::one(p, false)),
+            (None, None) => None,
+        }
     }
 
     /// Every entry, ordered by pattern.
@@ -536,6 +624,127 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_trait_method_on_a_type_keeps_to_both_entries_unless_one_is_exact() {
+        let t = table(&[
+            ("i64::*", "pure, deterministic"),
+            ("i64::isqrt", "deterministic, effects(may_panic)"),
+            ("f64::*", "pure"),
+            ("f64::clone", "pure, deterministic"),
+            ("std::cmp::Ord::clamp", "deterministic, effects(may_panic)"),
+            ("std::clone::Clone::clone", "pure, deterministic"),
+            ("std::string::ToString::to_string", "pure"),
+            ("std::env::*", "effects(env)"),
+            ("std::iter::Iterator::next", "pure, deterministic"),
+            ("std::fmt::*", "pure"),
+        ]);
+        let found = |typed: Option<&str>, path: Option<&str>| {
+            let found = t.lookup_method(typed, path).unwrap();
+            let patterns: Vec<&str> = found.entries.iter().map(|e| e.pattern.as_str()).collect();
+            (found.claims.to_string(), patterns.join(" + "), found.typed)
+        };
+        // A type wildcard and an exact trait entry: both apply (#17).
+        assert_eq!(
+            found(Some("i64::clamp"), Some("std::cmp::Ord::clamp")),
+            (
+                "deterministic, effects(may_panic)".into(),
+                "i64::* + std::cmp::Ord::clamp".into(),
+                true
+            )
+        );
+        // An exact type entry decides alone.
+        assert_eq!(
+            found(Some("f64::clone"), Some("std::clone::Clone::clone")),
+            ("deterministic, pure".into(), "f64::clone".into(), true)
+        );
+        // `f64::*` is `pure` only, so a trait method it covers is not
+        // `deterministic` until it has an entry of its own.
+        assert_eq!(
+            found(
+                Some("f64::to_string"),
+                Some("std::string::ToString::to_string")
+            )
+            .0,
+            "pure"
+        );
+        assert_eq!(
+            found(
+                Some("i64::to_string"),
+                Some("std::string::ToString::to_string")
+            )
+            .0,
+            "pure"
+        );
+        // A trait entry does not hide a type wildcard's effects.
+        assert_eq!(
+            found(
+                Some("std::env::Args::next"),
+                Some("std::iter::Iterator::next")
+            )
+            .0,
+            "effects(env)"
+        );
+        // One key matching: that entry, named by its own key.
+        assert_eq!(
+            found(
+                Some("std::env::Args::nth"),
+                Some("std::iter::Iterator::nth")
+            ),
+            ("effects(env)".into(), "std::env::*".into(), true)
+        );
+        assert_eq!(
+            found(Some("u8::clamp"), Some("std::cmp::Ord::clamp")),
+            (
+                "deterministic, effects(may_panic)".into(),
+                "std::cmp::Ord::clamp".into(),
+                false
+            )
+        );
+        // Both keys under one prefix: one entry, not combined with itself.
+        assert_eq!(
+            found(
+                Some("std::fmt::Arguments::fmt"),
+                Some("std::fmt::Display::fmt")
+            ),
+            ("pure".into(), "std::fmt::*".into(), true)
+        );
+        // No type key: plain lookup.
+        assert_eq!(
+            found(None, Some("std::cmp::Ord::clamp")).1,
+            "std::cmp::Ord::clamp"
+        );
+        assert!(t.lookup_method(Some("str::len"), Some("a::b")).is_none());
+        assert!(t.lookup_method(None, None).is_none());
+    }
+
+    #[test]
+    fn combining_takes_effects_from_either_and_properties_from_both() {
+        let meet = |a: &str, b: &str| {
+            let (a, b) = (Claims::parse(a).unwrap(), Claims::parse(b).unwrap());
+            assert_eq!(a.meet(&b), b.meet(&a));
+            a.meet(&b).to_string()
+        };
+        assert_eq!(
+            meet("pure, deterministic", "pure, deterministic"),
+            "deterministic, pure"
+        );
+        assert_eq!(meet("pure, deterministic", "pure"), "pure");
+        assert_eq!(meet("pure", "effects(may_panic)"), "effects(may_panic)");
+        assert_eq!(meet("pure, deterministic", "effects(env)"), "effects(env)");
+        // `pure` gives `idempotent`.
+        assert_eq!(
+            meet("pure", "idempotent, effects(fs)"),
+            "idempotent, effects(fs)"
+        );
+        assert_eq!(
+            meet("idempotent, effects(db_read)", "effects(fs)"),
+            "effects(db_read, fs)"
+        );
+        // The result always parses back to itself.
+        let both = meet("pure, deterministic", "deterministic, effects(may_panic)");
+        assert_eq!(Claims::parse(&both).unwrap().to_string(), both);
     }
 
     #[test]

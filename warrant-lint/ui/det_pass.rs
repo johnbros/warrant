@@ -301,6 +301,52 @@ fn snapshot(world: &World) -> (Snapshot, bool) {
     (snap, same)
 }
 
+// An integer's `clamp` is `Ord::clamp`: `deterministic`, with a `may_panic`
+// to declare (#17). Integers, addresses and error kinds print the same text
+// on every machine: their `to_string` has an exact entry, which decides
+// alone over `"i64::*"` and `ToString::to_string`'s `pure`.
+#[warrant(deterministic, effects(may_panic))]
+fn clamped_label(x: i64, addr: std::net::Ipv4Addr) -> String {
+    let n = x.clamp(-10, 10);
+    n.to_string() + &addr.to_string() + &std::io::ErrorKind::NotFound.to_string()
+}
+
+// Arrays (#19): `std::array::from_fn` calls its closure for `0..N` in order;
+// `iter` and `len` are slice methods reached by auto-deref.
+#[warrant(pure, deterministic)]
+fn lookup_table() -> [u8; 4] {
+    std::array::from_fn(|i| (i * 3) as u8)
+}
+
+#[warrant(pure, deterministic)]
+fn arrays(mut grid: [u32; 3], one: &u32, other: &mut u32) -> u32 {
+    let copies: [String; 2] = std::array::repeat(String::from("x"));
+    std::array::from_mut(other)[0] += 1;
+    for cell in grid.each_mut() {
+        *cell += 1;
+    }
+    let sum: u32 = grid.each_ref().iter().map(|cell| **cell).sum();
+    let shifted = grid.map(|cell| cell + 1);
+    sum + shifted.as_slice().len() as u32
+        + grid.as_mut_slice().len() as u32
+        + std::array::from_ref(one).len() as u32
+        + copies.len() as u32
+}
+
+// Byte and string conversions a real project needed (#22). Whether an
+// `OsStr` is empty or valid Unicode depends only on what it holds.
+#[warrant(pure, deterministic)]
+fn bytes_and_names(bytes: &[u8], name: &std::ffi::OsStr) -> Option<usize> {
+    let (head, _) = bytes.split_at_checked(2)?;
+    let rest = bytes.strip_prefix(b"ab")?;
+    let text = str::from_utf8(rest).ok()?;
+    let other = std::str::from_utf8(head).ok()?;
+    if name.is_empty() {
+        return None;
+    }
+    Some(text.len() + other.len() + name.to_str()?.len())
+}
+
 fn main() {
     let by_id = HashMap::from([(2, 20), (1, 10)]);
     let _ = totals(&[(1, 2), (1, 3)]);
@@ -323,4 +369,8 @@ fn main() {
     let _ = snapshot(&World::default());
     let _ = same_event(&Event::Spawn(1, 0.5), &Event::Despawn(1));
     let _ = Event::Fail(std::io::ErrorKind::Other);
+    let _ = clamped_label(3, std::net::Ipv4Addr::LOCALHOST);
+    let _ = lookup_table();
+    let _ = arrays([1, 2, 3], &4, &mut 5);
+    let _ = bytes_and_names(b"abc", std::ffi::OsStr::new("x"));
 }

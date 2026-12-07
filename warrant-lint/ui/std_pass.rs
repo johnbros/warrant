@@ -289,6 +289,25 @@ fn refresh_snapshot(path: &str, items: &[Item]) {
     save_snapshot(path, &text);
 }
 
+// OS strings, paths and `write!` into a `Vec<u8>` (#22): `pure`, but not
+// `deterministic`, since each depends on the platform or on formatting.
+#[warrant(pure)]
+fn os_values(
+    name: &std::ffi::OsStr,
+    prefix: Option<std::path::PrefixComponent<'_>>,
+    out: &mut Vec<u8>,
+) -> usize {
+    let _ = writeln!(out, "{}", name.as_encoded_bytes().len());
+    let kind = prefix.map(|p| p.kind());
+    usize::from(std::path::is_separator('/')) + usize::from(kind.is_some())
+}
+
+#[cfg(unix)]
+#[warrant(effects(fs))]
+fn give_to_root(file: &std::fs::File) -> std::io::Result<()> {
+    std::os::unix::fs::fchown(file, Some(0), None)
+}
+
 fn main() {
     let items = vec![Item {
         name: " A ".into(),
@@ -329,6 +348,11 @@ fn main() {
         &std::sync::RwLock::new(0),
         &std::cell::RefCell::new(Vec::new()),
     );
+    let _ = os_values(std::ffi::OsStr::new("x"), None, &mut Vec::new());
+    #[cfg(unix)]
+    if let Ok(file) = std::fs::File::open("Cargo.toml") {
+        let _ = give_to_root(&file);
+    }
     if let Ok(file) = std::fs::File::open("Cargo.toml") {
         let now = std::time::SystemTime::now();
         let _ = values(&std::io::Error::other("x"), file, 3, now, now);

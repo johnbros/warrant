@@ -13,3 +13,7 @@
 # Third-party code.
 "serde_json::*" = "pure"
 "serde_json::to_writer" = "effects(fs)"
+# Every method on `Value`, its trait methods included, is `deterministic`;
+# but a trait method keeps to the trait's entry too, unless an exact
+# `serde_json::Value::<method>` entry says otherwise.
+"serde_json::Value::*" = "pure, deterministic"

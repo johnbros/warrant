@@ -24,7 +24,7 @@ use std::fmt;
 
 pub use grammar::{ClaimsBuilder, SyntaxError};
 pub use snapshot::{SNAPSHOT_SEPARATOR, SNAPSHOT_VERSION, Snapshot};
-pub use table::{Entry, EntryError, EntryErrorKind, Pattern, PatternError, Table};
+pub use table::{Entry, EntryError, EntryErrorKind, Found, Pattern, PatternError, Table};
 
 /// Something a function does besides returning a value.
 ///
@@ -410,6 +410,49 @@ impl Claims {
         Claims {
             asserted: BTreeSet::new(),
             ..self.clone()
+        }
+    }
+
+    /// The claims that hold when both `self` and `other` do: every effect
+    /// either has, and only the properties both give. `pure` counts as
+    /// giving `idempotent`, as it does for callers. A property is asserted
+    /// in the result if it is asserted on either side.
+    ///
+    /// This is how a claims table combines two entries for one call when
+    /// neither names that call exactly (see [`Table::lookup_method`]). The
+    /// result is always valid claims: `pure` survives only if neither side
+    /// has an effect, and `deterministic` only if neither has one but
+    /// `may_panic`.
+    ///
+    /// ```
+    /// use warrant_core::Claims;
+    ///
+    /// let type_wide = Claims::parse("pure, deterministic").unwrap();
+    /// let method = Claims::parse("deterministic, effects(may_panic)").unwrap();
+    /// let both = type_wide.meet(&method);
+    /// assert_eq!(both.to_string(), "deterministic, effects(may_panic)");
+    /// ```
+    pub fn meet(&self, other: &Claims) -> Claims {
+        let gives = |claims: &Claims, property: Property| {
+            claims.properties.contains(&property)
+                || (property == Property::Idempotent && claims.is_pure())
+        };
+        let properties: BTreeSet<Property> = self
+            .properties
+            .union(&other.properties)
+            .copied()
+            .filter(|&p| gives(self, p) && gives(other, p))
+            .collect();
+        let asserted = self
+            .asserted
+            .union(&other.asserted)
+            .copied()
+            .filter(|p| properties.contains(p))
+            .collect();
+        Claims {
+            effects: self.effects.union(&other.effects).copied().collect(),
+            properties,
+            asserted,
         }
     }
 

@@ -254,5 +254,37 @@ LL |     let _ = std::net::TcpStream::connect("127.0.0.1:9");
    |
    = note: the claims on `std::net::TcpStream::connect` come from the built-in table: `"std::net::*" = "effects(network)"`
 
-error: aborting due to 25 previous errors; 2 warnings emitted
+error: `clamp_method` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:185:5
+   |
+LL |     x.clamp(lo, hi)
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `clamp_trait` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:190:5
+   |
+LL |     Ord::clamp(x, lo, hi)
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `isqrt_method` is declared `pure` but calls `i64::isqrt`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:196:5
+   |
+LL |     x.isqrt()
+   |     ^^^^^^^^^
+   |
+   = note: the claims on `i64::isqrt` come from the built-in table: `"i64::isqrt" = "deterministic, effects(may_panic)"`
+
+error: `every_other_argument` calls `std::env::Args::step_by`, which has effect `may_panic` that `every_other_argument` does not declare
+  --> $DIR/std_fail.rs:204:5
+   |
+LL |     std::env::args().step_by(step).collect()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::env::Args::step_by` combine two entries in the built-in table, `"std::env::*" = "effects(env)"` for its type and `"std::iter::Iterator::step_by" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: aborting due to 29 previous errors; 2 warnings emitted
 

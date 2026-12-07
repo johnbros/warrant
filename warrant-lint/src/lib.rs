@@ -424,10 +424,7 @@ impl Warrant {
                 tcx.def_span(bound.def_id),
                 format!("`{trait_name}` is declared here"),
             )),
-            Source::Table(entry) => notes.push(format!(
-                "the claims on `{trait_name}` come from {}: `{entry}`",
-                entry.source
-            )),
+            Source::Table(entries) => notes.push(table_note(trait_name, entries)),
         }
         notes.push(format!(
             "calls through the trait are checked against the claims on `{trait_name}`, so \
@@ -538,9 +535,11 @@ impl Warrant {
     /// trait method itself. An impl method without one is held to the trait
     /// method's claims, so falling back to them is sound. Otherwise, for a
     /// function outside the crate being checked, the claims table is
-    /// consulted. A trait method called on a concrete foreign type is first
-    /// looked up under that type (`std::fs::File::read_to_string`), then
-    /// under the trait (`std::io::Read::read_to_string`).
+    /// consulted. A trait method called on a concrete foreign type has two
+    /// keys, the type's (`std::fs::File::read_to_string`) and the trait's
+    /// (`std::io::Read::read_to_string`); `Table::lookup_method` combines
+    /// them: an exact entry for the type's key decides alone, and otherwise
+    /// the call keeps to every entry that matches.
     fn resolve<'a, 'tcx>(
         &'a self,
         cx: &LateContext<'tcx>,
@@ -587,16 +586,19 @@ impl Warrant {
             .and_then(|ty| paths::type_path(tcx, ty))
             .map(|ty| format!("{ty}::{}", tcx.item_name(def_id)));
 
-        for key in [&typed, &path].into_iter().flatten() {
-            if let Some(entry) = self.config.table.lookup(key) {
-                return Callee {
-                    def_id,
-                    name: key.clone(),
-                    claims: Some((Cow::Borrowed(&entry.claims), Source::Table(entry))),
-                    keys: Vec::new(),
-                    impl_fn,
-                };
-            }
+        if let Some(found) = self
+            .config
+            .table
+            .lookup_method(typed.as_deref(), path.as_deref())
+        {
+            let key = if found.typed { &typed } else { &path };
+            return Callee {
+                def_id,
+                name: key.clone().unwrap_or_default(),
+                claims: Some((found.claims, Source::Table(found.entries))),
+                keys: Vec::new(),
+                impl_fn,
+            };
         }
         Callee {
             def_id,
@@ -786,8 +788,40 @@ struct Callee<'a> {
 enum Source<'a> {
     /// Its own `#[warrant(...)]` attribute.
     Marker,
-    /// A claims-table entry.
-    Table(&'a Entry<Origin>),
+    /// A claims-table entry, or, for a trait method on a type that neither
+    /// key names exactly, the type's entry and the trait's, combined
+    /// (`Table::lookup_method`).
+    Table(Vec<&'a Entry<Origin>>),
+}
+
+/// The note saying which table entries a callee's claims come from.
+fn table_note(name: &str, entries: &[&Entry<Origin>]) -> String {
+    match entries {
+        [entry] => format!(
+            "the claims on `{name}` come from {}: `{entry}`",
+            entry.source
+        ),
+        [by_type, by_trait] => {
+            let entries = if by_type.source == by_trait.source {
+                format!(
+                    "two entries in {}, `{by_type}` for its type and `{by_trait}` for the trait \
+                     method",
+                    by_type.source
+                )
+            } else {
+                format!(
+                    "`{by_type}` from {}, for its type, and `{by_trait}` from {}, for the trait \
+                     method",
+                    by_type.source, by_trait.source
+                )
+            };
+            format!(
+                "the claims on `{name}` combine {entries}: neither names this method on this \
+                 type, so it has the effects of both and only the properties both give"
+            )
+        }
+        _ => unreachable!("a table lookup finds one entry or two"),
+    }
 }
 
 /// Runs every check on one call. `passed_to` is set when the callee is not
@@ -809,10 +843,7 @@ fn check_call(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, passed
             cx.tcx.def_span(callee.def_id),
             format!("`{}` is declared here", callee.name),
         )),
-        Source::Table(entry) => context.notes.push(format!(
-            "the claims on `{}` come from {}: `{entry}`",
-            callee.name, entry.source
-        )),
+        Source::Table(entries) => context.notes.push(table_note(&callee.name, entries)),
     }
 
     // The checks are independent, so one call can fail more than one. Each
@@ -941,12 +972,9 @@ fn inherited_context(cx: &LateContext<'_>, site: &Site<'_>) -> Context {
                 .span_notes
                 .push((cx.tcx.def_span(trait_fn.def_id), why));
         }
-        Some((_, Source::Table(entry))) => {
+        Some((_, Source::Table(entries))) => {
             context.notes.push(why);
-            context.notes.push(format!(
-                "the claims on `{name}` come from {}: `{entry}`",
-                entry.source
-            ));
+            context.notes.push(table_note(name, entries));
         }
         None => {}
     }

@@ -52,6 +52,15 @@ fn to_json_strictly(qty: u32) -> String {
     serde_json::to_string(&qty).unwrap_or_default()
 }
 
+// `"serde_json::Value::*"` says `deterministic`, the built-in
+// `ToString::to_string` only `pure`. Neither names `to_string` on `Value`,
+// so the call keeps to both, whichever table each came from (#17); the help
+// gives the exact entry that would decide alone.
+#[warrant(pure, deterministic)]
+fn render(value: &serde_json::Value) -> String {
+    value.to_string()
+}
+
 fn main() {
     let _ = index(&["a"]);
     let _ = to_json("a", 1);
@@ -59,4 +68,5 @@ fn main() {
     let _ = reload("x");
     let _ = price_of(&HashMap::new(), "a");
     let _ = to_json_strictly(1);
+    let _ = render(&serde_json::Value::Null);
 }
