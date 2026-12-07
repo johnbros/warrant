@@ -347,7 +347,72 @@ fn bytes_and_names(bytes: &[u8], name: &std::ffi::OsStr) -> Option<usize> {
     Some(text.len() + other.len() + name.to_str()?.len())
 }
 
+// In-memory I/O is listed by type (#22): writing to a `Vec<u8>`, a
+// `&mut [u8]` or a `Cursor`, and reading from a `&[u8]` or a `Cursor`, is
+// `deterministic`; `consume` on a slice may panic.
+#[warrant(deterministic, effects(may_panic))]
+fn in_memory_io(
+    input: &[u8],
+    slices: &[std::io::IoSlice<'_>],
+    slices_mut: &mut [std::io::IoSliceMut<'_>],
+) -> Vec<u8> {
+    use std::io::{BufRead, Read, Seek, SeekFrom, Write};
+    let mut out: Vec<u8> = Vec::new();
+    let _ = out.write(b"a");
+    let _ = out.write_all(b"b");
+    let _ = out.write_vectored(slices);
+    let _ = out.flush();
+
+    let mut buf = [0u8; 4];
+    let mut target: &mut [u8] = &mut buf;
+    let _ = target.write(b"x");
+    let _ = target.write_all(b"y");
+    let _ = target.write_vectored(slices);
+    let _ = target.flush();
+
+    let mut reader: &[u8] = input;
+    let mut byte = [0u8; 1];
+    let mut line = String::new();
+    let mut bytes = Vec::new();
+    let _ = reader.read(&mut byte);
+    let _ = reader.read_exact(&mut byte);
+    let _ = reader.read_vectored(slices_mut);
+    let _ = reader.read_line(&mut line);
+    let _ = reader.read_until(b'\n', &mut bytes);
+    let _ = reader.skip_until(b'\n');
+    let _ = reader.fill_buf();
+    reader.consume(0);
+    let _ = reader.read_to_end(&mut bytes);
+    let _ = reader.read_to_string(&mut line);
+
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    let _ = cursor.write(b"a");
+    let _ = cursor.write_all(b"b\n");
+    let _ = cursor.write_vectored(slices);
+    let _ = cursor.flush();
+    cursor.set_position(0);
+    let _ = cursor.position();
+    let _ = cursor.seek(SeekFrom::Start(0));
+    let _ = cursor.stream_position();
+    let _ = cursor.rewind();
+    let _ = cursor.read(&mut byte);
+    let _ = cursor.read_exact(&mut byte);
+    let _ = cursor.read_vectored(slices_mut);
+    let _ = cursor.read_line(&mut line);
+    let _ = cursor.read_until(b'\n', &mut bytes);
+    let _ = cursor.skip_until(b'\n');
+    let _ = cursor.fill_buf();
+    cursor.consume(0);
+    let _ = cursor.read_to_end(&mut bytes);
+    let _ = cursor.read_to_string(&mut line);
+    let _ = cursor.get_ref();
+    let _ = cursor.get_mut();
+    bytes.extend(cursor.into_inner());
+    bytes
+}
+
 fn main() {
+    let _ = in_memory_io(b"a\nb", &[], &mut []);
     let by_id = HashMap::from([(2, 20), (1, 10)]);
     let _ = totals(&[(1, 2), (1, 3)]);
     let _ = first_id(&by_id);

@@ -3192,41 +3192,144 @@ fn report_unknown_call(
 
 /// For an unknown call that leaves `properties` unverified, the way out
 /// that does not give the call claims, in one sentence: weaker claims, under
-/// which the call is only a warning. Each property needs its own way out,
-/// since the call is an error while any of them is still checked.
+/// which the call is only a warning, since the call is an error while any
+/// property is still checked.
 fn weaken_help(site: &Site<'_>, properties: &[Property]) -> String {
     let caller = site.caller_name;
-    let ways: Vec<String> = properties
-        .iter()
-        .map(|&property| match (property, site.inherited) {
-            (Property::Pure, None) => {
-                "declare the `effects(...)` it has instead of `pure`".to_owned()
-            }
-            (Property::Pure, Some(trait_fn)) => format!(
-                "move this call out of `{caller}`, or weaken `pure` on `{}`",
-                trait_fn.name
-            ),
-            (property, None) => format!(
-                "write `assert({property})` instead of `{property}` if it is {} all the same \
-                 (nothing will check it), or drop `{property}`",
-                really(property)
-            ),
-            (property, Some(_)) => format!(
-                "give `{caller}` its own `#[warrant(assert({property}), ...)]` if it is {} all \
-                 the same (nothing will check it)",
-                really(property)
-            ),
-        })
-        .collect();
+    let ways = match site.inherited {
+        None => weaken_ways(site.caller_claims).0,
+        Some(trait_fn) => properties
+            .iter()
+            .map(|&property| match property {
+                Property::Pure => format!(
+                    "move this call out of `{caller}`, or weaken `pure` on `{}`",
+                    trait_fn.name
+                ),
+                property => format!(
+                    "give `{caller}` its own `#[warrant(assert({property}), ...)]` if it is {} \
+                     all the same (nothing will check it)",
+                    really(property)
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join("; and "),
+    };
     let (claims, them) = if properties.len() == 1 {
         ("the claim", "it")
     } else {
         ("these claims", "them")
     };
-    format!(
-        "otherwise, if `{caller}` can't keep {claims}, weaken {them}: {}",
-        ways.join("; and ")
-    )
+    format!("otherwise, if `{caller}` can't keep {claims}, weaken {them}: {ways}")
+}
+
+/// How to weaken `claims`, declared on a function, so that an unknown call
+/// in its body is only a warning: one sentence, and the claims it suggests
+/// writing instead, as text (`effects(...)` where the reader fills in the
+/// effects; empty for no `#[warrant]` at all).
+///
+/// Every suggestion must be valid claims that check no property against
+/// the body. `deterministic`, asserted or not, allows no effect but
+/// `may_panic`, so a function that keeps it can't declare others, and one
+/// that also says `idempotent` (implied) or `pure` must drop them: a
+/// `pure` or checked `idempotent` left beside `assert(deterministic)` would
+/// still be checked. The unit test `weaken_suggests_valid_claims` parses
+/// every suggestion for every combination of claims.
+fn weaken_ways(claims: &Claims) -> (String, Vec<String>) {
+    let checked = claims.checked_properties();
+    let deterministic = claims.is_deterministic();
+    let idempotent = claims.properties.contains(&Property::Idempotent)
+        && !claims.is_asserted(Property::Idempotent);
+    let pure = claims.is_pure();
+    let with = |change: &dyn Fn(&mut Claims)| {
+        let mut claims = claims.clone();
+        change(&mut claims);
+        claims.to_string()
+    };
+    let placeholder = "effects(...)".to_owned();
+    let retry_form = "assert(idempotent), effects(...)".to_owned();
+
+    if !deterministic {
+        return match (pure, idempotent) {
+            (true, false) => (
+                "declare the `effects(...)` it has instead of `pure`".to_owned(),
+                vec![placeholder],
+            ),
+            (true, true) => (
+                format!(
+                    "declare the `effects(...)` it has instead of `pure`, and drop `idempotent`, \
+                     or write `#[warrant({retry_form})]` if it is safe to retry all the same \
+                     (nothing will check it)"
+                ),
+                vec![placeholder, retry_form],
+            ),
+            _ => {
+                // `idempotent` alone is checked.
+                let asserted = with(&|c| {
+                    c.asserted.insert(Property::Idempotent);
+                });
+                let dropped = with(&|c| {
+                    c.properties.remove(&Property::Idempotent);
+                });
+                (
+                    "write `assert(idempotent)` instead of `idempotent` if it is safe to retry \
+                     all the same (nothing will check it), or drop `idempotent`"
+                        .to_owned(),
+                    vec![asserted, dropped],
+                )
+            }
+        };
+    }
+    if checked == [Property::Deterministic] && !idempotent {
+        let asserted = with(&|c| {
+            c.asserted.insert(Property::Deterministic);
+        });
+        let dropped = with(&|c| {
+            c.properties.remove(&Property::Deterministic);
+        });
+        return (
+            "write `assert(deterministic)` instead of `deterministic` if it is deterministic all \
+             the same (nothing will check it), or drop `deterministic`"
+                .to_owned(),
+            vec![asserted, dropped],
+        );
+    }
+    // `deterministic` with `pure` or `idempotent`, checked or asserted.
+    let kept = Claims {
+        effects: claims.effects.clone(),
+        properties: [Property::Deterministic].into(),
+        asserted: [Property::Deterministic].into(),
+    }
+    .to_string();
+    let mut dropped = vec![if claims.is_asserted(Property::Deterministic) {
+        "`assert(deterministic)`"
+    } else {
+        "`deterministic`"
+    }];
+    if pure {
+        dropped.push("`pure`");
+    }
+    if idempotent {
+        dropped.push("`idempotent`");
+    }
+    let implied = if idempotent {
+        ", and it implies `idempotent`"
+    } else {
+        ""
+    };
+    let mut sentence = format!(
+        "if it is deterministic all the same (so it has no effect but `may_panic`), write \
+         `#[warrant({kept})]` instead (nothing will check it{implied}); otherwise drop {} and \
+         declare the `effects(...)` it has",
+        join_list(dropped.iter().map(|name| (*name).to_owned()).collect())
+    );
+    let mut forms = vec![kept, placeholder];
+    if idempotent {
+        sentence.push_str(&format!(
+            ", as `#[warrant({retry_form})]` if it is safe to retry all the same"
+        ));
+        forms.push(retry_form);
+    }
+    (sentence, forms)
 }
 
 /// What a function that keeps `property` is, completing "it is ...".
@@ -3566,6 +3669,64 @@ mod tests {
                 "{kind:?} from an unknown macro"
             );
         }
+    }
+
+    /// Every claim form the weaken help suggests, for every combination of
+    /// claims that leaves a property checked, is valid and checks nothing
+    /// against the body, so the unknown call becomes a warning (#22).
+    #[test]
+    fn weaken_suggests_valid_claims() {
+        use super::weaken_ways;
+        use warrant_core::Claims;
+
+        let parts = [
+            "pure",
+            "idempotent",
+            "deterministic",
+            "assert(idempotent)",
+            "assert(deterministic)",
+            "effects(may_panic)",
+            "effects(fs)",
+        ];
+        let mut tried = 0;
+        for mask in 1u32..(1 << parts.len()) {
+            let text: Vec<&str> = (0..parts.len())
+                .filter(|i| mask & (1 << i) != 0)
+                .map(|i| parts[i])
+                .collect();
+            let Ok(claims) = Claims::parse(&text.join(", ")) else {
+                continue;
+            };
+            if claims.checked_properties().is_empty() {
+                continue;
+            }
+            tried += 1;
+            let (sentence, forms) = weaken_ways(&claims);
+            assert!(!forms.is_empty(), "{claims}: no way out");
+            for form in &forms {
+                // No `#[warrant]` at all is a way out too.
+                if form.is_empty() {
+                    continue;
+                }
+                let form = form.replace("effects(...)", "effects(fs)");
+                let weakened = Claims::parse(&form)
+                    .unwrap_or_else(|e| panic!("{claims}: suggests invalid `{form}`: {e}"));
+                assert!(
+                    weakened.checked_properties().is_empty(),
+                    "{claims}: suggests `{form}`, which still checks {:?}",
+                    weakened.checked_properties()
+                );
+            }
+            // Every form printed whole is one of those checked above.
+            for printed in sentence.split("#[warrant(").skip(1) {
+                let printed = printed.split(")]").next().expect("closed");
+                assert!(
+                    forms.iter().any(|form| form == printed),
+                    "{claims}: prints `{printed}`, not among {forms:?}"
+                );
+            }
+        }
+        assert!(tried >= 10, "only {tried} combinations tried");
     }
 
     /// Fixtures that run with a `dylint.toml` of their own.

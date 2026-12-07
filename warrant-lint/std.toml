@@ -87,7 +87,9 @@
 #     terminal) the effect vocabulary can't name from the call alone. Calls on
 #     a `std::fs::File`, a `std::net::TcpStream`, a child process's pipes or
 #     the standard streams are covered by the `fs`, `network`, `process` and
-#     `console` entries below.
+#     `console` entries below, and calls on in-memory targets (`Vec<u8>`,
+#     `&[u8]`, `&mut [u8]`, `Cursor`) are listed by type, method by method,
+#     with exact keys, which decide alone (#22).
 #   - `HashMap::new`/`with_capacity` and `HashSet::new`/`with_capacity`,
 #     `RandomState::new`: they seed the hasher from per-process randomness,
 #     so iteration order differs between runs. That is not `random` (no random
@@ -1358,6 +1360,60 @@
 "std::io::BufReader::into_inner" = "pure"
 "std::io::BufReader::new" = "pure"
 "std::io::BufReader::with_capacity" = "pure"
+
+# In-memory I/O (#22): `Read`/`BufRead` on `&[u8]` and `Cursor`, `Write` on
+# `Vec<u8>`, `&mut [u8]` and `Cursor`, keyed by the type (`slice::` for both
+# slices, since the key drops references), exactly, so each decides alone.
+# Checked against std's impls: they copy bytes between memory and memory and
+# touch nothing else, and the result follows from the bytes and positions
+# alone. A full slice or a short read is an `Err` or a short count, not a
+# panic. `consume` on a slice indexes `&self[amt..]`, so an `amt` past the
+# end, which `BufRead` calls a logic error, panics. `write_fmt` formats, and
+# formatting is not `deterministic` (see Formatting above), as for
+# `std::vec::Vec::write_fmt`. Unstable methods are left out.
+"slice::read" = "pure, deterministic"
+"slice::read_exact" = "pure, deterministic"
+"slice::read_to_end" = "pure, deterministic"
+"slice::read_to_string" = "pure, deterministic"
+"slice::read_vectored" = "pure, deterministic"
+"slice::fill_buf" = "pure, deterministic"
+"slice::consume" = "deterministic, effects(may_panic)"
+"slice::read_line" = "pure, deterministic"
+"slice::read_until" = "pure, deterministic"
+"slice::skip_until" = "pure, deterministic"
+"slice::write" = "pure, deterministic"
+"slice::write_all" = "pure, deterministic"
+"slice::write_vectored" = "pure, deterministic"
+"slice::flush" = "pure, deterministic"
+"slice::write_fmt" = "pure"
+"std::vec::Vec::write" = "pure, deterministic"
+"std::vec::Vec::write_all" = "pure, deterministic"
+"std::vec::Vec::write_vectored" = "pure, deterministic"
+"std::vec::Vec::flush" = "pure, deterministic"
+"std::io::Cursor::new" = "pure, deterministic"
+"std::io::Cursor::into_inner" = "pure, deterministic"
+"std::io::Cursor::get_ref" = "pure, deterministic"
+"std::io::Cursor::get_mut" = "pure, deterministic"
+"std::io::Cursor::position" = "pure, deterministic"
+"std::io::Cursor::set_position" = "pure, deterministic"
+"std::io::Cursor::seek" = "pure, deterministic"
+"std::io::Cursor::stream_position" = "pure, deterministic"
+"std::io::Cursor::rewind" = "pure, deterministic"
+"std::io::Cursor::read" = "pure, deterministic"
+"std::io::Cursor::read_exact" = "pure, deterministic"
+"std::io::Cursor::read_to_end" = "pure, deterministic"
+"std::io::Cursor::read_to_string" = "pure, deterministic"
+"std::io::Cursor::read_vectored" = "pure, deterministic"
+"std::io::Cursor::fill_buf" = "pure, deterministic"
+"std::io::Cursor::consume" = "pure, deterministic"
+"std::io::Cursor::read_line" = "pure, deterministic"
+"std::io::Cursor::read_until" = "pure, deterministic"
+"std::io::Cursor::skip_until" = "pure, deterministic"
+"std::io::Cursor::write" = "pure, deterministic"
+"std::io::Cursor::write_all" = "pure, deterministic"
+"std::io::Cursor::write_vectored" = "pure, deterministic"
+"std::io::Cursor::flush" = "pure, deterministic"
+"std::io::Cursor::write_fmt" = "pure"
 
 # --- Console ---------------------------------------------------------------------
 # `print!`/`println!` call `std::io::_print`; `eprint!`/`eprintln!`/`dbg!` call

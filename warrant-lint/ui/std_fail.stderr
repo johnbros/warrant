@@ -241,7 +241,7 @@ LL |     let mut hasher = std::hash::DefaultHasher::new();
    = help: `hashes` also calls `std::hash::DefaultHasher::write` and `std::hash::DefaultHasher::finish` with no claims; if one claim fits all of them, one entry covers everything under `std::hash::DefaultHasher`:
            [warrant_lint.claims]
            "std::hash::DefaultHasher::*" = "..."
-   = help: otherwise, if `hashes` can't keep these claims, weaken them: write `assert(deterministic)` instead of `deterministic` if it is deterministic all the same (nothing will check it), or drop `deterministic`; and declare the `effects(...)` it has instead of `pure`
+   = help: otherwise, if `hashes` can't keep these claims, weaken them: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
 
 error: `hashes` is declared `deterministic` and `pure` but calls `std::hash::Hasher::write`, which has no `#[warrant]` claim or table entry
   --> $DIR/std_fail.rs:170:5
@@ -255,7 +255,7 @@ LL |     hasher.write(a);
            "std::hash::Hasher::write" = "..."
            "std::hash::DefaultHasher::write" = "..."
            (the first line covers every type; the second only this one)
-   = help: otherwise, if `hashes` can't keep these claims, weaken them: write `assert(deterministic)` instead of `deterministic` if it is deterministic all the same (nothing will check it), or drop `deterministic`; and declare the `effects(...)` it has instead of `pure`
+   = help: otherwise, if `hashes` can't keep these claims, weaken them: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
 
 error: `hashes` is declared `deterministic` and `pure` but calls `std::hash::Hasher::write`, which has no `#[warrant]` claim or table entry
   --> $DIR/std_fail.rs:171:5
@@ -277,7 +277,7 @@ LL |     hasher.finish()
            "std::hash::Hasher::finish" = "..."
            "std::hash::DefaultHasher::finish" = "..."
            (the first line covers every type; the second only this one)
-   = help: otherwise, if `hashes` can't keep these claims, weaken them: write `assert(deterministic)` instead of `deterministic` if it is deterministic all the same (nothing will check it), or drop `deterministic`; and declare the `effects(...)` it has instead of `pure`
+   = help: otherwise, if `hashes` can't keep these claims, weaken them: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
 
 error: `reads_a_line` is declared `pure` but calls `std::io::BufRead::read_line`, which has no `#[warrant]` claim or table entry
   --> $DIR/std_fail.rs:178:13

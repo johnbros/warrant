@@ -109,7 +109,7 @@ LL |     undeclared(x)
    |
    = note: `deterministic` and `pure` are checked against every call in the body, so a call with unknown claims leaves them unverified
    = help: add a `#[warrant(...)]` claim to `undeclared`
-   = help: otherwise, if `step_unknown_twice` can't keep these claims, weaken them: write `assert(deterministic)` instead of `deterministic` if it is deterministic all the same (nothing will check it), or drop `deterministic`; and declare the `effects(...)` it has instead of `pure`
+   = help: otherwise, if `step_unknown_twice` can't keep these claims, weaken them: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
 
 error: `apply` is declared `deterministic` and `pure` but calls a function value of type `fn(i64) -> i64`, whose effects are unknown
   --> $DIR/det_fail.rs:89:5
@@ -120,7 +120,7 @@ LL |     (step.f)(x)
    = note: only calls to a named function or method, to a closure written in the same function, or to one of the function's own parameters (a callback, which its callers answer for where they pass it) can be checked; a function value read from a field, returned by a call or bound by a pattern could be any function
    = note: `deterministic` and `pure` are checked against every call in the body, so a call with unknown claims leaves them unverified
    = help: call a function with a `#[warrant(...)]` claim by name instead, or take the function value as a parameter so that callers answer for it, or, once you have checked every function this can be, allow `warrant_unverified` here
-   = help: otherwise, if `apply` can't keep these claims, weaken them: write `assert(deterministic)` instead of `deterministic` if it is deterministic all the same (nothing will check it), or drop `deterministic`; and declare the `effects(...)` it has instead of `pure`
+   = help: otherwise, if `apply` can't keep these claims, weaken them: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
 
 error: `level_size` is declared `deterministic` but calls `load_level`, which has effect `fs`
   --> $DIR/det_fail.rs:96:5
@@ -393,7 +393,7 @@ LL |     undeclared(x)
    |
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
    = help: add a `#[warrant(...)]` claim to `undeclared`
-   = help: otherwise, if `sorted_unknown` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = help: otherwise, if `sorted_unknown` can't keep the claim, weaken it: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `assert(deterministic)` and `pure` and declare the `effects(...)` it has
 
 error: `<Halve as Rule>::apply` implements `Rule::apply`, which is `deterministic`, but is not declared `deterministic` itself
   --> $DIR/det_fail.rs:195:5
@@ -561,5 +561,13 @@ LL |     Config::default()
    = help: if `<Config as std::default::Default>::default` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
    = help: if `fresh_config` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-error: aborting due to 36 previous errors; 5 warnings emitted
+error: `skips_a_byte` calls `slice::consume`, which has effect `may_panic` that `skips_a_byte` does not declare
+  --> $DIR/det_fail.rs:273:5
+   |
+LL |     reader.consume(1);
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `slice::consume` come from the built-in table: `"slice::consume" = "deterministic, effects(may_panic)"`
+
+error: aborting due to 37 previous errors; 5 warnings emitted
 

@@ -308,7 +308,20 @@ fn give_to_root(file: &std::fs::File) -> std::io::Result<()> {
     std::os::unix::fs::fchown(file, Some(0), None)
 }
 
+// `write!` into a `&mut [u8]` or a `Cursor` (#22): `pure`, but not
+// `deterministic`, since formatting is not.
+#[warrant(pure)]
+fn formats_in_memory(n: u32) -> Vec<u8> {
+    let mut buf = [0u8; 8];
+    let mut target: &mut [u8] = &mut buf;
+    let _ = write!(target, "{n}");
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    let _ = write!(cursor, "{n}");
+    cursor.into_inner()
+}
+
 fn main() {
+    let _ = formats_in_memory(1);
     let items = vec![Item {
         name: " A ".into(),
         qty: 2,

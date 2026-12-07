@@ -266,7 +266,15 @@ fn fresh_config() -> Config {
     Config::default()
 }
 
+// `consume` on a slice panics past the end (#22).
+#[warrant(deterministic)]
+fn skips_a_byte(reader: &mut &[u8]) {
+    use std::io::BufRead;
+    reader.consume(1);
+}
+
 fn main() {
+    skips_a_byte(&mut &b"a"[..]);
     let scores = HashMap::from([(1, 10), (2, 20)]);
     let tick = AtomicU64::new(0);
     let _ = sum_scores(&scores);
