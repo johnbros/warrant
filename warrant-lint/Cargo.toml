@@ -104,6 +104,11 @@ path = "ui/default_pass.rs"
 name = "default_fail"
 path = "ui/default_fail.rs"
 
+# Run with `ui/consts_pass.dylint.toml` as the workspace's `dylint.toml`.
+[[example]]
+name = "consts_pass"
+path = "ui/consts_pass.rs"
+
 [dependencies]
 dylint_linting = "6.0"
 # Same major version as `dylint_linting`, whose config API returns `toml::Value`.

@@ -2232,7 +2232,18 @@ fn count_names(names: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Visits every expression in a body, closures and `async` blocks included.
+/// Visits every expression in a body, closures, `async` blocks and inline
+/// `const { }` blocks included: the bodies rustc type-checks together with
+/// it, whose types are in the same typeck results.
+///
+/// The other bodies nested in it are left out (#24): an anonymous constant
+/// (an array length, `[u8; 2]` in a type or `[x; 4]` in a repeat
+/// expression, a const generic argument, an enum discriminant) is
+/// type-checked on its own, so looking up its expressions' types in the
+/// enclosing function's results finds nothing and rustc panics; nested
+/// items are not visited at all. They are evaluated at compile time, and
+/// the lint pass visits them with their own results, as bodies of their
+/// own that no claim governs.
 struct BodyWalker<'tcx, F> {
     tcx: TyCtxt<'tcx>,
     visit: F,
@@ -2243,6 +2254,13 @@ impl<'tcx, F: FnMut(&'tcx Expr<'tcx>)> Visitor<'tcx> for BodyWalker<'tcx, F> {
 
     fn maybe_tcx(&mut self) -> TyCtxt<'tcx> {
         self.tcx
+    }
+
+    fn visit_nested_body(&mut self, id: rustc_hir::BodyId) {
+        let owner = self.tcx.hir_body_owner_def_id(id).to_def_id();
+        if self.tcx.is_typeck_child(owner) {
+            intravisit::walk_body(self, self.tcx.hir_body(id));
+        }
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
@@ -4430,6 +4448,10 @@ mod tests {
             .run();
         Test::example(NAME, "default_fail")
             .dylint_toml(include_str!("../ui/default_fail.dylint.toml"))
+            .run();
+        // Anonymous constants in bodies and derived impls (#24).
+        Test::example(NAME, "consts_pass")
+            .dylint_toml(include_str!("../ui/consts_pass.dylint.toml"))
             .run();
     }
 }

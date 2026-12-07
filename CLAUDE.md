@@ -21,8 +21,8 @@ without being asked.
   `warrant-lint/Cargo.toml` and listed in the tests at the bottom of
   `warrant-lint/src/lib.rs`. `pass.rs` and the `*_pass.rs` files must produce
   no diagnostics (their `.stderr` is empty); every other fixture must produce
-  exactly its `.stderr`. `config.rs`, `bad_config.rs` and `default_*.rs`
-  run with the `*.dylint.toml` next to them, through `ui_with_config`. Grouped by topic:
+  exactly its `.stderr`. `config.rs`, `bad_config.rs`, `default_*.rs` and
+  `consts_pass.rs` run with the `*.dylint.toml` next to them, through `ui_with_config`. Grouped by topic:
   plain calls (`pass`/`fail`), the standard library's claims table
   (`std_*`), traits and impl conformance (`traits_*`; traits whose claims come
   from the table in `traits_table_*`), indirect calls,
@@ -30,7 +30,9 @@ without being asked.
   to and called by functions with claims (`callbacks_*`), the
   `deterministic` claim (`det_*`), and default claims for a crate or module
   from `[warrant_lint.default]` (`default_*`; the fixture's crate is named
-  after the file, e.g. `default_fail`).
+  after the file, e.g. `default_fail`), and anonymous constants (array
+  lengths, repeat counts, const generic arguments, discriminants) and inline
+  `const { }` blocks in bodies and derived impls (`consts_pass`, #24).
 - `fixtures/shop/`: a two-crate workspace (plus `labels`, a proc-macro crate
   `app` uses, and `sim`, a crate covered by a default claim and called from
   `app`) that `warrant-lint/tests/shop.rs`

@@ -1,0 +1,5 @@
+# Passed to the `consts_pass` UI test as the workspace's `dylint.toml`. The
+# fixture's crate is `consts_pass`.
+
+[warrant_lint.default]
+"consts_pass::covered" = "pure, deterministic"
