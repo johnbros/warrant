@@ -174,6 +174,109 @@ fn percent_text(percent: &Percent) -> String {
     percent.to_string()
 }
 
+// --- Implicit `Deref` calls -----------------------------------------------------
+
+// rustc calls `Deref::deref` (or `DerefMut::deref_mut`) with no call
+// expression for auto-deref (`loaded.describe()`, `loaded.retries`) and deref
+// coercion (`&loaded` where a `&Settings` is expected). Each is checked like
+// an explicit call: here, from a function that declares what `deref` does.
+struct Settings {
+    name: String,
+    retries: u32,
+}
+
+impl Settings {
+    #[warrant(pure, deterministic)]
+    fn describe(&self) -> usize {
+        self.name.len() + self.retries as usize
+    }
+}
+
+#[warrant(pure, deterministic)]
+fn settings_size(settings: &Settings) -> usize {
+    settings.describe()
+}
+
+/// Settings read from a file the first time they are looked at.
+struct Loaded {
+    path: String,
+    settings: Settings,
+}
+
+impl std::ops::Deref for Loaded {
+    type Target = Settings;
+
+    #[warrant(effects(fs))]
+    fn deref(&self) -> &Settings {
+        let _ = std::fs::metadata(&self.path);
+        &self.settings
+    }
+}
+
+impl std::ops::DerefMut for Loaded {
+    #[warrant(effects(fs))]
+    fn deref_mut(&mut self) -> &mut Settings {
+        let _ = std::fs::metadata(&self.path);
+        &mut self.settings
+    }
+}
+
+#[warrant(effects(fs))]
+fn use_loaded(loaded: &mut Loaded) -> usize {
+    let by_method = loaded.describe();
+    let by_coercion = settings_size(loaded);
+    let by_star = (&**loaded).retries as usize;
+    let by_field = loaded.name.len();
+    loaded.retries = 3;
+    by_method + by_coercion + by_star + by_field
+}
+
+/// A pointer whose `deref` keeps to the table's `pure, deterministic`.
+struct Plain(Settings);
+
+impl std::ops::Deref for Plain {
+    type Target = Settings;
+
+    fn deref(&self) -> &Settings {
+        &self.0
+    }
+}
+
+#[warrant(pure, deterministic)]
+fn use_plain(plain: &Plain) -> usize {
+    plain.describe() + settings_size(plain) + plain.retries as usize
+}
+
+// Std's smart pointers and owned types dereference through the table, and
+// stay silent in `pure, deterministic` code.
+#[warrant(pure, deterministic)]
+fn std_pointers(
+    shared: &std::rc::Rc<String>,
+    synced: &std::sync::Arc<Vec<u32>>,
+    owned: &String,
+    cow: &std::borrow::Cow<'_, str>,
+    boxed: &Box<[u32]>,
+) -> usize {
+    shared.len() + synced.iter().count() + owned.trim().len() + cow.len() + boxed.len()
+}
+
+#[warrant(deterministic, effects(may_panic))]
+fn cell_refs(cell: &std::cell::RefCell<Vec<u32>>) -> usize {
+    cell.borrow_mut().push(1);
+    cell.borrow().len()
+}
+
+#[warrant(effects(may_panic))]
+fn guards(lock: &std::sync::Mutex<Vec<u32>>, rw: &std::sync::RwLock<String>) -> usize {
+    lock.lock().unwrap().push(1);
+    lock.lock().unwrap().len() + rw.read().unwrap().len() + rw.write().unwrap().len()
+}
+
+#[warrant(pure)]
+fn path_len(path: &std::path::PathBuf) -> usize {
+    usize::from(path.is_absolute()) + usize::from(path.has_root())
+}
+
 fn main() {
     let _ = read_all("notes.txt");
     let _ = count_opaque("notes.txt");
@@ -183,4 +286,26 @@ fn main() {
     let _ = shout(&Loud(1));
     let _ = boxed(Loud(2));
     let _ = percent_text(&Percent(50));
+    let settings = || Settings {
+        name: String::new(),
+        retries: 1,
+    };
+    let _ = use_loaded(&mut Loaded {
+        path: String::new(),
+        settings: settings(),
+    });
+    let _ = use_plain(&Plain(settings()));
+    let _ = std_pointers(
+        &std::rc::Rc::new(String::new()),
+        &std::sync::Arc::new(Vec::new()),
+        &String::new(),
+        &std::borrow::Cow::Borrowed(""),
+        &vec![1].into_boxed_slice(),
+    );
+    let _ = cell_refs(&std::cell::RefCell::new(Vec::new()));
+    let _ = guards(
+        &std::sync::Mutex::new(Vec::new()),
+        &std::sync::RwLock::new(String::new()),
+    );
+    let _ = path_len(&std::path::PathBuf::new());
 }

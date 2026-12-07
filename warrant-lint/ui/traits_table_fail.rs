@@ -201,6 +201,213 @@ fn fresh_cart(cart: &mut Cart) -> (Cart, Cart) {
     (Cart::default(), std::mem::take(cart))
 }
 
+// --- Implicit `Deref` calls -----------------------------------------------------
+
+// rustc calls `Deref::deref` (or `DerefMut::deref_mut`) with no call
+// expression for auto-deref (`loaded.describe()`, `loaded.retries`), deref
+// coercion (`&loaded` where a `&Settings` is expected). Each is checked like
+// an explicit call on the type, which `**loaded` is.
+struct Settings {
+    name: String,
+    retries: u32,
+}
+
+impl Settings {
+    #[warrant(pure, deterministic)]
+    fn describe(&self) -> usize {
+        self.name.len() + self.retries as usize
+    }
+}
+
+#[warrant(pure, deterministic)]
+fn settings_size(settings: &Settings) -> usize {
+    settings.describe()
+}
+
+/// Settings read from a file the first time they are looked at.
+struct Loaded {
+    path: String,
+    settings: Settings,
+}
+
+impl std::ops::Deref for Loaded {
+    type Target = Settings;
+
+    #[warrant(effects(fs))]
+    fn deref(&self) -> &Settings {
+        let _ = std::fs::metadata(&self.path);
+        &self.settings
+    }
+}
+
+impl std::ops::DerefMut for Loaded {
+    #[warrant(effects(fs))]
+    fn deref_mut(&mut self) -> &mut Settings {
+        let _ = std::fs::metadata(&self.path);
+        &mut self.settings
+    }
+}
+
+#[warrant(pure)]
+fn by_method(loaded: &Loaded) -> usize {
+    loaded.describe()
+}
+
+#[warrant(pure)]
+fn by_coercion(loaded: &Loaded) -> usize {
+    settings_size(loaded)
+}
+
+// An explicit `*` on the type is a call too.
+#[warrant(pure)]
+fn by_star(loaded: &Loaded) -> u32 {
+    let settings: &Settings = &**loaded;
+    settings.retries
+}
+
+#[warrant(pure)]
+fn by_field(loaded: &Loaded) -> usize {
+    loaded.name.len()
+}
+
+#[warrant(pure)]
+fn by_assignment(loaded: &mut Loaded) {
+    loaded.retries = 3;
+}
+
+// Two layers in one expression with the same problem: one diagnostic.
+struct Cached(Loaded);
+
+impl std::ops::Deref for Cached {
+    type Target = Loaded;
+
+    #[warrant(effects(fs))]
+    fn deref(&self) -> &Loaded {
+        let _ = std::fs::metadata("cache");
+        &self.0
+    }
+}
+
+#[warrant(pure)]
+fn two_layers(cached: &Cached) -> u32 {
+    cached.retries
+}
+
+// An unannotated `deref` that does more than the table's `pure,
+// deterministic`: a warning at the impl, and implicit calls to it are
+// unknown.
+struct Remote(Settings);
+
+impl std::ops::Deref for Remote {
+    type Target = Settings;
+
+    fn deref(&self) -> &Settings {
+        let _ = std::fs::metadata("remote");
+        &self.0
+    }
+}
+
+#[warrant(pure)]
+fn remote_retries(remote: &Remote) -> u32 {
+    remote.retries
+}
+
+// An unannotated `deref` that only misses `deterministic`: no warning, and a
+// `deterministic` caller is told.
+#[warrant(pure)]
+fn pick(settings: &[Settings]) -> &Settings {
+    &settings[0]
+}
+
+struct First(Vec<Settings>);
+
+impl std::ops::Deref for First {
+    type Target = Settings;
+
+    fn deref(&self) -> &Settings {
+        pick(&self.0)
+    }
+}
+
+#[warrant(pure, deterministic)]
+fn first_retries(first: &First) -> u32 {
+    first.retries
+}
+
+// --- Operators on the project's own types -----------------------------------------
+
+// Every overloaded operator is a call to its trait method, checked against
+// the impl's own claim: compound assignment, unary minus and not, `[]` in a
+// place that is written, and comparisons.
+#[derive(Clone, Copy)]
+struct Level(i32);
+
+impl std::ops::AddAssign for Level {
+    #[warrant(effects(fs))]
+    fn add_assign(&mut self, other: Level) {
+        self.0 += other.0;
+    }
+}
+
+impl std::ops::Neg for Level {
+    type Output = Level;
+
+    #[warrant(effects(fs))]
+    fn neg(self) -> Level {
+        Level(-self.0)
+    }
+}
+
+impl std::ops::Not for Level {
+    type Output = Level;
+
+    #[warrant(effects(fs))]
+    fn not(self) -> Level {
+        Level(!self.0)
+    }
+}
+
+impl PartialEq for Level {
+    #[warrant(effects(fs))]
+    fn eq(&self, other: &Level) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl PartialOrd for Level {
+    #[warrant(effects(fs))]
+    fn partial_cmp(&self, other: &Level) -> Option<std::cmp::Ordering> {
+        self.0.partial_cmp(&other.0)
+    }
+}
+
+struct Grid(Vec<Level>);
+
+impl std::ops::Index<usize> for Grid {
+    type Output = Level;
+
+    #[warrant(pure)]
+    fn index(&self, i: usize) -> &Level {
+        &self.0[i]
+    }
+}
+
+impl std::ops::IndexMut<usize> for Grid {
+    #[warrant(effects(fs))]
+    fn index_mut(&mut self, i: usize) -> &mut Level {
+        &mut self.0[i]
+    }
+}
+
+#[warrant(pure)]
+fn operators(grid: &mut Grid, a: Level, b: Level) -> bool {
+    let mut c = a;
+    c += b;
+    grid[0] = -c;
+    let d = !grid[1];
+    a == d || a < b
+}
+
 fn main() {
     let _ = loop_over("a");
     let _ = collect_lengths("a");
@@ -223,4 +430,21 @@ fn main() {
     let _ = copy_config(&config);
     let _ = copy_config_exactly(&config, &vec![]);
     let _ = fresh_cart(&mut Cart { total: 1 });
+    let settings = || Settings {
+        name: String::new(),
+        retries: 1,
+    };
+    let mut loaded = Loaded {
+        path: String::new(),
+        settings: settings(),
+    };
+    let _ = by_method(&loaded);
+    let _ = by_coercion(&loaded);
+    let _ = by_star(&loaded);
+    let _ = by_field(&loaded);
+    by_assignment(&mut loaded);
+    let _ = two_layers(&Cached(loaded));
+    let _ = remote_retries(&Remote(settings()));
+    let _ = first_retries(&First(vec![settings()]));
+    let _ = operators(&mut Grid(vec![Level(1), Level(2)]), Level(1), Level(2));
 }

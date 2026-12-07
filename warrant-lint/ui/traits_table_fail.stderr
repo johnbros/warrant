@@ -248,5 +248,206 @@ LL |     fn default() -> Cart {
    = help: if `<Cart as std::default::Default>::default` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
    = help: if `fresh_cart` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-error: aborting due to 16 previous errors; 2 warnings emitted
+error: `by_method` is declared `pure` but implicitly calls `<Loaded as std::ops::Deref>::deref`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:253:5
+   |
+LL |     loaded.describe()
+   |     ^^^^^^
+   |
+note: `<Loaded as std::ops::Deref>::deref` is declared here
+  --> $DIR/traits_table_fail.rs:237:5
+   |
+LL |     fn deref(&self) -> &Settings {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Loaded` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `<Loaded as std::ops::Deref>::deref` here
+
+error: `by_coercion` is declared `pure` but implicitly calls `<Loaded as std::ops::Deref>::deref`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:258:19
+   |
+LL |     settings_size(loaded)
+   |                   ^^^^^^
+   |
+note: `<Loaded as std::ops::Deref>::deref` is declared here
+  --> $DIR/traits_table_fail.rs:237:5
+   |
+LL |     fn deref(&self) -> &Settings {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Loaded` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `<Loaded as std::ops::Deref>::deref` here
+
+error: `by_star` is declared `pure` but calls `<Loaded as std::ops::Deref>::deref`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:264:32
+   |
+LL |     let settings: &Settings = &**loaded;
+   |                                ^^^^^^^^
+   |
+note: `<Loaded as std::ops::Deref>::deref` is declared here
+  --> $DIR/traits_table_fail.rs:237:5
+   |
+LL |     fn deref(&self) -> &Settings {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `by_field` is declared `pure` but implicitly calls `<Loaded as std::ops::Deref>::deref`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:270:5
+   |
+LL |     loaded.name.len()
+   |     ^^^^^^
+   |
+note: `<Loaded as std::ops::Deref>::deref` is declared here
+  --> $DIR/traits_table_fail.rs:237:5
+   |
+LL |     fn deref(&self) -> &Settings {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Loaded` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `<Loaded as std::ops::Deref>::deref` here
+
+error: `by_assignment` is declared `pure` but implicitly calls `<Loaded as std::ops::DerefMut>::deref_mut`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:275:5
+   |
+LL |     loaded.retries = 3;
+   |     ^^^^^^
+   |
+note: `<Loaded as std::ops::DerefMut>::deref_mut` is declared here
+  --> $DIR/traits_table_fail.rs:245:5
+   |
+LL |     fn deref_mut(&mut self) -> &mut Settings {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Loaded` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `<Loaded as std::ops::DerefMut>::deref_mut` here
+
+error: `two_layers` is declared `pure` but implicitly calls `<Cached as std::ops::Deref>::deref`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:293:5
+   |
+LL |     cached.retries
+   |     ^^^^^^
+   |
+note: `<Cached as std::ops::Deref>::deref` is declared here
+  --> $DIR/traits_table_fail.rs:285:5
+   |
+LL |     fn deref(&self) -> &Loaded {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Cached` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `<Cached as std::ops::Deref>::deref` here
+   = note: this expression also implicitly calls `<Loaded as std::ops::Deref>::deref`, which has effect `fs` too
+
+warning: `<Remote as std::ops::Deref>::deref` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Deref::deref`
+  --> $DIR/traits_table_fail.rs:304:5
+   |
+LL |     fn deref(&self) -> &Settings {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `std::fs::metadata`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:305:17
+   |
+LL |         let _ = std::fs::metadata("remote");
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: the claims on `std::ops::Deref::deref` come from the built-in table: `"std::ops::Deref::deref" = "pure, deterministic"`
+   = note: code with a claim that calls `<Remote as std::ops::Deref>::deref` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
+   = help: declare what `<Remote as std::ops::Deref>::deref` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+
+error: `remote_retries` is declared `pure` but implicitly calls `<Remote as std::ops::Deref>::deref`, which has no `#[warrant]` claim and does more than the claims the table gives `std::ops::Deref::deref`
+  --> $DIR/traits_table_fail.rs:312:5
+   |
+LL |     remote.retries
+   |     ^^^^^^
+   |
+   = note: a value of type `Remote` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `<Remote as std::ops::Deref>::deref` here
+   = note: the claims on `std::ops::Deref::deref` come from the built-in table: `"std::ops::Deref::deref" = "pure, deterministic"`
+   = note: those claims hold for implementations that keep to them; `<Remote as std::ops::Deref>::deref` does not (see the warning on it), so what it does is unknown
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `<Remote as std::ops::Deref>::deref` saying what it does
+   = help: otherwise, if `remote_retries` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `first_retries` is declared `deterministic` but implicitly calls `<First as std::ops::Deref>::deref`, which is not
+  --> $DIR/traits_table_fail.rs:334:5
+   |
+LL |     first.retries
+   |     ^^^^^
+   |
+   = note: a value of type `First` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `<First as std::ops::Deref>::deref` here
+   = note: the claims on `std::ops::Deref::deref` come from the built-in table: `"std::ops::Deref::deref" = "pure, deterministic"`
+   = note: `<First as std::ops::Deref>::deref` has no `#[warrant]` claim and does not keep to every claim the table gives `std::ops::Deref::deref` (it calls `pick`, which is not `deterministic`), so it is held to those it keeps: `pure`
+   = note: `<First as std::ops::Deref>::deref` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `<First as std::ops::Deref>::deref` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `first_retries` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `operators` is declared `pure` but calls `<Level as std::ops::AddAssign>::add_assign`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:405:5
+   |
+LL |     c += b;
+   |     ^^^^^^
+   |
+note: `<Level as std::ops::AddAssign>::add_assign` is declared here
+  --> $DIR/traits_table_fail.rs:347:5
+   |
+LL |     fn add_assign(&mut self, other: Level) {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `operators` is declared `pure` but calls `<Level as std::ops::Neg>::neg`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:406:15
+   |
+LL |     grid[0] = -c;
+   |               ^^
+   |
+note: `<Level as std::ops::Neg>::neg` is declared here
+  --> $DIR/traits_table_fail.rs:356:5
+   |
+LL |     fn neg(self) -> Level {
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+error: `operators` is declared `pure` but calls `<Grid as std::ops::IndexMut<usize>>::index_mut`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:406:5
+   |
+LL |     grid[0] = -c;
+   |     ^^^^^^^
+   |
+note: `<Grid as std::ops::IndexMut<usize>>::index_mut` is declared here
+  --> $DIR/traits_table_fail.rs:397:5
+   |
+LL |     fn index_mut(&mut self, i: usize) -> &mut Level {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `operators` is declared `pure` but calls `<Level as std::ops::Not>::not`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:407:13
+   |
+LL |     let d = !grid[1];
+   |             ^^^^^^^^
+   |
+note: `<Level as std::ops::Not>::not` is declared here
+  --> $DIR/traits_table_fail.rs:365:5
+   |
+LL |     fn not(self) -> Level {
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+error: `operators` is declared `pure` but calls `<Level as std::cmp::PartialEq>::eq`, which has effect `fs`
+  --> $DIR/traits_table_fail.rs:408:5
+   |
+LL |     a == d || a < b
+   |     ^^^^^^
+   |
+note: `<Level as std::cmp::PartialEq>::eq` is declared here
+  --> $DIR/traits_table_fail.rs:372:5
+   |
+LL |     fn eq(&self, other: &Level) -> bool {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `operators` is declared `pure` but calls `std::cmp::PartialOrd::lt`, which may call `<Level as std::cmp::PartialEq>::eq` and `<Level as std::cmp::PartialOrd>::partial_cmp`, which have effect `fs`
+  --> $DIR/traits_table_fail.rs:408:15
+   |
+LL |     a == d || a < b
+   |               ^^^^^
+   |
+note: `<Level as std::cmp::PartialEq>::eq` is declared here
+  --> $DIR/traits_table_fail.rs:372:5
+   |
+LL |     fn eq(&self, other: &Level) -> bool {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: `<Level as std::cmp::PartialOrd>::partial_cmp` is declared here
+  --> $DIR/traits_table_fail.rs:379:5
+   |
+LL |     fn partial_cmp(&self, other: &Level) -> Option<std::cmp::Ordering> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Level` is passed to `std::cmp::PartialOrd::lt`, whose claims hold for implementations of `std::cmp::PartialEq::eq` that keep to the table's; `<Level as std::cmp::PartialEq>::eq` declares `effects(fs)`
+   = note: the claims on `std::cmp::PartialEq::eq` come from the built-in table: `"std::cmp::PartialEq::eq" = "pure, deterministic"`
+   = note: `Level` is passed to `std::cmp::PartialOrd::lt`, whose claims hold for implementations of `std::cmp::PartialOrd::partial_cmp` that keep to the table's; `<Level as std::cmp::PartialOrd>::partial_cmp` declares `effects(fs)`
+   = note: the claims on `std::cmp::PartialOrd::partial_cmp` come from the built-in table: `"std::cmp::PartialOrd::partial_cmp" = "pure, deterministic"`
+
+error: aborting due to 30 previous errors; 3 warnings emitted
 

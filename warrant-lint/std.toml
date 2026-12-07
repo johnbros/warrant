@@ -347,6 +347,13 @@
 "std::convert::identity" = "pure, deterministic"
 "std::default::Default::default" = "pure, deterministic"
 "std::error::Error::source" = "pure"
+# `Deref` and `DerefMut` are also what rustc calls with no call expression,
+# for auto-deref (`wrapper.len()`, `wrapper.field`) and deref coercion
+# (`&wrapper` where a `&Target` is expected); the lint checks those calls
+# like explicit ones, so std's smart pointers (`Rc`, `Arc`, `String`, `Vec`,
+# `Cow`, `Ref`, `RefMut`, the lock guards, `PathBuf`) are `pure,
+# deterministic` there through these entries, and `LazyCell`/`LazyLock` are
+# `pure` only (below).
 "std::ops::Deref::deref" = "pure, deterministic"
 "std::ops::DerefMut::deref_mut" = "pure, deterministic"
 "std::str::FromStr::from_str" = "pure, deterministic"

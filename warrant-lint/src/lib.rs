@@ -88,7 +88,7 @@ use rustc_hir::{
 use rustc_lint::{LateContext, LateLintPass, Lint, LintContext, LintStore};
 use rustc_middle::hir::nested_filter::OnlyBodies;
 use rustc_middle::traits::ImplSource;
-use rustc_middle::ty::adjustment::{Adjust, PointerCoercion};
+use rustc_middle::ty::adjustment::{Adjust, DerefAdjustKind, PointerCoercion};
 use rustc_middle::ty::{self, GenericArgsRef, Ty, TyCtxt, TypeVisitableExt, Upcast};
 use rustc_session::Session;
 
@@ -472,7 +472,8 @@ impl Warrant {
     ) {
         let call = call_of(cx, expr, caller);
         let coercion = unsize_coercion(cx, expr);
-        if call.is_none() && coercion.is_none() {
+        let derefs = overloaded_derefs(cx, expr);
+        if call.is_none() && coercion.is_none() && derefs.is_empty() {
             return;
         }
         let owned;
@@ -498,12 +499,62 @@ impl Warrant {
             macro_call: macro_call(cx.tcx, expr),
             choice: None,
             sink,
+            calls: "calls",
+            implicit: None,
         };
         if let Some(call) = call {
             self.check_call_expr(cx, &site, expr, call);
         }
         if let Some((source, target)) = coercion {
             self.check_coercion(cx, &site, source, target);
+        }
+        if !derefs.is_empty() {
+            self.check_derefs(cx, &site, &derefs);
+        }
+    }
+
+    /// Checks the calls to `Deref::deref` and `DerefMut::deref_mut` rustc
+    /// inserts, with no call expression, where the expression at `site` is
+    /// dereferenced implicitly: auto-deref for a method call, field access or
+    /// index (`wrapper.len()`), and deref coercion (`&wrapper` passed where
+    /// a `&Target` is expected). `derefs` are the types dereferenced, in
+    /// order, with the method; each is checked exactly as an explicit call
+    /// on that type would be, by #16's rules. Diagnostics with the same
+    /// problem about several layers of one expression are one.
+    fn check_derefs<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        site: &Site<'_>,
+        derefs: &[(Ty<'tcx>, DefId)],
+    ) {
+        let tcx = cx.tcx;
+        let mut seen: Vec<String> = Vec::new();
+        for &(source, method) in derefs {
+            let args = tcx.mk_args(&[source.into()]);
+            let callee = self.resolve(cx, method, Some(args), Some(source));
+            if seen.contains(&callee.name) {
+                continue;
+            }
+            seen.push(callee.name.clone());
+            let note = format!(
+                "a value of type `{source}` is dereferenced here with no `*` (auto-deref for a \
+                 method call, field or index, or a deref coercion), so rustc calls `{}` here",
+                callee.name
+            );
+            let deref_site = Site {
+                calls: "implicitly calls",
+                implicit: Some(&note),
+                choice: (derefs.len() > 1)
+                    .then_some((site.span, "this expression also implicitly calls")),
+                ..*site
+            };
+            check_call(cx, &deref_site, &callee, None);
+            if let Some((claims, from)) = &callee.claims {
+                let lazy = matches!(from, Source::Table(_));
+                let reached = self.reached_by_call(cx, site.caller, method, args, &callee, lazy);
+                let through = Through::Call(deref_site.calls, &callee.name);
+                check_reached(cx, &deref_site, &through, claims, &reached);
+            }
         }
     }
 
@@ -565,7 +616,7 @@ impl Warrant {
             let lazy = matches!(source, Source::Table(_));
             let reached =
                 self.reached_by_call(cx, site.caller, call.def_id, call.args, &callee, lazy);
-            let through = Through::Call(&callee.name);
+            let through = Through::Call(site.calls, &callee.name);
             check_reached(cx, site, &through, claims, &reached);
         }
     }
@@ -612,7 +663,7 @@ impl Warrant {
             )
         });
         let choice_site = Site {
-            choice: why.as_ref().map(|_| site.span),
+            choice: why.as_ref().map(|_| (site.span, "this call may also run")),
             ..*site
         };
         let mut args_checked = false;
@@ -633,7 +684,7 @@ impl Warrant {
             check_reached(
                 cx,
                 &choice_site,
-                &Through::Call(&callee.name),
+                &Through::Call(choice_site.calls, &callee.name),
                 claims,
                 &reached,
             );
@@ -1857,10 +1908,19 @@ struct Site<'a> {
     macro_call: Option<Span>,
     /// For a call through a function value that may be one of several named
     /// functions, the call: diagnostics about different candidates with the
-    /// same problem are merged into one there.
-    choice: Option<Span>,
+    /// same problem are merged into one there, with a note beginning with
+    /// the phrase given ("this call may also run"). Likewise for the
+    /// implicit `Deref` calls of one expression.
+    choice: Option<(Span, &'static str)>,
     /// Where what is found goes.
     sink: &'a Sink,
+    /// How diagnostics say the function runs the callee, completing "`f`
+    /// ... `g`": "calls", or, for a call rustc inserts with no call
+    /// expression, what the function does that makes it ("implicitly
+    /// calls", "drops a value of type `Guard`, running").
+    calls: &'a str,
+    /// For such an implicit call, a note on where it comes from.
+    implicit: Option<&'a str>,
 }
 
 /// What becomes of what a check finds.
@@ -1910,11 +1970,12 @@ struct Grouping {
 /// macro call may say too: the same lint, for the same missing claims.
 struct Merge {
     /// The macro call in the user's code, or, with `choice`, the call
-    /// through a function value that may be one of several functions.
+    /// through a function value that may be one of several functions (or
+    /// the expression whose implicit calls these are).
     macro_call: Span,
-    /// Whether the others are other functions the call may run, rather
-    /// than other calls the macro call makes.
-    choice: bool,
+    /// If the others are other functions the call may run, rather than
+    /// other calls the macro call makes, how the note naming them begins.
+    choice: Option<&'static str>,
     /// What the call breaks: one diagnostic per macro call and value.
     key: String,
     /// The callee, for the note on the diagnostic the others merge into.
@@ -1990,8 +2051,8 @@ fn emit(
 /// names the others (see [`Merge::same`]).
 fn merge(site: &Site<'_>, key: String, callee: &str, same: [String; 2]) -> Grouping {
     let (span, choice) = match (site.choice, site.macro_call) {
-        (Some(call), _) => (Some(call), true),
-        (None, macro_call) => (macro_call, false),
+        (Some((call, also)), _) => (Some(call), Some(also)),
+        (None, macro_call) => (macro_call, None),
     };
     Grouping {
         merge: span.map(|macro_call| Merge {
@@ -2075,11 +2136,7 @@ impl Warrant {
             };
             p.span = m.macro_call;
             let same = &m.same[usize::from(others.len() > 1)];
-            let also = if m.choice {
-                "this call may also run"
-            } else {
-                "this macro call also calls"
-            };
+            let also = m.choice.unwrap_or("this macro call also calls");
             p.diag.notes.push(format!(
                 "{also} {}, which {same}",
                 join_list(count_names(others))
@@ -2356,8 +2413,9 @@ enum ReachedKind {
 
 /// How a function reaches trait impls it does not call by name.
 enum Through<'a> {
-    /// It calls this generic function with a type that has them.
-    Call(&'a str),
+    /// It calls this generic function with a type that has them; the first
+    /// field says how ("calls", or for an implicit call, `Site::calls`).
+    Call(&'a str, &'a str),
     /// It converts `source` to `target`, a `dyn Trait`, whose methods run
     /// them.
     Dyn { source: String, target: String },
@@ -2369,7 +2427,7 @@ impl Through<'_> {
     fn phrase(&self, reached: &[&Reached]) -> String {
         let names = join_names(reached.iter().map(|reached| reached.name.as_str()));
         match self {
-            Through::Call(via) => format!("calls `{via}`, which may call {names}"),
+            Through::Call(calls, via) => format!("{calls} `{via}`, which may call {names}"),
             Through::Dyn { source, target } => {
                 format!("converts `{source}` to `{target}`, so calls through it may run {names}")
             }
@@ -2382,7 +2440,7 @@ impl Through<'_> {
             name, ty, trait_fn, ..
         } = reached;
         match self {
-            Through::Call(via) => format!(
+            Through::Call(_, via) => format!(
                 "`{ty}` is passed to `{via}`, whose claims hold for implementations of \
                  `{trait_fn}` that keep to the table's; `{name}` {has}"
             ),
@@ -2731,6 +2789,23 @@ fn check_reached(
     }
 }
 
+/// The overloaded dereferences rustc applies to `expr` (see
+/// [`Warrant::check_derefs`]), in order: for each, the type dereferenced and
+/// `Deref::deref` or `DerefMut::deref_mut`. Built-in ones (references, `Box`)
+/// are not calls.
+fn overloaded_derefs<'tcx>(cx: &LateContext<'tcx>, expr: &Expr<'tcx>) -> Vec<(Ty<'tcx>, DefId)> {
+    let typeck = cx.typeck_results();
+    let mut before = typeck.expr_ty(expr);
+    let mut derefs = Vec::new();
+    for adjustment in typeck.expr_adjustments(expr) {
+        if let Adjust::Deref(DerefAdjustKind::Overloaded(deref)) = adjustment.kind {
+            derefs.push((before, deref.method_call(cx.tcx)));
+        }
+        before = adjustment.target;
+    }
+    derefs
+}
+
 /// For an expression converted to `dyn Trait` (`Box<Stream>` to
 /// `Box<dyn Iterator>`, `&mut file` to `&mut dyn Write`), the type converted
 /// and the `dyn` type it becomes.
@@ -2893,14 +2968,15 @@ fn check_deterministic(
         site.span,
         ClaimDiag {
             message: format!(
-                "`{caller}` {} but calls `{name}`, which is not",
-                caller_is(site, "deterministic")
+                "`{caller}` {} but {} `{name}`, which is not",
+                caller_is(site, "deterministic"),
+                site.calls
             ),
             span_notes: context.span_notes.clone(),
             notes,
             helps,
         },
-        format!("calls `{name}`, which is not `deterministic`"),
+        format!("{} `{name}`, which is not `deterministic`", site.calls),
         merge(
             site,
             String::new(),
@@ -2925,6 +3001,7 @@ struct Context {
 /// claims come from.
 fn inherited_context(cx: &LateContext<'_>, site: &Site<'_>) -> Context {
     let mut context = Context::default();
+    context.notes.extend(site.implicit.map(str::to_owned));
     let Some(trait_fn) = site.inherited else {
         return context;
     };
@@ -3027,17 +3104,19 @@ fn check_effects(
     }
     let message = match (strict, site.inherited) {
         (Some(property), _) => format!(
-            "`{caller}` {} but calls `{callee}`, which has {effects}",
-            caller_is(site, property.name())
+            "`{caller}` {} but {} `{callee}`, which has {effects}",
+            caller_is(site, property.name()),
+            site.calls
         ),
         (None, None) => format!(
-            "`{caller}` calls `{callee}`, which has {effects} that {}",
+            "`{caller}` {} `{callee}`, which has {effects} that {}",
+            site.calls,
             caller_lacks(site)
         ),
         (None, Some(trait_fn)) => format!(
-            "`{caller}` calls `{callee}`, which has {effects} that `{}`, the trait method it \
+            "`{caller}` {} `{callee}`, which has {effects} that `{}`, the trait method it \
              implements, does not declare",
-            trait_fn.name
+            site.calls, trait_fn.name
         ),
     };
     emit(
@@ -3051,7 +3130,7 @@ fn check_effects(
             notes,
             helps: Vec::new(),
         },
-        format!("calls `{callee}`, which has {effects}"),
+        format!("{} `{callee}`, which has {effects}", site.calls),
         merge(
             site,
             effects.clone(),
@@ -3090,14 +3169,15 @@ fn check_idempotent(
         site.span,
         ClaimDiag {
             message: format!(
-                "`{caller}` {} but calls `{callee}`, which is not",
-                caller_is(site, "idempotent")
+                "`{caller}` {} but {} `{callee}`, which is not",
+                caller_is(site, "idempotent"),
+                site.calls
             ),
             span_notes: context.span_notes.clone(),
             notes,
             helps: vec![help],
         },
-        format!("calls `{callee}`, which is not `idempotent`"),
+        format!("{} `{callee}`, which is not `idempotent`", site.calls),
         merge(
             site,
             list_effects(hazards),
@@ -3162,9 +3242,9 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
             context,
             UnknownCall {
                 what: format!(
-                    "calls `{name}`, which has no `#[warrant]` claim and does more than the \
-                     claims the table gives `{}`",
-                    trait_fn.name
+                    "{} `{name}`, which has no `#[warrant]` claim and does more than the claims \
+                     the table gives `{}`",
+                    site.calls, trait_fn.name
                 ),
                 notes,
                 help,
@@ -3197,7 +3277,10 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
             site.span,
             context,
             UnknownCall {
-                what: format!("calls `{name}`, which has no table entry for its type"),
+                what: format!(
+                    "{} `{name}`, which has no table entry for its type",
+                    site.calls
+                ),
                 notes: Vec::new(),
                 help,
             },
@@ -3224,7 +3307,7 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
             None => format!("add a `#[warrant(...)]` claim to `{name}`"),
         };
         (
-            format!("calls `{name}`, which has no `#[warrant]` claim"),
+            format!("{} `{name}`, which has no `#[warrant]` claim", site.calls),
             help,
             named(name, None),
         )
@@ -3234,8 +3317,9 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
         let impl_name = cx.tcx.def_path_str(impl_fn);
         (
             format!(
-                "calls `{impl_name}`, which has no `#[warrant]` claim, and `{name}`, the trait \
-                 method it implements, has no table entry"
+                "{} `{impl_name}`, which has no `#[warrant]` claim, and `{name}`, the trait \
+                 method it implements, has no table entry",
+                site.calls
             ),
             format!("add a `#[warrant(...)]` claim to `{impl_name}`"),
             named(&impl_name, None),
@@ -3263,7 +3347,10 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
             help.push_str("\n(the first line covers every type; the second only this one)");
         }
         (
-            format!("calls `{name}`, which has no `#[warrant]` claim or table entry"),
+            format!(
+                "{} `{name}`, which has no `#[warrant]` claim or table entry",
+                site.calls
+            ),
             help,
             named(name, callee.keys.last()),
         )
