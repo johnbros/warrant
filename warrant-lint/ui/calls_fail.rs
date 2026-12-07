@@ -42,6 +42,76 @@ fn calls_a_named_function_through_a_local() {
     f(1);
 }
 
+// A callee chosen between named functions is a call to each (#22). Those
+// with the same problem are one diagnostic, at the call, naming them all.
+mod util {
+    use warrant_macros::warrant;
+
+    #[warrant(effects(fs))]
+    pub fn canonicalize(path: &str) -> String {
+        path.to_owned()
+    }
+
+    #[warrant(effects(fs))]
+    pub fn resolve_path(path: &str) -> String {
+        path.to_owned()
+    }
+}
+
+#[warrant(pure)]
+fn picks_a_resolver(c: bool, path: &str) -> String {
+    (if c {
+        util::canonicalize
+    } else {
+        util::resolve_path
+    })(path)
+}
+
+#[warrant(pure)]
+fn picks_a_std_resolver(c: bool, path: &str) -> bool {
+    let resolver = if c {
+        std::fs::symlink_metadata
+    } else {
+        std::fs::metadata
+    };
+    resolver(path).is_ok()
+}
+
+// Different problems stay separate: one candidate writes, another has no
+// claims.
+fn unannotated_saver(id: u32) {
+    let _ = id;
+}
+
+#[warrant(pure)]
+fn picks_a_saver(id: u32) {
+    let saver = match id {
+        0 => save,
+        _ => unannotated_saver,
+    };
+    saver(id);
+}
+
+// Still unknown: a choice with a branch that is not a named function, and a
+// `mut` local, which may have been given another value.
+fn make_pointer() -> fn(u32) {
+    save
+}
+
+#[warrant(pure)]
+fn picks_a_pointer(c: bool) {
+    (if c { save as fn(u32) } else { make_pointer() })(1);
+}
+
+#[warrant(pure)]
+fn calls_a_mut_local(c: bool) {
+    let mut f: fn(u32) = save;
+    if c {
+        f = make_pointer();
+    }
+    f(1);
+}
+
 // --- Closures passed as arguments -------------------------------------------------
 
 #[warrant(pure)]
@@ -180,6 +250,11 @@ fn main() {
     hooks.fire(1);
     calls_a_returned_closure();
     calls_a_named_function_through_a_local();
+    let _ = picks_a_resolver(true, "a");
+    let _ = picks_a_std_resolver(true, "a");
+    picks_a_saver(1);
+    picks_a_pointer(true);
+    calls_a_mut_local(true);
     saves_in_for_each(&[1]);
     let _ = saves_in_map(&[1]);
     saves_through_a_local_macro(1);

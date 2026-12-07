@@ -43,6 +43,43 @@ fn named_through_a_local(x: u32) -> u32 {
     f(x)
 }
 
+// A callee chosen between named functions is a call to each of them (#22):
+// through `if`, `match` (an arm that diverges gives none), a block, an `as`
+// cast, or a local bound once to such a choice.
+#[warrant(pure)]
+fn triple(x: u32) -> u32 {
+    x * 3
+}
+
+impl Meters {
+    #[warrant(pure)]
+    fn scale(x: u32) -> u32 {
+        x * 100
+    }
+}
+
+#[warrant(pure)]
+fn chosen(c: bool, x: u32) -> u32 {
+    let picked = if c { double } else { triple };
+    let by_match = match x {
+        0 => double,
+        1 => triple as fn(u32) -> u32,
+        2 => Meters::scale,
+        _ => return 0,
+    };
+    (if c { double } else { triple })(x) + picked(x) + by_match(x)
+}
+
+// Handed to a function with claims, each candidate is checked where it is
+// passed.
+#[warrant(pure)]
+fn chosen_and_passed(c: bool, xs: &[u32]) -> Vec<u32> {
+    xs.iter()
+        .copied()
+        .map(if c { double } else { triple })
+        .collect()
+}
+
 macro_rules! twice {
     ($x:expr) => {
         double(double($x))
@@ -83,6 +120,8 @@ fn main() {
     let _ = closures(&[1, 2]);
     let _ = constructors(1);
     let _ = named_through_a_local(1);
+    let _ = chosen(true, 1);
+    let _ = chosen_and_passed(true, &[1]);
     let _ = local_macro(1);
     let _ = magnitude(-1);
     let _ = quadrupled_later(1);

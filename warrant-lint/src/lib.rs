@@ -11,7 +11,9 @@
 //! instead; see [`config`] and `std.toml`. A callee with neither is unknown.
 //! It is reported, not assumed pure. So is a call through a function value
 //! (a function pointer, `dyn Fn` or closure from a struct field or a call),
-//! whose target can't be named. A call through one of the function's own
+//! whose target can't be named. A function value that can only be one of
+//! several named functions (`(if c { f } else { g })(x)`) is a call to each.
+//! A call through one of the function's own
 //! parameters is a callback: the function's claims describe what it does
 //! apart from its callbacks, and every function with claims that passes one
 //! answers for it where it passes it (#22, provisional). In a function declared `pure`, or `idempotent` or `deterministic`
@@ -472,6 +474,7 @@ impl Warrant {
             span: report_span(cx, expr.span),
             hir_id: expr.hir_id,
             macro_call: macro_call(cx.tcx, expr),
+            choice: None,
             sink,
         };
         if let Some(call) = call {
@@ -493,11 +496,14 @@ impl Warrant {
         let call = match call {
             CallKind::Direct(call) => call,
             CallKind::Value(ty, callee) => {
-                // A callback the function was handed: its claims mean "what
-                // I do apart from the callbacks I am given", and whoever
-                // passes one answers for it, where it is passed.
-                if !is_own_parameter(cx, callee, site.caller) {
-                    report_value_call(cx, site, ty);
+                // A function value the lint can trace to named functions is
+                // a call to each of them. One of the function's own
+                // parameters is a callback: its claims mean "what I do
+                // apart from the callbacks I am given", and whoever passes
+                // one answers for it, where it is passed.
+                match function_value_targets(cx, callee, site.caller) {
+                    Some(named) => self.check_choice(cx, site, expr, &named),
+                    None => report_value_call(cx, site, ty),
                 }
                 return;
             }
@@ -539,6 +545,76 @@ impl Warrant {
                 self.reached_by_call(cx, site.caller, call.def_id, call.args, &callee, lazy);
             let through = Through::Call(&callee.name);
             check_reached(cx, site, &through, claims, &reached);
+        }
+    }
+
+    /// Checks `expr`, a call through a function value that can be any of
+    /// the named functions `named` (`if c { canonicalize } else {
+    /// resolve_path }(path)`), as a call to each: the call may do what any
+    /// of them does. Diagnostics about several candidates with the same
+    /// problem become one, naming them all (see [`Warrant::flush`]); a
+    /// candidate with unknown claims is reported on its own, as it needs its
+    /// own claim. Functions passed as arguments are checked once.
+    fn check_choice<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        site: &Site<'_>,
+        expr: &'tcx Expr<'tcx>,
+        named: &[&'tcx Expr<'tcx>],
+    ) {
+        let ExprKind::Call(_, args) = expr.kind else {
+            return;
+        };
+        let typeck = cx.typeck_results();
+        let mut candidates: Vec<(DefId, GenericArgsRef<'tcx>)> = Vec::new();
+        for path in named {
+            if let ty::FnDef(def_id, args) = *typeck.expr_ty(path).kind() {
+                let args = args.skip_binder();
+                if !candidates.contains(&(def_id, args)) {
+                    candidates.push((def_id, args));
+                }
+            }
+        }
+        let callees: Vec<(Callee<'_>, DefId, GenericArgsRef<'tcx>)> = candidates
+            .iter()
+            .map(|&(def_id, args)| {
+                let callee = self.resolve(cx, def_id, Some(args), self_type(cx, def_id, args));
+                (callee, def_id, args)
+            })
+            .collect();
+        let why = (callees.len() > 1).then(|| {
+            format!(
+                "the function called here is chosen when it runs, from {}; each is checked as if \
+                 it were called here",
+                join_names(callees.iter().map(|(callee, ..)| callee.name.as_str()))
+            )
+        });
+        let choice_site = Site {
+            choice: why.as_ref().map(|_| site.span),
+            ..*site
+        };
+        let mut args_checked = false;
+        for (callee, def_id, generic_args) in &callees {
+            check_call(cx, &choice_site, callee, why.as_deref());
+            let Some((claims, source)) = &callee.claims else {
+                continue;
+            };
+            if !args_checked {
+                args_checked = true;
+                for arg in args {
+                    self.check_function_value(cx, site, callee, arg);
+                }
+            }
+            let lazy = matches!(source, Source::Table(_));
+            let reached =
+                self.reached_by_call(cx, site.caller, *def_id, generic_args, callee, lazy);
+            check_reached(
+                cx,
+                &choice_site,
+                &Through::Call(&callee.name),
+                claims,
+                &reached,
+            );
         }
     }
 
@@ -1331,7 +1407,25 @@ impl Warrant {
         arg: &'tcx Expr<'tcx>,
     ) {
         let tcx = cx.tcx;
-        if is_own_parameter(cx, arg, site.caller) {
+        // Named functions (one, or a choice of several), and the caller's
+        // own parameters, which are its callers' to answer for.
+        if let Some(named) = function_value_targets(cx, arg, site.caller) {
+            for path in named {
+                let ty::FnDef(def_id, args) = *cx.typeck_results().expr_ty(path).kind() else {
+                    continue;
+                };
+                let args = args.skip_binder();
+                let passed = self.resolve(cx, def_id, Some(args), self_type(cx, def_id, args));
+                let site = Site {
+                    span: report_span(cx, path.span),
+                    ..*site
+                };
+                let why = format!(
+                    "`{}` is passed to `{}`, which may call it",
+                    passed.name, outer.name
+                );
+                check_call(cx, &site, &passed, Some(&why));
+            }
             return;
         }
         let ty = cx.typeck_results().expr_ty(arg).peel_refs();
@@ -1355,7 +1449,11 @@ impl Warrant {
                     span: report_span(cx, arg.span),
                     ..*site
                 };
-                check_call(cx, &site, &passed, Some(&outer.name));
+                let why = format!(
+                    "`{}` is passed to `{}`, which may call it",
+                    passed.name, outer.name
+                );
+                check_call(cx, &site, &passed, Some(&why));
                 return;
             }
             ty::FnPtr(..) => true,
@@ -1438,6 +1536,10 @@ struct Site<'a> {
     /// produced by it (`write_fmt` in `writeln!`) or written as one of its
     /// arguments (`stderr()` in `writeln!(stderr(), ..)`).
     macro_call: Option<Span>,
+    /// For a call through a function value that may be one of several named
+    /// functions, the call: diagnostics about different candidates with the
+    /// same problem are merged into one there.
+    choice: Option<Span>,
     /// Where what is found goes.
     sink: &'a Sink,
 }
@@ -1488,8 +1590,12 @@ struct Grouping {
 /// A call in a macro call whose diagnostic says what others from the same
 /// macro call may say too: the same lint, for the same missing claims.
 struct Merge {
-    /// The macro call in the user's code.
+    /// The macro call in the user's code, or, with `choice`, the call
+    /// through a function value that may be one of several functions.
     macro_call: Span,
+    /// Whether the others are other functions the call may run, rather
+    /// than other calls the macro call makes.
+    choice: bool,
     /// What the call breaks: one diagnostic per macro call and value.
     key: String,
     /// The callee, for the note on the diagnostic the others merge into.
@@ -1558,9 +1664,14 @@ fn emit(
 /// same macro call: `key` says what is wrong, `same` how a note ends that
 /// names the others (see [`Merge::same`]).
 fn merge(site: &Site<'_>, key: String, callee: &str, same: [String; 2]) -> Grouping {
+    let (span, choice) = match (site.choice, site.macro_call) {
+        (Some(call), _) => (Some(call), true),
+        (None, macro_call) => (macro_call, false),
+    };
     Grouping {
-        merge: site.macro_call.map(|macro_call| Merge {
+        merge: span.map(|macro_call| Merge {
             macro_call,
+            choice,
             key,
             callee: callee.to_owned(),
             same,
@@ -1617,10 +1728,11 @@ impl Warrant {
                     k.caller == p.caller
                         && k.lint.name == p.lint.name
                         && !quiet(k)
-                        && k.grouping
-                            .merge
-                            .as_ref()
-                            .is_some_and(|km| km.macro_call == m.macro_call && km.key == m.key)
+                        && k.grouping.merge.as_ref().is_some_and(|km| {
+                            km.macro_call == m.macro_call
+                                && km.choice == m.choice
+                                && km.key == m.key
+                        })
                 }),
                 _ => None,
             };
@@ -1638,8 +1750,13 @@ impl Warrant {
             };
             p.span = m.macro_call;
             let same = &m.same[usize::from(others.len() > 1)];
+            let also = if m.choice {
+                "this call may also run"
+            } else {
+                "this macro call also calls"
+            };
             p.diag.notes.push(format!(
-                "this macro call also calls {}, which {same}",
+                "{also} {}, which {same}",
                 join_list(count_names(others))
             ));
         }
@@ -2205,20 +2322,16 @@ fn unsized_pair<'tcx>(source: Ty<'tcx>, target: Ty<'tcx>) -> Option<(Ty<'tcx>, T
     }
 }
 
-/// Runs every check on one call. `passed_to` is set when the callee is not
-/// called here but handed to a function that may call it.
-fn check_call(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, passed_to: Option<&str>) {
+/// Runs every check on one call. `why` is a note on how the callee comes
+/// to be checked here, when it is not simply called: it is handed to a
+/// function that may call it, or is one of several a function value may be.
+fn check_call(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, why: Option<&str>) {
     let Some((callee_claims, source)) = &callee.claims else {
-        report_unknown(cx, site, callee, passed_to);
+        report_unknown(cx, site, callee, why);
         return;
     };
     let mut context = inherited_context(cx, site);
-    if let Some(outer) = passed_to {
-        context.notes.push(format!(
-            "`{}` is passed to `{outer}`, which may call it",
-            callee.name
-        ));
-    }
+    context.notes.extend(why.map(str::to_owned));
     match source {
         Source::Marker => context.span_notes.push((
             cx.tcx.def_span(callee.def_id),
@@ -2519,16 +2632,10 @@ fn assert_help(site: &Site<'_>, property: Property) -> String {
 }
 
 /// Reports a call to a function with no claims, saying how to give it some.
-fn report_unknown(
-    cx: &LateContext<'_>,
-    site: &Site<'_>,
-    callee: &Callee<'_>,
-    passed_to: Option<&str>,
-) {
+fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, why: Option<&str>) {
     let name = &callee.name;
     let mut context = inherited_context(cx, site);
-    let passed =
-        passed_to.map(|outer| format!("`{name}` is passed to `{outer}`, which may call it"));
+    let passed = why.map(str::to_owned);
     context.notes.extend(passed.clone());
     let named = |callee: &str, key: Option<&String>| {
         Some(Named {
@@ -2706,11 +2813,12 @@ fn is_derived(tcx: TyCtxt<'_>, impl_fn: DefId) -> bool {
 
 /// Where a function value written as `expr` comes from, as far as the
 /// lint follows it in the body of `caller`.
-enum ValueOrigin {
+enum ValueOrigin<'tcx> {
     /// One of `caller`'s own parameters, handed to it by its caller.
     Parameter,
-    /// Anything else: a named function, a field, a call's result.
-    Other,
+    /// This expression, which is not a borrow, a dereference or a local
+    /// the lint follows: a named function, an `if`, a field, a call.
+    Other(&'tcx Expr<'tcx>),
 }
 
 /// Follows `expr` back through borrows and dereferences (`&f`, `*f`) and
@@ -2724,7 +2832,7 @@ fn value_origin<'tcx>(
     cx: &LateContext<'tcx>,
     mut expr: &'tcx Expr<'tcx>,
     caller: DefId,
-) -> Option<ValueOrigin> {
+) -> Option<ValueOrigin<'tcx>> {
     /// How many borrows and locals to follow, so a long chain can't loop.
     const STEPS: usize = 16;
     let tcx = cx.tcx;
@@ -2735,7 +2843,7 @@ fn value_origin<'tcx>(
             | ExprKind::DropTemps(inner) => expr = inner,
             ExprKind::Path(ref qpath) => {
                 let Res::Local(binding) = cx.qpath_res(qpath, expr.hir_id) else {
-                    return Some(ValueOrigin::Other);
+                    return Some(ValueOrigin::Other(expr));
                 };
                 let Node::Pat(pat) = tcx.hir_node(binding) else {
                     return None;
@@ -2763,20 +2871,74 @@ fn value_origin<'tcx>(
                     _ => return None,
                 }
             }
-            _ => return Some(ValueOrigin::Other),
+            _ => return Some(ValueOrigin::Other(expr)),
         }
     }
     None
 }
 
-/// Whether the function value `expr` is one of `caller`'s own parameters
-/// (directly, borrowed, or moved into a local with a plain `let`). A call
-/// through it is the callback rule's: `caller`'s claims describe what it
-/// does apart from the callbacks it is handed, and its callers answer for
-/// those where they pass them (see [`Warrant::check_function_value`]).
-/// Parameters of closures written in `caller` are not `caller`'s.
-fn is_own_parameter<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>, caller: DefId) -> bool {
-    matches!(value_origin(cx, expr, caller), Some(ValueOrigin::Parameter))
+/// The named functions the function value `expr`, in the body of `caller`,
+/// can be, in the order written, or `None` if the lint can't tell.
+///
+/// `expr` is followed through borrows, dereferences and locals bound once
+/// (see [`value_origin`]), then through `if`/`else`, `match` and blocks to
+/// the value of every branch (a branch that diverges, `panic!()` say, gives
+/// none) and through `as` casts. Each must be a path to a function or
+/// method, or one of `caller`'s own parameters: a callback, which needs no
+/// check here, since `caller`'s callers answer for it where they pass it
+/// (see [`Warrant::check_function_value`]); parameters of closures written
+/// in `caller` are not `caller`'s. Anything else (a field, a call's
+/// result, a closure's parameter) makes the whole value unknown.
+fn function_value_targets<'tcx>(
+    cx: &LateContext<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    caller: DefId,
+) -> Option<Vec<&'tcx Expr<'tcx>>> {
+    let mut named = Vec::new();
+    collect_targets(cx, expr, caller, &mut named, 0).then_some(named)
+}
+
+/// Adds the named functions `expr` can be to `named`; `false` if it can be
+/// something the lint can't name. See [`function_value_targets`].
+fn collect_targets<'tcx>(
+    cx: &LateContext<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    caller: DefId,
+    named: &mut Vec<&'tcx Expr<'tcx>>,
+    depth: usize,
+) -> bool {
+    /// How deeply to follow nested branches, so a long chain can't loop.
+    const DEPTH: usize = 16;
+    if depth > DEPTH {
+        return false;
+    }
+    let expr = match value_origin(cx, expr, caller) {
+        Some(ValueOrigin::Parameter) => return true,
+        Some(ValueOrigin::Other(expr)) => expr,
+        None => return false,
+    };
+    let typeck = cx.typeck_results();
+    let ty = typeck.expr_ty(expr);
+    if ty.is_never() {
+        return true;
+    }
+    let mut follow = |expr| collect_targets(cx, expr, caller, named, depth + 1);
+    match expr.kind {
+        ExprKind::Path(_) => match *ty.kind() {
+            ty::FnDef(def_id, _)
+                if matches!(cx.tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) =>
+            {
+                named.push(expr);
+                true
+            }
+            _ => false,
+        },
+        ExprKind::Block(block, _) => block.expr.is_some_and(follow),
+        ExprKind::If(_, then, Some(otherwise)) => follow(then) && follow(otherwise),
+        ExprKind::Match(_, arms, _) => arms.iter().all(|arm| follow(arm.body)),
+        ExprKind::Cast(inner, _) => follow(inner),
+        _ => false,
+    }
 }
 
 /// `ty` without references and the smart pointers a callback is commonly

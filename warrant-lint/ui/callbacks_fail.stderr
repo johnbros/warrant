@@ -34,10 +34,10 @@ LL | fn write_row(x: u32) -> u32 {
    = note: `write_row` is passed to `call_impl`, which may call it
 
 error: `passes_a_writer` is declared `pure` but calls `write_row`, which has effect `fs`
-  --> $DIR/callbacks_fail.rs:84:69
+  --> $DIR/callbacks_fail.rs:84:70
    |
 LL |     call_pointer(write_row, x) + call_impl(write_row, x) + call_dyn(&write_row, x)
-   |                                                                     ^^^^^^^^^^
+   |                                                                      ^^^^^^^^^
    |
 note: `write_row` is declared here
   --> $DIR/callbacks_fail.rs:14:1
