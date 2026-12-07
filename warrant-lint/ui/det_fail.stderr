@@ -461,57 +461,6 @@ LL |     fn apply(&self, x: i64) -> i64;
    = note: `deterministic` allows no effect except `may_panic`: whatever else a function does can give a different result on another run or machine
    = help: move the effect out of this implementation (an inherent method can have a claim of its own), or widen the claim on `Rule::apply`; every caller through the trait must then declare it
 
-warning: `<Score as std::clone::Clone>::clone` has no `#[warrant]` claim, and does more than the claims the table gives `std::clone::Clone::clone`
-  --> $DIR/det_fail.rs:225:5
-   |
-LL |     fn clone(&self) -> Self {
-   |     ^^^^^^^^^^^^^^^^^^^^^^^
-   |
-note: here it calls `halve`, which is not `deterministic`
-  --> $DIR/det_fail.rs:226:15
-   |
-LL |         Score(halve(self.0) * 2)
-   |               ^^^^^^^^^^^^^
-   = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
-   = note: code with a claim that calls `<Score as std::clone::Clone>::clone` on a known type, passes the type to generic code, or converts it to `dyn`, is checked as if `<Score as std::clone::Clone>::clone` claimed `pure`; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
-   = help: declare what `<Score as std::clone::Clone>::clone` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
-   = note: `#[warn(warrant_impl_exceeds_default)]` on by default
-
-warning: `<Meters as std::ops::Add>::add` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Add::add`
-  --> $DIR/det_fail.rs:238:5
-   |
-LL |     fn add(self, other: Meters) -> Meters {
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-note: here it calls `halve`, which is not `deterministic`
-  --> $DIR/det_fail.rs:239:16
-   |
-LL |         Meters(halve(self.0) + other.0)
-   |                ^^^^^^^^^^^^^
-   = note: the claims on `std::ops::Add::add` come from the built-in table: `"std::ops::Add::add" = "pure, deterministic"`
-   = note: code with a claim that calls `<Meters as std::ops::Add>::add` on a known type, passes the type to generic code, or converts it to `dyn`, is checked as if `<Meters as std::ops::Add>::add` claimed `pure`; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
-   = help: declare what `<Meters as std::ops::Add>::add` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
-
-warning: `<Config as std::default::Default>::default` has no `#[warrant]` claim, and does more than the claims the table gives `std::default::Default::default`
-  --> $DIR/det_fail.rs:254:5
-   |
-LL |     fn default() -> Config {
-   |     ^^^^^^^^^^^^^^^^^^^^^^
-   |
-note: here it calls `std::sync::OnceLock::set`, which is not `deterministic`
-  --> $DIR/det_fail.rs:256:17
-   |
-LL |         let _ = cached.set(halve(4) as u32);
-   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: here it calls `halve`, which is not `deterministic`
-  --> $DIR/det_fail.rs:256:28
-   |
-LL |         let _ = cached.set(halve(4) as u32);
-   |                            ^^^^^^^^
-   = note: the claims on `std::default::Default::default` come from the built-in table: `"std::default::Default::default" = "pure, deterministic"`
-   = note: code with a claim that calls `<Config as std::default::Default>::default` on a known type, passes the type to generic code, or converts it to `dyn`, is checked as if `<Config as std::default::Default>::default` claimed `pure`; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
-   = help: declare what `<Config as std::default::Default>::default` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
-
 error: `rescore` is declared `deterministic` but calls `<Score as std::clone::Clone>::clone`, which is not
   --> $DIR/det_fail.rs:264:6
    |
@@ -519,7 +468,7 @@ LL |     (score.clone(), a + b, config.clone())
    |      ^^^^^^^^^^^^^
    |
    = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
-   = note: `<Score as std::clone::Clone>::clone` has no `#[warrant]` claim and does not keep to every claim the table gives `std::clone::Clone::clone` (see the warning on it), so it is held to those it keeps: `pure`
+   = note: `<Score as std::clone::Clone>::clone` has no `#[warrant]` claim and does not keep to every claim the table gives `std::clone::Clone::clone` (it calls `halve`, which is not `deterministic`), so it is held to those it keeps: `pure`
    = note: `<Score as std::clone::Clone>::clone` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
    = help: if `<Score as std::clone::Clone>::clone` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
@@ -532,7 +481,7 @@ LL |     (score.clone(), a + b, config.clone())
    |                     ^^^^^
    |
    = note: the claims on `std::ops::Add::add` come from the built-in table: `"std::ops::Add::add" = "pure, deterministic"`
-   = note: `<Meters as std::ops::Add>::add` has no `#[warrant]` claim and does not keep to every claim the table gives `std::ops::Add::add` (see the warning on it), so it is held to those it keeps: `pure`
+   = note: `<Meters as std::ops::Add>::add` has no `#[warrant]` claim and does not keep to every claim the table gives `std::ops::Add::add` (it calls `halve`, which is not `deterministic`), so it is held to those it keeps: `pure`
    = note: `<Meters as std::ops::Add>::add` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
    = help: if `<Meters as std::ops::Add>::add` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
@@ -558,7 +507,7 @@ LL |     Config::default()
    |     ^^^^^^^^^^^^^^^^^
    |
    = note: the claims on `std::default::Default::default` come from the built-in table: `"std::default::Default::default" = "pure, deterministic"`
-   = note: `<Config as std::default::Default>::default` has no `#[warrant]` claim and does not keep to every claim the table gives `std::default::Default::default` (see the warning on it), so it is held to those it keeps: `pure`
+   = note: `<Config as std::default::Default>::default` has no `#[warrant]` claim and does not keep to every claim the table gives `std::default::Default::default` (it calls `std::sync::OnceLock::set`, which is not `deterministic`), so it is held to those it keeps: `pure`
    = note: `<Config as std::default::Default>::default` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
    = help: if `<Config as std::default::Default>::default` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
@@ -634,6 +583,7 @@ LL |         self.0 ^= bytes.len() as u64 ^ std::time::Instant::now().elapsed().
    = note: the claims on `std::hash::Hasher::write` come from the built-in table: `"std::hash::Hasher::write" = "pure, deterministic"`
    = note: code with a claim that calls `<Unclaimed as std::hash::Hasher>::write` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
    = help: declare what `<Unclaimed as std::hash::Hasher>::write` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+   = note: `#[warn(warrant_impl_exceeds_default)]` on by default
 
 error: `unclaimed_digest` is declared `deterministic` but calls `digest`, which may call `<Unclaimed as std::hash::Hasher>::write`, which has no `#[warrant]` claim and does more than the claims the table gives `std::hash::Hasher::write`
   --> $DIR/det_fail.rs:345:5
@@ -875,5 +825,5 @@ LL |     digest(&(value as *const u32), &mut Fnv::default())
            "pointer::hash" = "deterministic, pure"
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-error: aborting due to 58 previous errors; 5 warnings emitted
+error: aborting due to 58 previous errors; 2 warnings emitted
 

@@ -46,7 +46,9 @@
 //!   not a contract on the ones it can. An impl with its own `#[warrant]` may
 //!   claim anything, and a call that resolves to it uses those claims. One
 //!   without is checked quietly against the entry: if it keeps to it, calls
-//!   that resolve to it get the entry's claims; if not, it gets one warning
+//!   that resolve to it get the entry's claims; if it falls short only of a
+//!   property (`deterministic`), they get the entry's claims less that
+//!   property, and nothing is said at the impl; otherwise it gets one warning
 //!   (`warrant_impl_exceeds_default`), and calls that resolve to it are calls
 //!   with unknown claims. A type whose impl claims more than the entry, or
 //!   does not keep to it, and that is passed to generic code (a call whose
@@ -310,9 +312,12 @@ declare_lint! {
     ///
     /// Reports a trait impl method with no `#[warrant(...)]` of its own whose
     /// body does not keep to the claims a claims table gives the trait method
-    /// it implements: an `Iterator::next` that reads a file, a `Display::fmt`
-    /// that prints, a derived `Clone` that clones a `OnceLock` (not
-    /// `deterministic`). An impl a default from `[warrant_lint.default]`
+    /// it implements by an effect or an unknown call: an `Iterator::next`
+    /// that reads a file, a `Display::fmt` that prints. One that misses only
+    /// a property (a `Display` that prints a path, which is not
+    /// `deterministic`) is not reported: calls that reach it are checked
+    /// against the table's claims less that property, so a `deterministic`
+    /// caller is told there. An impl a default from `[warrant_lint.default]`
     /// covers is not checked quietly: its body is held to the default, with
     /// errors; derived impls are never covered, and are checked this way.
     ///
@@ -916,15 +921,17 @@ impl Warrant {
             return;
         }
         let tcx = cx.tcx;
-        // A derived impl that falls short only of a property (`deterministic`:
-        // a derived `Hash` that feeds a path, a derived `Clone` of a
-        // `OnceLock`) is not warned about. It can't carry a claim, its author
-        // chose the field that makes it so, and the error belongs where
-        // `deterministic` is claimed: code that reaches it is checked against
-        // the table's claims less that property. Warning at every such derive
-        // would charge crates that never claim `deterministic` (#22
-        // follow-up).
-        if is_derived(tcx, impl_fn) && default.claims().is_some() {
+        // An impl that falls short only of a property (`deterministic`: a
+        // `Display` that prints a path, a `From` that calls the crate's own
+        // `#[warrant(pure)]` helper, a derived `Clone` of a `OnceLock`), with
+        // no effect the entry does not allow and no unknown call, is not
+        // warned about, derived or written by hand. The error belongs where
+        // the property is claimed: code that reaches the impl is checked
+        // against the table's claims less that property, and a note says
+        // why. Warning at every such impl would charge crates that never
+        // claim `deterministic` (#22 follow-up for derives; Refs #22 for
+        // impls written by hand).
+        if default.claims().is_some() {
             return;
         }
         let TableDefault { trait_fn, findings } = &default;
@@ -1217,10 +1224,7 @@ impl Warrant {
                     name,
                     claims: Some((
                         Cow::Owned(claims),
-                        Source::Default(
-                            Box::new(default.trait_fn.clone()),
-                            default.derived_why(tcx, impl_fn),
-                        ),
+                        Source::Default(Box::new(default.trait_fn.clone()), default.shortfall()),
                     )),
                     keys: Vec::new(),
                     impl_fn: None,
@@ -1557,7 +1561,7 @@ impl Warrant {
                 Some((claims, Some(_))) => (Some(claims), ReachedKind::Covered, None),
                 None if impl_fn.is_local() => match self.table_default(cx, impl_fn) {
                     Some(default) if !default.keeps() => {
-                        let why = default.derived_why(tcx, impl_fn);
+                        let why = default.shortfall();
                         (default.claims(), ReachedKind::Quiet { why }, None)
                     }
                     _ => continue,
@@ -2234,8 +2238,8 @@ enum Source<'a> {
     /// For a local impl method with no `#[warrant]` that keeps to every
     /// claim the table gives this trait method except a property
     /// (`deterministic`, say): the table's claims less that property.
-    /// The second field, for a derived impl (which gets no warning when
-    /// all it misses is a property), says why, completing "it ...".
+    /// The second field says why (it gets no warning when all it misses is
+    /// a property), completing "it ...".
     Default(Box<Callee<'a>>, Option<String>),
 }
 
@@ -2254,12 +2258,10 @@ impl TableDefault<'_> {
         self.findings.is_empty()
     }
 
-    /// For a derived impl that misses only a property, and so has no
-    /// warning on it, what its first call that misses it does.
-    fn derived_why(&self, tcx: TyCtxt<'_>, impl_fn: DefId) -> Option<String> {
-        if !is_derived(tcx, impl_fn) || self.claims().is_none() {
-            return None;
-        }
+    /// For an impl that misses only a property, and so has no warning on
+    /// it, what its first call that misses it does, completing "it ...".
+    fn shortfall(&self) -> Option<String> {
+        self.claims()?;
         self.findings.first().map(|finding| finding.short.clone())
     }
 
@@ -2339,8 +2341,9 @@ enum ReachedKind {
     Covered,
     /// None: it is local, and was checked quietly against the table's entry
     /// for its trait method.
-    /// The field, for a derived impl, says why it falls short, completing
-    /// "it ..."; others have a warning on them that says so.
+    /// The field, for an impl that falls short only of a property (and so
+    /// has no warning on it), says why, completing "it ..."; others have a
+    /// warning on them that says so.
     Quiet { why: Option<String> },
     /// None: it is in another crate, and the table has entries for its type
     /// under this key (`std::fs::File::read`), combined with the trait's.
@@ -2457,7 +2460,11 @@ fn check_reached(
                     format!("has `{claims}` from the table, under `{key}`")
                 }
                 (Some(claims), ReachedKind::Quiet { why: Some(why) }) => {
-                    format!("is derived and keeps only to `{claims}` (it {why})")
+                    if is_derived(cx.tcx, reached.impl_fn) {
+                        format!("is derived and keeps only to `{claims}` (it {why})")
+                    } else {
+                        format!("has no `#[warrant]` claim and keeps only to `{claims}` (it {why})")
+                    }
                 }
                 (Some(claims), _) => format!(
                     "has no `#[warrant]` claim and keeps only to `{claims}` (see the warning on it)"
@@ -2782,7 +2789,10 @@ fn check_call(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, why: O
                 context.notes.push(table_note(&trait_fn.name, entries));
             }
             let why = match why {
-                Some(why) => format!("it is derived, and {why}"),
+                Some(why) if is_derived(cx.tcx, callee.def_id) => {
+                    format!("it is derived, and {why}")
+                }
+                Some(why) => format!("it {why}"),
                 None => "see the warning on it".into(),
             };
             context.notes.push(format!(

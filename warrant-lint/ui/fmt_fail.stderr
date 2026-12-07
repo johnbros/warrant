@@ -177,29 +177,13 @@ LL |     let shown: &dyn fmt::Debug = map;
            "std::collections::HashMap::fmt" = "deterministic, pure"
    = help: if `as_dyn` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-warning: `<Tags as std::fmt::Display>::fmt` has no `#[warrant]` claim, and does more than the claims the table gives `std::fmt::Display::fmt`
-  --> $DIR/fmt_fail.rs:67:5
-   |
-LL |     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-note: here it calls `core::fmt::rt::Argument::new_debug`, which may call `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt`, which is not `deterministic`
-  --> $DIR/fmt_fail.rs:68:9
-   |
-LL |         write!(f, "{:?}", self.0)
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^
-   = note: the claims on `std::fmt::Display::fmt` come from the built-in table: `"std::fmt::*" = "pure, deterministic"`
-   = note: code with a claim that calls `<Tags as std::fmt::Display>::fmt` on a known type, passes the type to generic code, or converts it to `dyn`, is checked as if `<Tags as std::fmt::Display>::fmt` claimed `pure`; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
-   = help: declare what `<Tags as std::fmt::Display>::fmt` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
-   = note: `#[warn(warrant_impl_exceeds_default)]` on by default
-
 error: `tags` is declared `deterministic` but calls `std::string::ToString::to_string`, which may call `<Tags as std::fmt::Display>::fmt`, which is not
   --> $DIR/fmt_fail.rs:74:5
    |
 LL |     tags.to_string()
    |     ^^^^^^^^^^^^^^^^
    |
-   = note: `Tags` is passed to `std::string::ToString::to_string`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<Tags as std::fmt::Display>::fmt` has no `#[warrant]` claim and keeps only to `pure` (see the warning on it)
+   = note: `Tags` is passed to `std::string::ToString::to_string`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<Tags as std::fmt::Display>::fmt` has no `#[warrant]` claim and keeps only to `pure` (it calls `core::fmt::rt::Argument::new_debug`, which may call `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt`, which is not `deterministic`)
    = note: the claims on `std::fmt::Display::fmt` come from the built-in table: `"std::fmt::*" = "pure, deterministic"`
    = note: `<Tags as std::fmt::Display>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
    = help: if `<Tags as std::fmt::Display>::fmt` always gives the same result for the same arguments, give it a `#[warrant(...)]` claim that says `deterministic`
@@ -541,5 +525,5 @@ LL |     format!("{path:?}") + &format!("{}", path.display()) + &format!("{os:?}
            "std::ffi::OsStr::fmt" = "deterministic, pure"
    = help: if `paths` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-error: aborting due to 38 previous errors; 1 warning emitted
+error: aborting due to 38 previous errors
 
