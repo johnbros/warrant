@@ -168,6 +168,24 @@ fn asserted_but_notifies(id: u32) {
     notify(id);
 }
 
+// Claims are read only from a marker exactly as the macro writes it. A copy
+// written as a `///` comment (which adds a leading space) and a marker from
+// before version 2 are not claims, so these callees are unknown.
+/// **Warrant:** `pure` <!-- warrant/2 -->
+fn hand_written_pure() -> u32 {
+    1
+}
+
+#[doc = "@warrant/1 effects= properties=pure"]
+fn old_marker() -> u32 {
+    2
+}
+
+#[warrant(pure)]
+fn pure_calls_look_alikes() -> u32 {
+    hand_written_pure() + old_marker()
+}
+
 fn main() {
     pure_two_calls_deep(1);
     pure_but_writes_in_closure(1);
@@ -186,4 +204,5 @@ fn main() {
     idempotent_but_writes_in_closure(1);
     idempotent_but_calls_method(&Repo);
     asserted_but_notifies(1);
+    let _ = pure_calls_look_alikes();
 }

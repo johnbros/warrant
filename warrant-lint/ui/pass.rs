@@ -130,7 +130,24 @@ fn accepts_an_unknown_callee(id: u32) -> u32 {
     unannotated(id)
 }
 
+// Writing the marker by hand, exactly as the macro does, is the same as
+// writing `#[warrant(pure)]`. Docs on either side of it don't matter.
+/// Returns one.
+#[doc = "**Warrant:** `pure` <!-- warrant/2 -->"]
+/// More docs.
+fn exact_marker() -> u32 {
+    1
+}
+
+/// Docs written after the claim end up before the marker.
+#[warrant(pure)]
+/// More docs.
+fn docs_after_the_claim() -> u32 {
+    exact_marker()
+}
+
 fn main() {
+    let _ = docs_after_the_claim();
     let _ = accepts_an_unknown_callee(1);
     rename_user(1);
     let _ = via_method(&Repo);

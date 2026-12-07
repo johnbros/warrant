@@ -437,14 +437,14 @@ mod tests {
 
     #[test]
     fn parses_properties_and_effects() {
-        assert_eq!(marker("pure"), "@warrant/1 effects= properties=pure");
+        assert_eq!(marker("pure"), "**Warrant:** `pure` <!-- warrant/2 -->");
         assert_eq!(
             marker("idempotent, effects(network, db_write)"),
-            "@warrant/1 effects=db_write,network properties=idempotent"
+            "**Warrant:** `idempotent, effects(db_write, network)` <!-- warrant/2 -->"
         );
         assert_eq!(
             marker("effects(may_panic)"),
-            "@warrant/1 effects=may_panic properties="
+            "**Warrant:** `effects(may_panic)` <!-- warrant/2 -->"
         );
     }
 
@@ -465,7 +465,7 @@ mod tests {
     fn accepts_pure_with_idempotent() {
         assert_eq!(
             marker("pure, idempotent"),
-            "@warrant/1 effects= properties=idempotent,pure"
+            "**Warrant:** `idempotent, pure` <!-- warrant/2 -->"
         );
     }
 
@@ -521,7 +521,7 @@ mod tests {
 
     #[test]
     fn parses_assertions() {
-        let canonical = "@warrant/1 effects=fs properties=idempotent asserted=idempotent";
+        let canonical = "**Warrant:** `assert(idempotent), effects(fs)` <!-- warrant/2 -->";
         for text in [
             "assert(idempotent), effects(fs)",
             "effects(fs), assert(idempotent)",
@@ -663,31 +663,31 @@ mod tests {
     fn parses_deterministic() {
         assert_eq!(
             marker("deterministic"),
-            "@warrant/1 effects= properties=deterministic"
+            "**Warrant:** `deterministic` <!-- warrant/2 -->"
         );
         assert_eq!(
             marker("pure, deterministic"),
-            "@warrant/1 effects= properties=deterministic,pure"
+            "**Warrant:** `deterministic, pure` <!-- warrant/2 -->"
         );
         assert_eq!(
             marker("effects(may_panic), deterministic"),
-            "@warrant/1 effects=may_panic properties=deterministic"
+            "**Warrant:** `deterministic, effects(may_panic)` <!-- warrant/2 -->"
         );
         assert_eq!(
             marker("deterministic, idempotent"),
-            "@warrant/1 effects= properties=deterministic,idempotent"
+            "**Warrant:** `deterministic, idempotent` <!-- warrant/2 -->"
         );
         assert_eq!(
             marker("pure, assert(deterministic)"),
-            "@warrant/1 effects= properties=deterministic,pure asserted=deterministic"
+            "**Warrant:** `pure, assert(deterministic)` <!-- warrant/2 -->"
         );
         assert_eq!(
             marker("assert(deterministic), effects(may_panic)"),
-            "@warrant/1 effects=may_panic properties=deterministic asserted=deterministic"
+            "**Warrant:** `assert(deterministic), effects(may_panic)` <!-- warrant/2 -->"
         );
         assert_eq!(
             marker("assert(deterministic), idempotent"),
-            "@warrant/1 effects= properties=deterministic,idempotent asserted=deterministic"
+            "**Warrant:** `idempotent, assert(deterministic)` <!-- warrant/2 -->"
         );
         // Printed back in the attribute's syntax, and read back the same.
         for (text, printed) in [

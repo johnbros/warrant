@@ -250,11 +250,30 @@ mod tests {
     fn rejects_a_second_claim() {
         assert!(!accepts(quote!(
             #[doc = ""]
-            #[doc = "@warrant/1 effects= properties=pure"]
+            #[doc = "**Warrant:** `pure` <!-- warrant/2 -->"]
+            fn f() {}
+        )));
+        // Wherever the first claim's marker ends up among the attributes.
+        assert!(!accepts(quote!(
+            /// Before.
+            #[doc = ""]
+            #[doc = "**Warrant:** `pure` <!-- warrant/2 -->"]
+            /// After.
+            fn f() {}
+        )));
+        // A look-alike is not read as claims, but it still blocks a second
+        // claim, as the lint stops at it too.
+        assert!(!accepts(quote!(
+            #[doc = "**Warrant:** `pure,deterministic` <!-- warrant/2 -->"]
             fn f() {}
         )));
         assert!(accepts(quote!(
-            #[doc = "Mentions @warrant/1 in passing."]
+            #[doc = "Mentions **Warrant:** `pure` in passing."]
+            fn f() {}
+        )));
+        // A version 1 marker is not a marker any more.
+        assert!(accepts(quote!(
+            #[doc = "@warrant/1 effects= properties=pure"]
             fn f() {}
         )));
     }

@@ -30,10 +30,17 @@
 //! claim against the code it describes is the lint's job.
 //!
 //! The marker is a `#[doc]` attribute placed after the item's own attributes,
-//! so it shows up as the last paragraph of the item's documentation. A doc
+//! so it shows up as the last paragraph of the item's documentation, written
+//! the way the claim was:
+//!
+//! > **Warrant:** `assert(idempotent), effects(fs)`
+//!
+//! The line ends with an HTML comment, `<!-- warrant/2 -->`, which the page
+//! does not show and which tells the lint which format it is reading. A doc
 //! attribute is the one free-text attribute stable Rust keeps through
 //! compilation and writes into crate metadata, which lets the lint read claims
-//! on functions from other crates without any build flags.
+//! on functions from other crates without any build flags. One consequence:
+//! a function with no docs of its own counts as documented for `missing_docs`.
 
 mod item;
 mod parse;

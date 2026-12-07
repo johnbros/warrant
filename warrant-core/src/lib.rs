@@ -10,8 +10,8 @@
 //! - The vocabulary: [`Effect`], [`Property`], [`Claims`].
 //! - The grammar claims are written in, as an attribute or as text:
 //!   [`ClaimsBuilder`], [`Claims::parse`].
-//! - The marker the macro leaves for the lint: [`Claims::to_marker`],
-//!   [`Claims::from_marker`].
+//! - The marker the macro leaves for the lint, a readable line at the end of
+//!   the function's docs: [`Claims::to_marker`], [`Claims::from_marker`].
 //! - Tables of claims for code without attributes: [`Table`].
 //! - Default claims for whole crates or modules: [`Defaults`].
 //! - The committed snapshot of every claim in a crate: [`Snapshot`].
@@ -335,29 +335,37 @@ impl fmt::Display for ClaimError {
 impl std::error::Error for ClaimError {}
 
 /// Why a marker string could not be decoded.
+///
+/// Only text that ends with the version tag (`<!-- warrant/2 -->`, see
+/// [`MARKER_TAG`]) is a marker at all; these are the ways such text can still
+/// fail to be one the macro wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkerError {
-    /// The marker was written by a version of Warrant this one cannot read.
+    /// The version tag names a format this version of Warrant cannot read.
     UnsupportedVersion(String),
-    /// A field was not `effects=` or `properties=`.
-    UnknownField(String),
-    /// An effect name is not in the vocabulary.
-    UnknownEffect(String),
-    /// A property name is not in the vocabulary.
-    UnknownProperty(String),
-    /// A property is listed under `asserted=` but not under `properties=`.
-    AssertedNotDeclared(Property),
+    /// The text before the tag is not ``**Warrant:** `<claims>` ``.
+    Malformed,
+    /// The claims between the backticks do not parse, or contradict each
+    /// other.
+    Claims(SyntaxError),
+    /// The claims parse, but the text is not exactly what
+    /// [`Claims::to_marker`] writes for them (spacing, order, a leading
+    /// space from a `///` comment). Holds the canonical spelling.
+    NotCanonical(String),
 }
 
 impl fmt::Display for MarkerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             MarkerError::UnsupportedVersion(v) => write!(f, "unsupported marker version `{v}`"),
-            MarkerError::UnknownField(x) => write!(f, "unknown marker field `{x}`"),
-            MarkerError::UnknownEffect(x) => write!(f, "unknown effect `{x}`"),
-            MarkerError::UnknownProperty(x) => write!(f, "unknown property `{x}`"),
-            MarkerError::AssertedNotDeclared(p) => {
-                write!(f, "`{p}` is asserted but not among the properties")
+            MarkerError::Malformed => write!(
+                f,
+                "the text before the version tag is not `{MARKER_LABEL}` and the claims in \
+                 backticks"
+            ),
+            MarkerError::Claims(error) => write!(f, "the marker's claims are invalid: {error}"),
+            MarkerError::NotCanonical(canonical) => {
+                write!(f, "the marker is not in canonical form, `{canonical}`")
             }
         }
     }
@@ -365,11 +373,20 @@ impl fmt::Display for MarkerError {
 
 impl std::error::Error for MarkerError {}
 
-/// Prefix that identifies a Warrant marker.
-pub const MARKER_PREFIX: &str = "@warrant/";
+/// The bold label that starts a marker, as rustdoc shows it.
+pub const MARKER_LABEL: &str = "**Warrant:**";
 
-/// Version of the marker format this crate writes.
-pub const MARKER_VERSION: &str = "1";
+/// Opening of the HTML comment at the end of a marker that carries the
+/// format's version. rustdoc passes it through to the page, where browsers
+/// hide it.
+pub const MARKER_TAG: &str = " <!-- warrant/";
+
+/// Closing of the version comment.
+pub const MARKER_TAG_END: &str = " -->";
+
+/// Version of the marker format this crate writes. Version `1` was a raw
+/// `@warrant/1 effects=… properties=…` line; it is not read any more.
+pub const MARKER_VERSION: &str = "2";
 
 impl Claims {
     /// Whether the function is declared `pure`.
@@ -668,13 +685,16 @@ impl Claims {
         Ok(())
     }
 
-    /// Encodes the claims as a marker string.
+    /// Encodes the claims as a marker: one line of Markdown that rustdoc
+    /// shows as a bold label and the claims in the attribute's own syntax
+    /// (their [`Display`](fmt::Display) form), followed by an HTML comment,
+    /// hidden on the page, that carries the format's version.
     ///
     /// The encoding is canonical: equal claims always give the same string,
-    /// whatever order they were written in. Asserted properties are listed
-    /// under `properties=` like any other, and again under a trailing
-    /// `asserted=`, which is left out when nothing is asserted, so a marker
-    /// without assertions reads as it did before assertions existed.
+    /// whatever order they were written in. It is meant for claims the
+    /// grammar accepts ([`Claims::parse`], which is everything
+    /// `#[warrant(...)]` can write); [`Claims::from_marker`] reads exactly
+    /// those back and rejects the string for any other value.
     ///
     /// ```
     /// use warrant_core::{Claims, Effect, Property};
@@ -685,80 +705,65 @@ impl Claims {
     /// claims.properties.insert(Property::Idempotent);
     /// assert_eq!(
     ///     claims.to_marker(),
-    ///     "@warrant/1 effects=db_write,network properties=idempotent"
+    ///     "**Warrant:** `idempotent, effects(db_write, network)` <!-- warrant/2 -->"
     /// );
     ///
     /// claims.asserted.insert(Property::Idempotent);
     /// assert_eq!(
     ///     claims.to_marker(),
-    ///     "@warrant/1 effects=db_write,network properties=idempotent asserted=idempotent"
+    ///     "**Warrant:** `assert(idempotent), effects(db_write, network)` <!-- warrant/2 -->"
     /// );
     /// ```
     pub fn to_marker(&self) -> String {
-        let effects: Vec<&str> = self.effects.iter().map(|e| e.name()).collect();
-        let properties: Vec<&str> = self.properties.iter().map(|p| p.name()).collect();
-        let mut marker = format!(
-            "{MARKER_PREFIX}{MARKER_VERSION} effects={} properties={}",
-            effects.join(","),
-            properties.join(",")
-        );
-        if !self.asserted.is_empty() {
-            let asserted: Vec<&str> = self.asserted.iter().map(|p| p.name()).collect();
-            marker.push_str(" asserted=");
-            marker.push_str(&asserted.join(","));
-        }
-        marker
+        format!("{MARKER_LABEL} `{self}`{MARKER_TAG}{MARKER_VERSION}{MARKER_TAG_END}")
     }
 
     /// Decodes a marker string.
     ///
-    /// Returns `None` if `text` is not a Warrant marker at all, so callers can
-    /// skip ordinary doc comments cheaply. Returns `Some(Err(_))` if it is a
-    /// marker but cannot be read.
+    /// Returns `None` if `text` is not a Warrant marker at all: it does not
+    /// end with a version tag, `<!-- warrant/… -->`. That is every ordinary
+    /// doc comment, and also a version 1 marker (`@warrant/1 …`), which is
+    /// no longer read. Returns `Some(Err(_))` for text that ends with the tag
+    /// but is not byte for byte what [`Claims::to_marker`] writes for the
+    /// claims it names: another version, another shape, claims that do not
+    /// parse or contradict each other, or a different spelling of valid
+    /// claims.
+    ///
+    /// ```
+    /// use warrant_core::{Claims, MarkerError};
+    ///
+    /// let claims = Claims::parse("pure, deterministic").unwrap();
+    /// let marker = "**Warrant:** `deterministic, pure` <!-- warrant/2 -->";
+    /// assert_eq!(claims.to_marker(), marker);
+    /// assert_eq!(Claims::from_marker(marker), Some(Ok(claims)));
+    ///
+    /// assert_eq!(Claims::from_marker("Returns the sum."), None);
+    /// assert!(matches!(
+    ///     Claims::from_marker("**Warrant:** `pure, deterministic` <!-- warrant/2 -->"),
+    ///     Some(Err(MarkerError::NotCanonical(_)))
+    /// ));
+    /// ```
     pub fn from_marker(text: &str) -> Option<Result<Claims, MarkerError>> {
-        let rest = text.trim().strip_prefix(MARKER_PREFIX)?;
-        Some(Self::decode(rest))
+        let (body, version) = text
+            .trim()
+            .strip_suffix(MARKER_TAG_END)?
+            .rsplit_once(MARKER_TAG)?;
+        Some(Self::decode(text, body, version))
     }
 
-    fn decode(rest: &str) -> Result<Claims, MarkerError> {
-        let mut fields = rest.split(' ');
-        let version = fields.next().unwrap_or_default();
+    fn decode(text: &str, body: &str, version: &str) -> Result<Claims, MarkerError> {
         if version != MARKER_VERSION {
             return Err(MarkerError::UnsupportedVersion(version.to_owned()));
         }
-        let mut claims = Claims::default();
-        for field in fields.filter(|f| !f.is_empty()) {
-            let (key, value) = field
-                .split_once('=')
-                .ok_or_else(|| MarkerError::UnknownField(field.to_owned()))?;
-            let names = value.split(',').filter(|n| !n.is_empty());
-            match key {
-                "effects" => {
-                    for name in names {
-                        let effect = Effect::from_name(name)
-                            .ok_or_else(|| MarkerError::UnknownEffect(name.to_owned()))?;
-                        claims.effects.insert(effect);
-                    }
-                }
-                "properties" | "asserted" => {
-                    let set = if key == "properties" {
-                        &mut claims.properties
-                    } else {
-                        &mut claims.asserted
-                    };
-                    for name in names {
-                        let property = Property::from_name(name)
-                            .ok_or_else(|| MarkerError::UnknownProperty(name.to_owned()))?;
-                        set.insert(property);
-                    }
-                }
-                _ => return Err(MarkerError::UnknownField(key.to_owned())),
-            }
-        }
-        // An asserted property is a declared one; listing it only under
-        // `asserted=` would be a second spelling of the same claims.
-        if let Some(&property) = claims.asserted.difference(&claims.properties).next() {
-            return Err(MarkerError::AssertedNotDeclared(property));
+        let claims = body
+            .strip_prefix(MARKER_LABEL)
+            .and_then(|rest| rest.strip_prefix(" `"))
+            .and_then(|rest| rest.strip_suffix('`'))
+            .ok_or(MarkerError::Malformed)?;
+        let claims = Claims::parse(claims).map_err(MarkerError::Claims)?;
+        let canonical = claims.to_marker();
+        if canonical != text {
+            return Err(MarkerError::NotCanonical(canonical));
         }
         Ok(claims)
     }
@@ -791,24 +796,45 @@ mod tests {
         claims
     }
 
+    /// Every shape of claims the grammar accepts: properties alone, with
+    /// effects, asserted, `deterministic` in each combination it allows.
+    fn every_shape() -> Vec<Claims> {
+        use Effect::*;
+        use Property::*;
+        vec![
+            claims(&[], &[Pure]),
+            claims(&[], &[Idempotent]),
+            claims(&[], &[Idempotent, Pure]),
+            claims(&[MayPanic], &[]),
+            claims(&[DbWrite], &[Idempotent]),
+            claims(&[Network, DbRead], &[]),
+            claims(&Effect::ALL, &[]),
+            claims(&Effect::ALL, &[Idempotent]),
+            asserting_idempotent(&[]),
+            asserting_idempotent(&[Fs]),
+            asserting_idempotent(&Effect::ALL),
+            claims(&[], &[Deterministic]),
+            claims(&[], &[Deterministic, Pure]),
+            claims(&[], &[Deterministic, Idempotent]),
+            claims(&[], &[Deterministic, Idempotent, Pure]),
+            claims(&[MayPanic], &[Deterministic]),
+            asserting_deterministic(&[], &[]),
+            asserting_deterministic(&[], &[Pure]),
+            asserting_deterministic(&[MayPanic], &[]),
+            asserting_deterministic(&[MayPanic], &[Idempotent]),
+        ]
+    }
+
     #[test]
     fn marker_round_trips() {
-        let cases = [
-            claims(&[], &[]),
-            claims(&[], &[Property::Pure]),
-            claims(&[Effect::DbWrite], &[Property::Idempotent]),
-            claims(&Effect::ALL, &[Property::Idempotent]),
-            asserting_idempotent(&[]),
-            asserting_idempotent(&[Effect::Fs]),
-            asserting_idempotent(&Effect::ALL),
-            claims(&[], &[Property::Deterministic]),
-            claims(&[], &[Property::Deterministic, Property::Pure]),
-            claims(&[Effect::MayPanic], &[Property::Deterministic]),
-            asserting_deterministic(&[], &[Property::Pure]),
-            asserting_deterministic(&[Effect::MayPanic], &[Property::Idempotent]),
-        ];
-        for case in cases {
+        for case in every_shape() {
+            assert_eq!(case.validate(), Ok(()), "{case:?}");
             let marker = case.to_marker();
+            assert_eq!(
+                marker,
+                format!("**Warrant:** `{case}` <!-- warrant/2 -->"),
+                "{case:?}"
+            );
             assert_eq!(Claims::from_marker(&marker), Some(Ok(case)), "{marker}");
         }
     }
@@ -820,27 +846,46 @@ mod tests {
         assert_eq!(a.to_marker(), b.to_marker());
         assert_eq!(
             a.to_marker(),
-            "@warrant/1 effects=db_read,network properties="
+            "**Warrant:** `effects(db_read, network)` <!-- warrant/2 -->"
         );
+        // No two shapes share a marker.
+        let markers: BTreeSet<String> = every_shape().iter().map(Claims::to_marker).collect();
+        assert_eq!(markers.len(), every_shape().len());
     }
 
     #[test]
-    fn asserted_part_is_written_only_when_something_is_asserted() {
-        // Markers without assertions are exactly what they were before.
-        assert_eq!(
-            claims(&[Effect::Fs], &[Property::Idempotent]).to_marker(),
-            "@warrant/1 effects=fs properties=idempotent"
-        );
+    fn three_markers() {
         assert_eq!(
             asserting_idempotent(&[Effect::Fs]).to_marker(),
-            "@warrant/1 effects=fs properties=idempotent asserted=idempotent"
+            "**Warrant:** `assert(idempotent), effects(fs)` <!-- warrant/2 -->"
         );
-        // An empty `asserted=` reads as no assertions, like an empty
-        // `effects=`; the writer never produces it.
         assert_eq!(
-            Claims::from_marker("@warrant/1 effects=fs properties=idempotent asserted="),
-            Some(Ok(claims(&[Effect::Fs], &[Property::Idempotent])))
+            claims(&[], &[Property::Deterministic, Property::Pure]).to_marker(),
+            "**Warrant:** `deterministic, pure` <!-- warrant/2 -->"
         );
+        assert_eq!(
+            claims(&[Effect::DbWrite], &[Property::Idempotent]).to_marker(),
+            "**Warrant:** `idempotent, effects(db_write)` <!-- warrant/2 -->"
+        );
+    }
+
+    /// Claims the grammar rejects still get a string, but it is not read
+    /// back as claims: the macro never writes one.
+    #[test]
+    fn invalid_claims_do_not_round_trip() {
+        assert_eq!(
+            claims(&[], &[]).to_marker(),
+            "**Warrant:** `` <!-- warrant/2 -->"
+        );
+        assert_eq!(
+            Claims::from_marker(&claims(&[], &[]).to_marker()),
+            Some(Err(MarkerError::Claims(SyntaxError::Empty)))
+        );
+        let contradiction = claims(&[Effect::Fs], &[Property::Pure]);
+        assert!(matches!(
+            Claims::from_marker(&contradiction.to_marker()),
+            Some(Err(MarkerError::Claims(SyntaxError::Contradiction(_))))
+        ));
     }
 
     #[test]
@@ -858,34 +903,73 @@ mod tests {
     fn ordinary_docs_are_not_markers() {
         assert_eq!(Claims::from_marker("Returns the user."), None);
         assert_eq!(Claims::from_marker(""), None);
+        assert_eq!(Claims::from_marker("**Warrant:** `pure`"), None);
+        assert_eq!(Claims::from_marker("Not <!-- a tag --> at all."), None);
+        assert_eq!(Claims::from_marker("<!-- warrant/2 --> first"), None);
+        // Version 1 is no longer read: a crate built by an old macro has no
+        // claims as far as this version is concerned.
+        assert_eq!(
+            Claims::from_marker("@warrant/1 effects= properties=pure"),
+            None
+        );
     }
 
     #[test]
-    fn bad_markers_are_errors() {
+    fn look_alikes_are_errors() {
+        let canonical = "**Warrant:** `deterministic, pure` <!-- warrant/2 -->";
+        let not_canonical = || Some(Err(MarkerError::NotCanonical(canonical.to_owned())));
+        // Valid claims, spelled differently.
+        for text in [
+            "**Warrant:** `pure, deterministic` <!-- warrant/2 -->",
+            "**Warrant:** `deterministic,pure` <!-- warrant/2 -->",
+            "**Warrant:** ` deterministic, pure ` <!-- warrant/2 -->",
+            // What `/// **Warrant:** ...` gives: a leading space.
+            " **Warrant:** `deterministic, pure` <!-- warrant/2 -->",
+            "**Warrant:** `deterministic, pure` <!-- warrant/2 -->\n",
+        ] {
+            assert_eq!(Claims::from_marker(text), not_canonical(), "{text:?}");
+        }
+        // The wrong shape before the tag.
+        for text in [
+            "**Warrant:**  `deterministic, pure` <!-- warrant/2 -->",
+            "**Warrant:** `deterministic, pure`  <!-- warrant/2 -->",
+            "**Warrant**: `deterministic, pure` <!-- warrant/2 -->",
+            "Warrant: `deterministic, pure` <!-- warrant/2 -->",
+            "**Warrant:** deterministic, pure <!-- warrant/2 -->",
+            "See below. <!-- warrant/2 -->",
+        ] {
+            assert_eq!(
+                Claims::from_marker(text),
+                Some(Err(MarkerError::Malformed)),
+                "{text:?}"
+            );
+        }
+        // Another version.
         assert_eq!(
-            Claims::from_marker("@warrant/2 effects="),
-            Some(Err(MarkerError::UnsupportedVersion("2".into())))
+            Claims::from_marker("**Warrant:** `deterministic, pure` <!-- warrant/3 -->"),
+            Some(Err(MarkerError::UnsupportedVersion("3".into())))
         );
         assert_eq!(
-            Claims::from_marker("@warrant/1 effects=teleport"),
-            Some(Err(MarkerError::UnknownEffect("teleport".into())))
+            Claims::from_marker("**Warrant:** `pure` <!-- warrant/1 -->"),
+            Some(Err(MarkerError::UnsupportedVersion("1".into())))
+        );
+        // Claims that do not parse.
+        assert_eq!(
+            Claims::from_marker("**Warrant:** `effects(teleport)` <!-- warrant/2 -->"),
+            Some(Err(MarkerError::Claims(SyntaxError::UnknownEffect(
+                "teleport".into()
+            ))))
         );
         assert_eq!(
-            Claims::from_marker("@warrant/1 properties=fast"),
-            Some(Err(MarkerError::UnknownProperty("fast".into())))
+            Claims::from_marker("**Warrant:** `fast` <!-- warrant/2 -->"),
+            Some(Err(MarkerError::Claims(SyntaxError::UnknownClaim(
+                "fast".into()
+            ))))
         );
-        assert_eq!(
-            Claims::from_marker("@warrant/1 cost=cheap"),
-            Some(Err(MarkerError::UnknownField("cost".into())))
-        );
-        assert_eq!(
-            Claims::from_marker("@warrant/1 effects=fs properties= asserted=idempotent"),
-            Some(Err(MarkerError::AssertedNotDeclared(Property::Idempotent)))
-        );
-        assert_eq!(
-            Claims::from_marker("@warrant/1 properties=idempotent asserted=fast"),
-            Some(Err(MarkerError::UnknownProperty("fast".into())))
-        );
+        assert!(matches!(
+            Claims::from_marker("**Warrant:** `pure, effects(fs)` <!-- warrant/2 -->"),
+            Some(Err(MarkerError::Claims(SyntaxError::Contradiction(_))))
+        ));
     }
 
     #[test]
@@ -1173,34 +1257,30 @@ mod tests {
     #[test]
     fn deterministic_markers() {
         use Property::*;
-        // Existing markers are unchanged; the new property sorts first.
         assert_eq!(
             claims(&[], &[Idempotent, Pure]).to_marker(),
-            "@warrant/1 effects= properties=idempotent,pure"
-        );
-        assert_eq!(
-            claims(&[], &[Deterministic, Pure]).to_marker(),
-            "@warrant/1 effects= properties=deterministic,pure"
+            "**Warrant:** `idempotent, pure` <!-- warrant/2 -->"
         );
         assert_eq!(
             asserting_deterministic(&[Effect::MayPanic], &[]).to_marker(),
-            "@warrant/1 effects=may_panic properties=deterministic asserted=deterministic"
+            "**Warrant:** `assert(deterministic), effects(may_panic)` <!-- warrant/2 -->"
         );
         assert_eq!(
             asserting_deterministic(&[], &[Pure]).to_marker(),
-            "@warrant/1 effects= properties=deterministic,pure asserted=deterministic"
+            "**Warrant:** `pure, assert(deterministic)` <!-- warrant/2 -->"
         );
+        // Asserting both is a contradiction the grammar rejects, so such a
+        // marker is never read back.
         let mut both = asserting_deterministic(&[], &[Idempotent]);
         both.asserted.insert(Idempotent);
         assert_eq!(
             both.to_marker(),
-            "@warrant/1 effects= properties=deterministic,idempotent \
-             asserted=deterministic,idempotent"
+            "**Warrant:** `assert(deterministic, idempotent)` <!-- warrant/2 -->"
         );
-        assert_eq!(
-            Claims::from_marker("@warrant/1 effects= properties=pure asserted=deterministic"),
-            Some(Err(MarkerError::AssertedNotDeclared(Deterministic)))
-        );
+        assert!(matches!(
+            Claims::from_marker(&both.to_marker()),
+            Some(Err(MarkerError::Claims(SyntaxError::Contradiction(_))))
+        ));
     }
 
     #[test]

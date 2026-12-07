@@ -242,5 +242,25 @@ note: `notify` is declared here
 LL | fn notify(id: u32) {
    | ^^^^^^^^^^^^^^^^^^
 
-error: aborting due to 18 previous errors; 3 warnings emitted
+error: `pure_calls_look_alikes` is declared `pure` but calls `hand_written_pure`, which has no `#[warrant]` claim
+  --> $DIR/fail.rs:186:5
+   |
+LL |     hand_written_pure() + old_marker()
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `hand_written_pure`
+   = help: otherwise, if `pure_calls_look_alikes` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `pure_calls_look_alikes` is declared `pure` but calls `old_marker`, which has no `#[warrant]` claim
+  --> $DIR/fail.rs:186:27
+   |
+LL |     hand_written_pure() + old_marker()
+   |                           ^^^^^^^^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `old_marker`
+   = help: otherwise, if `pure_calls_look_alikes` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: aborting due to 20 previous errors; 3 warnings emitted
 

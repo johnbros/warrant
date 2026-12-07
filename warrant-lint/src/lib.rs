@@ -5466,7 +5466,12 @@ fn bang_macro_call(mut span: Span) -> Option<Span> {
 }
 
 /// The claims declared on `def_id`, read from the marker `warrant-macros`
-/// leaves behind.
+/// leaves behind: the doc attribute that ends with `<!-- warrant/2 -->`,
+/// wherever it is among the item's attributes. The first doc attribute with
+/// such a tag decides; if it is not exactly what the macro writes (another
+/// version, a hand-written look-alike), the function has no claims and its
+/// callers report it as unknown, as for an old `@warrant/1` marker, which
+/// has no tag.
 fn claims_of(cx: &LateContext<'_>, def_id: DefId) -> Option<Claims> {
     // `get_all_attrs` is deprecated in favour of `find_attr!` for attributes
     // rustc parses itself. The marker is free text in a doc attribute, which

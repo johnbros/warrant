@@ -32,6 +32,8 @@ error: `display_name` is declared `pure` but calls `save_user`, which has effect
 note: `save_user` is declared here
 ```
 
+The macro leaves the function as written and adds the claim to its docs, where the lint reads it, also from other crates. rustdoc shows it as the last paragraph, **Warrant:** `effects(db_write)`. One side effect: a function with no docs of its own counts as documented for `missing_docs`. A crate built with a `warrant-macros` from before this format (a raw `@warrant/1 …` line) has no claims as far as the current lint is concerned; rebuild it.
+
 Claims:
 
 | Claim | Meaning |
