@@ -24,7 +24,8 @@ without being asked.
   exactly its `.stderr`. `config.rs` and `bad_config.rs` run with the
   `*.dylint.toml` next to them, through `ui_with_config`. Grouped by topic:
   plain calls (`pass`/`fail`), the standard library's claims table
-  (`std_*`), traits and impl conformance (`traits_*`), indirect calls,
+  (`std_*`), traits and impl conformance (`traits_*`; traits whose claims come
+  from the table in `traits_table_*`), indirect calls,
   closures, macros, FFI and `async` (`calls_*`), and the `deterministic`
   claim (`det_*`).
 - `fixtures/shop/`: a two-crate workspace that `warrant-lint/tests/shop.rs`
