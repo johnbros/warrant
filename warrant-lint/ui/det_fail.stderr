@@ -713,8 +713,23 @@ LL |     hasher.finish()
            "std::hash::DefaultHasher::finish" = "deterministic, pure"
    = help: if `default_hasher` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
+error: `unit_interval` is declared `deterministic` but calls `f64::clamp`, which is not
+  --> $DIR/det_fail.rs:393:5
+   |
+LL |     x.clamp(0.0, 1.0)
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `f64::clamp` is called with constant bounds that are in order and not NaN, so it can't panic; with a zero bound, the sign of a zero result may differ between runs
+   = note: the claims on `f64::clamp` come from the built-in table: `"f64::clamp" = "effects(may_panic)"`
+   = note: `f64::clamp` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `f64::clamp` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "f64::clamp" = "deterministic, effects(may_panic)"
+   = help: if `unit_interval` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
 error: `hashes_addresses` is declared `deterministic` but calls `pointer::hash`, which is not
-  --> $DIR/det_fail.rs:401:5
+  --> $DIR/det_fail.rs:408:5
    |
 LL |     (value as *const u32).hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -728,7 +743,7 @@ LL |     (value as *const u32).hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::ptr::NonNull::hash`, which is not
-  --> $DIR/det_fail.rs:402:5
+  --> $DIR/det_fail.rs:409:5
    |
 LL |     std::ptr::NonNull::from(value).hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -742,7 +757,7 @@ LL |     std::ptr::NonNull::from(value).hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `fn::hash`, which is not
-  --> $DIR/det_fail.rs:403:5
+  --> $DIR/det_fail.rs:410:5
    |
 LL |     f.hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^
@@ -756,7 +771,7 @@ LL |     f.hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::ptr::hash`, which is not
-  --> $DIR/det_fail.rs:404:5
+  --> $DIR/det_fail.rs:411:5
    |
 LL |     std::ptr::hash(value, &mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -770,7 +785,7 @@ LL |     std::ptr::hash(value, &mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::any::TypeId::hash`, which is not
-  --> $DIR/det_fail.rs:405:5
+  --> $DIR/det_fail.rs:412:5
    |
 LL |     ty.hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^
@@ -784,7 +799,7 @@ LL |     ty.hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::thread::ThreadId::hash`, which is not
-  --> $DIR/det_fail.rs:406:5
+  --> $DIR/det_fail.rs:413:5
    |
 LL |     thread.hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^^^
@@ -798,7 +813,7 @@ LL |     thread.hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::path::Path::hash`, which is not
-  --> $DIR/det_fail.rs:407:5
+  --> $DIR/det_fail.rs:414:5
    |
 LL |     path.hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^
@@ -812,7 +827,7 @@ LL |     path.hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `digest`, which may call `<*const u32 as std::hash::Hash>::hash`, which is not
-  --> $DIR/det_fail.rs:408:5
+  --> $DIR/det_fail.rs:415:5
    |
 LL |     digest(&(value as *const u32), &mut Fnv::default())
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -825,5 +840,5 @@ LL |     digest(&(value as *const u32), &mut Fnv::default())
            "pointer::hash" = "deterministic, pure"
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-error: aborting due to 58 previous errors; 2 warnings emitted
+error: aborting due to 59 previous errors; 2 warnings emitted
 

@@ -58,6 +58,7 @@
 #![feature(rustc_private)]
 #![warn(unused_extern_crates)]
 
+extern crate rustc_ast;
 extern crate rustc_errors;
 extern crate rustc_hir;
 extern crate rustc_lint;
@@ -645,8 +646,9 @@ impl Warrant {
             }
             return;
         }
-        let callee = self.resolve(cx, call.def_id, Some(call.args), call.self_type(cx));
-        check_call(cx, site, &callee, None);
+        let mut callee = self.resolve(cx, call.def_id, Some(call.args), call.self_type(cx));
+        let precondition = precondition_holds(cx, &call, &mut callee);
+        check_call(cx, site, &callee, precondition.as_deref());
 
         // Claims, from a table entry or a `#[warrant]`, vouch for the
         // function they name, not for functions handed to it:
@@ -2824,6 +2826,140 @@ fn crate_modules(tcx: TyCtxt<'_>, krate: &str, bin: bool) -> Vec<String> {
     modules
 }
 
+/// A number written as a constant in the code: a literal, a negated one, or
+/// a `const` item or associated constant (`u8::MAX`), evaluated.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Constant {
+    Signed(i128),
+    Unsigned(u128),
+    Float(f64),
+}
+
+/// The value of `expr` if it is a constant number of a primitive type
+/// (see [`Constant`]); `None` for anything else.
+fn constant<'tcx>(cx: &LateContext<'tcx>, expr: &Expr<'tcx>) -> Option<Constant> {
+    let tcx = cx.tcx;
+    let ty = cx.typeck_results().expr_ty(expr);
+    match expr.kind {
+        ExprKind::Lit(lit) => match lit.node {
+            rustc_ast::LitKind::Int(value, _) => match ty.kind() {
+                ty::Int(_) => i128::try_from(value.get()).ok().map(Constant::Signed),
+                ty::Uint(_) => Some(Constant::Unsigned(value.get())),
+                _ => None,
+            },
+            rustc_ast::LitKind::Float(symbol, _) => symbol
+                .as_str()
+                .replace('_', "")
+                .parse::<f64>()
+                .ok()
+                .map(Constant::Float),
+            _ => None,
+        },
+        ExprKind::Unary(UnOp::Neg, inner) => match constant(cx, inner)? {
+            Constant::Signed(value) => value.checked_neg().map(Constant::Signed),
+            Constant::Float(value) => Some(Constant::Float(-value)),
+            Constant::Unsigned(_) => None,
+        },
+        ExprKind::Path(ref qpath) => {
+            let Res::Def(DefKind::Const | DefKind::AssocConst, def_id) =
+                cx.qpath_res(qpath, expr.hir_id)
+            else {
+                return None;
+            };
+            if tcx.generics_of(def_id).count() != 0 {
+                return None;
+            }
+            let value = tcx.const_eval_poly(def_id).ok()?;
+            let mir::ConstValue::Scalar(mir::interpret::Scalar::Int(int)) = value else {
+                return None;
+            };
+            match *ty.kind() {
+                ty::Int(_) => Some(Constant::Signed(int.to_int(int.size()))),
+                ty::Uint(_) => Some(Constant::Unsigned(int.to_uint(int.size()))),
+                ty::Float(ty::FloatTy::F64) => Some(Constant::Float(f64::from_bits(int.to_u64()))),
+                ty::Float(ty::FloatTy::F32) => {
+                    Some(Constant::Float(f64::from(f32::from_bits(int.to_u32()))))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The one "precondition known to hold" case (#22 gaps follow-up,
+/// provisional): `clamp` with bounds written as constants. `f32::clamp`
+/// and `f64::clamp` panic only if `min > max` or a bound is NaN, and
+/// `Ord::clamp` only if `min > max`; with constant bounds that rule that out,
+/// the call can't panic, so `may_panic` is taken from `callee`'s claims.
+/// A float `clamp` is also `deterministic` when neither bound is zero: std
+/// says its only nondeterminism is the sign of a zero result when the
+/// inputs hold zeros of both signs, which takes a zero bound; the payload of
+/// a NaN it returns is the known hole every float operation has. Only
+/// `Ord::clamp` on integers is covered, whose `Ord` is std's.
+///
+/// Returns a note saying so, for diagnostics about the call, if it applies.
+fn precondition_holds<'tcx>(
+    cx: &LateContext<'tcx>,
+    call: &Call<'tcx>,
+    callee: &mut Callee<'_>,
+) -> Option<String> {
+    let tcx = cx.tcx;
+    let [_, min, max] = call.arg_exprs[..] else {
+        return None;
+    };
+    let float = if paths::function_path(tcx, call.def_id)
+        .is_some_and(|path| path == "f32::clamp" || path == "f64::clamp")
+    {
+        true
+    } else if tcx.def_path_str(call.def_id) == "std::cmp::Ord::clamp"
+        && matches!(call.args.type_at(0).kind(), ty::Int(_) | ty::Uint(_))
+    {
+        false
+    } else {
+        return None;
+    };
+    let (min, max) = (constant(cx, min)?, constant(cx, max)?);
+    let holds = match (min, max) {
+        (Constant::Float(min), Constant::Float(max)) => {
+            !min.is_nan() && !max.is_nan() && min <= max
+        }
+        (Constant::Signed(min), Constant::Signed(max)) => min <= max,
+        (Constant::Unsigned(min), Constant::Unsigned(max)) => min <= max,
+        _ => false,
+    };
+    let (claims, _) = callee.claims.as_mut()?;
+    if !holds || !claims.effects.contains(&Effect::MayPanic) {
+        return None;
+    }
+    let claims = claims.to_mut();
+    claims.effects.remove(&Effect::MayPanic);
+    if claims.effects.is_empty() {
+        claims.properties.insert(Property::Pure);
+    }
+    let nonzero = matches!((min, max), (Constant::Float(min), Constant::Float(max)) if min != 0.0 && max != 0.0);
+    let note = if float && nonzero {
+        claims.properties.insert(Property::Deterministic);
+        format!(
+            "`{}` is called with constant bounds that are in order, not NaN and not zero, so it \
+             can't panic, and its result is the same on every run",
+            callee.name
+        )
+    } else if float {
+        format!(
+            "`{}` is called with constant bounds that are in order and not NaN, so it can't \
+             panic; with a zero bound, the sign of a zero result may differ between runs",
+            callee.name
+        )
+    } else {
+        format!(
+            "`{}` is called with constant bounds that are in order, so it can't panic",
+            callee.name
+        )
+    };
+    Some(note)
+}
+
 /// The claims a function's body is checked against.
 struct Governing<'a> {
     claims: Claims,
@@ -3975,10 +4111,17 @@ fn check_deterministic(
     }
     let mut helps = Vec::new();
     match &callee.claims {
-        Some((_, Source::Table(_))) => {
+        Some((_, Source::Table(entries))) => {
             // The matched entry is cited above; an exact entry for this one
-            // function overrides it, whichever layer it came from.
-            let mut claims = callee_claims.clone();
+            // function overrides it, whichever layer it came from. It is
+            // built from the entries, not from what this call was given:
+            // a `clamp` whose precondition holds here lost its `may_panic`
+            // (see [`precondition_holds`]), which other calls still need.
+            let mut claims = entries
+                .iter()
+                .map(|entry| entry.claims.clone())
+                .reduce(|so_far, next| so_far.meet(&next))
+                .unwrap_or_else(|| callee_claims.clone());
             claims.properties.insert(Property::Deterministic);
             helps.push(format!(
                 "if `{name}` really is deterministic, say so in `dylint.toml`:\n\

@@ -385,6 +385,13 @@ fn default_hasher(value: u64) -> u64 {
     hasher.write_u64(value);
     hasher.finish()
 }
+// With a zero bound, a float's `clamp` can't panic but is not
+// `deterministic`: std says a zero result's sign is unspecified when the
+// inputs hold zeros of both signs.
+#[warrant(pure, deterministic)]
+fn unit_interval(x: f64) -> f64 {
+    x.clamp(0.0, 1.0)
+}
 
 // Values whose `Hash` feeds what differs between machines or runs:
 // addresses, a `TypeId`, a thread's id, a path.
@@ -409,6 +416,7 @@ fn hashes_addresses(
 }
 
 fn main() {
+    let _ = unit_interval(0.5);
     let _ = (clocked_digest(1), unclaimed_digest(1), stamps(Stamp(1)));
     let _ = (seeded(1), default_hasher(1));
     let _ = hashes_addresses(

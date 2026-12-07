@@ -933,7 +933,9 @@
 # an argument: `ilog*` on zero or a negative number, `isqrt` on a negative
 # number, `from_str_radix` on a radix outside 2..=36, `clamp` when min > max.
 # `clamp` is `Ord::clamp`, whose entry says so and combines with `"i64::*"`
-# and the rest (#17), as for every `Ord` type below.
+# and the rest (#17), as for every `Ord` type below. Called on an integer
+# with constant bounds in order, the lint drops its `may_panic` (the one
+# "precondition known to hold" case, #22 gaps follow-up; see DESIGN.md).
 "i8::*" = "pure, deterministic"
 "i8::from_str_radix" = "deterministic, effects(may_panic)"
 "i8::ilog" = "deterministic, effects(may_panic)"
@@ -1031,7 +1033,10 @@
 #     `clamp_magnitude` and `clamp_to`: given `0.0` and `-0.0`, "either input
 #     may be returned non-deterministically", and the sign of a zero shows in
 #     `1.0 / x`, `atan2` and `to_bits` (compare with `<` instead, or use
-#     `maximum`/`minimum`). And the `algebraic_*` operations, which "are
+#     `maximum`/`minimum`). `clamp` called with constant bounds in order,
+#     not NaN, drops its `may_panic` in the lint, and with neither bound
+#     zero is `deterministic` (std: a zero result's sign varies only when
+#     the inputs hold zeros of both signs). And the `algebraic_*` operations, which "are
 #     non-deterministic".
 #   - NaN: std does not fix the sign or payload of a NaN an arithmetic
 #     operation returns, so code that reads a NaN's bits (`to_bits`,

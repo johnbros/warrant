@@ -162,9 +162,11 @@ struct Percent(u32);
 
 impl fmt::Display for Percent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `clamp` panics only if min > max, and the bounds are constants.
+        // `clamp` panics only if min > max. The bound is a local, not a
+        // constant, so the lint can't see that it never is: allowed here.
+        let limit = 100;
         #[cfg_attr(dylint_lib = "warrant_lint", allow(warrant_effects))]
-        let shown = self.0.clamp(0, 100);
+        let shown = self.0.clamp(0, limit);
         write!(f, "{shown}%")
     }
 }

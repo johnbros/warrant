@@ -307,6 +307,25 @@ fn os_values(
 fn give_to_root(file: &std::fs::File) -> std::io::Result<()> {
     std::os::unix::fs::fchown(file, Some(0), None)
 }
+// `clamp` with constant bounds in order can't panic (#22 gaps follow-up):
+// the one "precondition known to hold" case. On integers it is then `pure,
+// deterministic`; on floats `pure`, and `deterministic` too when neither
+// bound is zero (std: only a zero result among zeros of both signs may
+// differ). Bounds may be literals, negated literals or constants.
+const PERCENT: u32 = 100;
+
+#[warrant(pure, deterministic)]
+fn clamped(x: i64, n: u32, b: u8, f: f64, g: f32) -> f64 {
+    let i = x.clamp(-10, 10) + Ord::clamp(x, i64::MIN, 0);
+    let p = n.clamp(0, PERCENT) + u32::from(b.clamp(1, u8::MAX));
+    let r = f.clamp(-1.5, 2.0) + f64::from(g.clamp(0.5, f32::MAX)) + f.clamp(f64::MIN, 1e3);
+    i as f64 + f64::from(p) + r
+}
+
+#[warrant(pure)]
+fn clamped_to_zero(f: f64) -> f64 {
+    f.clamp(0.0, 1.0)
+}
 
 // `write!` into a `&mut [u8]` or a `Cursor` (#22): `pure`, but not
 // `deterministic`, since formatting is not.
@@ -321,6 +340,7 @@ fn formats_in_memory(n: u32) -> Vec<u8> {
 }
 
 fn main() {
+    let _ = clamped(1, 2, 3, 0.5, 0.5) + clamped_to_zero(0.5);
     let _ = formats_in_memory(1);
     let items = vec![Item {
         name: " A ".into(),

@@ -487,6 +487,13 @@ fn std_digest(key: &Key) -> u64 {
     key.hash(&mut hasher);
     hasher.finish()
 }
+// A float's `clamp` with constant non-zero bounds in order is
+// `deterministic` (#22 gaps follow-up): it can't panic, and std says its only
+// nondeterminism is a zero's sign, which takes a zero bound.
+#[warrant(pure, deterministic)]
+fn bounded_gain(gain: f64) -> f64 {
+    gain.clamp(0.25, 4.0)
+}
 
 // `write` is `DefaultHasher`'s own; a default method such as `write_u64`
 // reaches its whole `Hasher` impl, `finish` included (see `det_fail.rs`).
@@ -497,6 +504,7 @@ fn feed(hasher: &mut std::hash::DefaultHasher, key: &Key) {
 }
 
 fn main() {
+    let _ = bounded_gain(1.0);
     let key = Key {
         id: 1,
         name: String::from("a"),
