@@ -1,4 +1,4 @@
-# warrant claims v1: crate `app` (bin). Written by warrant-lint; do not edit.
+# warrant claims v2: crate `app` (bin). Written by warrant-lint; do not edit.
 audit::append = effects(fs)
 cart_total = pure
 checkout = effects(db_read, db_write)

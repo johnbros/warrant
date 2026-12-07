@@ -1,6 +1,12 @@
-# warrant claims v1: crate `store` (lib). Written by warrant-lint; do not edit.
+# warrant claims v2: crate `store` (lib). Written by warrant-lint; do not edit.
 <cart::Cart as std::default::Default>::default = pure
 <log::LogLines as std::iter::Iterator>::next = effects(fs)
+<std::vec::Vec<units::Qty<_>> as units::Unit>::unit = deterministic, pure
+<units::Cents as std::convert::From<u32>>::from = deterministic, pure
+<units::Cents as std::convert::From<u64>>::from = deterministic, pure
+<units::Prices as std::iter::Iterator>::next = deterministic, pure
+<units::Qty<u32> as units::Unit>::unit = deterministic, pure
+<units::Qty<u64> as units::Unit>::unit = deterministic, pure
 cart::Cart::add = pure
 cart::Cart::new = deterministic, pure
 cart::Cart::priciest = pure
@@ -15,3 +21,8 @@ pricing::apply_discount = pure
 pricing::format_price = pure
 pricing::line_price = deterministic, pure
 pricing::quote = effects(db_read)
+units::Prices::over = deterministic, pure
+units::Prices::remaining = deterministic, pure
+units::Qty::<u8>::small = deterministic, pure
+units::Qty::get = deterministic, pure
+units::Unit::unit = deterministic, pure

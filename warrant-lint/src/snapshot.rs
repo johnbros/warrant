@@ -13,8 +13,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use rustc_hir::def::DefKind;
+use rustc_hir::def_id::DefId;
 use rustc_lint::LateContext;
 use rustc_middle::ty::print::with_no_trimmed_paths;
+use rustc_middle::ty::{
+    self, GenericArg, GenericArgKind, Ty, TyCtxt, TypeFoldable, TypeFolder, TypeSuperFoldable,
+};
 use rustc_structures::CrateType;
 use warrant_core::Snapshot;
 
@@ -46,17 +50,14 @@ pub fn write(cx: &LateContext<'_>, dir: &str) {
             continue;
         }
         if let Some(claims) = claims_of(cx, def_id) {
-            // Untrimmed, so a path does not change when an unrelated item
-            // with the same name appears elsewhere in the crate graph.
-            let path = with_no_trimmed_paths!(tcx.def_path_str(def_id));
-            snapshot.add(path, &claims);
+            snapshot.add(snapshot_path(tcx, def_id), &claims);
         }
     }
     for path in snapshot.duplicate_paths() {
         tcx.dcx().warn(format!(
             "warrant_lint: more than one function in this crate prints as `{path}` (say, two \
-             functions of that name in different blocks of one function), so their lines in the \
-             claims snapshot can't be told apart"
+             functions of that name in different blocks of one function, or two impls that \
+             differ only in lifetimes), so their lines in the claims snapshot can't be told apart"
         ));
     }
 
@@ -135,6 +136,122 @@ fn write_if_changed(file: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&temp, file).inspect_err(|_| {
         let _ = std::fs::remove_file(&temp);
     })
+}
+
+/// The path a function's line in the snapshot starts with (#21). It names
+/// the function, and changes only when the function meant changes:
+///
+/// - A function that is not in an impl is printed as rustc prints its
+///   definition path (`db::save_order`, `orders::Notifier::notify`).
+/// - A method in an inherent impl is the type's path and the method's name,
+///   `db::Stream::next`, with no generic arguments, unless one of them is a
+///   concrete type (`impl W<u32>`), which tells it apart from the same
+///   method in `impl W<u64>`: then `W::<u32>::get`.
+/// - A method in a trait impl is `<Type as Trait>::method`, the type and the
+///   trait printed the same way: bare when every argument is one of the
+///   impl's own parameters (`impl<'a, T> Iterator for Stream<'a, T>` gives
+///   `<db::Stream as std::iter::Iterator>::next`), otherwise with their
+///   arguments (`<W<u32> as Tr>::m`, `<X as std::convert::From<A>>::from`).
+///
+/// Lifetimes are never printed, and an impl's parameter, where arguments are
+/// printed, is `_` (`<Wrapper<std::vec::Vec<_>> as Tr>::m`), so adding,
+/// removing, renaming or eliding a lifetime or renaming a parameter changes
+/// no line. Two impls coherence accepts never print the same, except ones
+/// that differ only in lifetimes (`impl Tr for fn(&u8)` beside
+/// `impl<'a> Tr for fn(&'a u8)`) or that overlap under `specialization`;
+/// [`Snapshot::duplicate_paths`] catches those, and functions of one name
+/// in different blocks of one function.
+pub fn snapshot_path(tcx: TyCtxt<'_>, def_id: DefId) -> String {
+    // Untrimmed, so a path does not change when an unrelated item with the
+    // same name appears elsewhere in the crate graph.
+    with_no_trimmed_paths!({
+        let Some(impl_id) = tcx.impl_of_assoc(def_id) else {
+            return tcx.def_path_str(def_id);
+        };
+        let name = tcx.item_name(def_id);
+        let self_ty = tcx.type_of(impl_id).instantiate_identity().skip_norm_wip();
+        match tcx.impl_opt_trait_ref(impl_id) {
+            Some(trait_ref) => {
+                let trait_ref = trait_ref.instantiate_identity().skip_norm_wip();
+                let self_ty = match *self_ty.kind() {
+                    ty::Adt(adt, args) => path_with_args(tcx, adt.did(), args, false),
+                    _ => holes(tcx, self_ty).to_string(),
+                };
+                let trait_path = path_with_args(tcx, trait_ref.def_id, trait_ref.args, false);
+                format!("<{self_ty} as {trait_path}>::{name}")
+            }
+            None => match *self_ty.kind() {
+                ty::Adt(adt, args) => {
+                    format!("{}::{name}", path_with_args(tcx, adt.did(), args, true))
+                }
+                _ => format!("<{}>::{name}", holes(tcx, self_ty)),
+            },
+        }
+    })
+}
+
+/// `def_id`'s path (a type's or a trait's), followed by its own arguments
+/// in `args` (not `Self`, nor trailing ones left at their defaults, such as
+/// `Vec`'s allocator), unless each is a parameter of the impl or a lifetime,
+/// which is never printed; with `::` before them when `turbofish`.
+fn path_with_args<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def_id: DefId,
+    args: &[GenericArg<'tcx>],
+    turbofish: bool,
+) -> String {
+    let path = tcx.def_path_str(def_id);
+    let shown: Vec<GenericArg<'tcx>> = tcx
+        .generics_of(def_id)
+        .own_args_no_defaults(tcx, args)
+        .iter()
+        .copied()
+        .filter(|arg| !matches!(arg.kind(), GenericArgKind::Lifetime(_)))
+        .collect();
+    let only_parameters = shown.iter().all(|arg| match arg.kind() {
+        GenericArgKind::Type(ty) => matches!(ty.kind(), ty::Param(_)),
+        GenericArgKind::Const(ct) => matches!(ct.kind(), ty::ConstKind::Param(_)),
+        GenericArgKind::Lifetime(_) => true,
+    });
+    if only_parameters {
+        return path;
+    }
+    let shown: Vec<String> = shown
+        .into_iter()
+        .map(|arg| holes(tcx, arg).to_string())
+        .collect();
+    let colons = if turbofish { "::" } else { "" };
+    format!("{path}{colons}<{}>", shown.join(", "))
+}
+
+/// `value` with its lifetimes erased, so they are not printed, and the
+/// impl's parameters replaced by holes, printed as `_`.
+fn holes<'tcx, T: TypeFoldable<TyCtxt<'tcx>>>(tcx: TyCtxt<'tcx>, value: T) -> T {
+    struct Holes<'tcx>(TyCtxt<'tcx>);
+    impl<'tcx> TypeFolder<TyCtxt<'tcx>> for Holes<'tcx> {
+        fn cx(&self) -> TyCtxt<'tcx> {
+            self.0
+        }
+        fn fold_ty(&mut self, ty: Ty<'tcx>) -> Ty<'tcx> {
+            match ty.kind() {
+                ty::Param(_) => Ty::new_var(self.0, ty::TyVid::from_u32(0)),
+                _ => ty.super_fold_with(self),
+            }
+        }
+        fn fold_const(&mut self, ct: ty::Const<'tcx>) -> ty::Const<'tcx> {
+            match ct.kind() {
+                ty::ConstKind::Param(_) => ty::Const::new(
+                    self.0,
+                    ty::ConstKind::Infer(ty::InferConst::Var(ty::ConstVid::from_u32(0))),
+                ),
+                _ => ct.super_fold_with(self),
+            }
+        }
+        fn fold_region(&mut self, _: ty::Region<'tcx>) -> ty::Region<'tcx> {
+            self.0.lifetimes.re_erased
+        }
+    }
+    value.fold_with(&mut Holes(tcx))
 }
 
 /// Removes `file` if it exists: a crate that no longer declares any claims

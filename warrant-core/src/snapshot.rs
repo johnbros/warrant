@@ -2,7 +2,7 @@
 //! written to a file that is committed with the code (#13, provisional).
 //!
 //! ```text
-//! # warrant claims v1: crate `store` (lib). Written by warrant-lint; do not edit.
+//! # warrant claims v2: crate `store` (lib). Written by warrant-lint; do not edit.
 //! cart::Cart::add = pure
 //! db::export_prices = assert(idempotent), effects(fs)
 //! ```
@@ -16,7 +16,7 @@ use crate::Claims;
 
 /// The version in a snapshot's first line. Bump it when the line format
 /// changes in a way a reader could misread.
-pub const SNAPSHOT_VERSION: u32 = 1;
+pub const SNAPSHOT_VERSION: u32 = 2;
 
 /// The separator between a function's path and its claims. Claims never
 /// contain `=`, so a reader splits a line at its last ` = `.
@@ -105,7 +105,7 @@ mod tests {
     fn renders_a_header_then_sorted_lines_in_attribute_syntax() {
         assert_eq!(
             sample().render("store", "lib"),
-            "# warrant claims v1: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v2: crate `store` (lib). Written by warrant-lint; do not edit.\n\
              <cart::Cart as std::default::Default>::default = pure\n\
              cart::Cart::add = pure\n\
              db::export_prices = assert(idempotent), effects(fs)\n\
@@ -134,7 +134,7 @@ mod tests {
         snapshot.add("sim::hash", &claims("assert(deterministic), pure"));
         assert_eq!(
             snapshot.render("sim", "lib"),
-            "# warrant claims v1: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v2: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              sim::hash = pure, assert(deterministic)\n\
              sim::sorted_ids = assert(deterministic), effects(may_panic)\n\
              sim::step = deterministic, pure\n"
@@ -158,7 +158,7 @@ mod tests {
     fn empty_snapshot_is_only_the_header() {
         assert_eq!(
             Snapshot::new().render("app", "bin"),
-            "# warrant claims v1: crate `app` (bin). Written by warrant-lint; do not edit.\n"
+            "# warrant claims v2: crate `app` (bin). Written by warrant-lint; do not edit.\n"
         );
     }
 
@@ -206,12 +206,50 @@ mod tests {
         assert_eq!(snapshot.duplicate_paths(), ["outer::inner"]);
         assert_eq!(
             snapshot.render("c", "lib"),
-            "# warrant claims v1: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v2: crate `c` (lib). Written by warrant-lint; do not edit.\n\
              other = pure\n\
              outer::inner = effects(fs)\n\
              outer::inner = pure\n\
              outer::inner = pure\n"
         );
+    }
+
+    /// Impl paths as the lint prints them (#21): no lifetimes, arguments
+    /// only where they tell impls apart, the impl's parameters as `_`. They
+    /// sort with the other lines and split back like them.
+    #[test]
+    fn impl_paths_with_arguments_sort_and_split_back() {
+        let mut snapshot = Snapshot::new();
+        snapshot.add("units::Prices::over", &claims("pure"));
+        snapshot.add(
+            "<units::Cents as std::convert::From<u64>>::from",
+            &claims("pure"),
+        );
+        snapshot.add(
+            "<units::Cents as std::convert::From<u32>>::from",
+            &claims("pure"),
+        );
+        snapshot.add(
+            "<std::vec::Vec<units::Qty<_>> as units::Unit>::unit",
+            &claims("pure"),
+        );
+        snapshot.add("units::Qty::<u8>::small", &claims("pure"));
+        let text = snapshot.render("store", "lib");
+        assert_eq!(
+            text,
+            "# warrant claims v2: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+             <std::vec::Vec<units::Qty<_>> as units::Unit>::unit = pure\n\
+             <units::Cents as std::convert::From<u32>>::from = pure\n\
+             <units::Cents as std::convert::From<u64>>::from = pure\n\
+             units::Prices::over = pure\n\
+             units::Qty::<u8>::small = pure\n"
+        );
+        assert!(snapshot.duplicate_paths().is_empty());
+        for line in text.lines().skip(1) {
+            let (path, rest) = line.rsplit_once(SNAPSHOT_SEPARATOR).unwrap();
+            assert!(!path.contains(SNAPSHOT_SEPARATOR), "{line}");
+            assert_eq!(rest, "pure");
+        }
     }
 
     #[test]
