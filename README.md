@@ -217,6 +217,30 @@ fn replay(id: u32) {
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values(any()))'] }
 ```
 
+### A default claim for a whole crate or module
+
+For a crate that must be `deterministic` throughout (a game's simulation, say), annotating every function is noise, and a function written without the attribute escapes: nothing checks it unless something with a claim calls it. Give the crate, or a module, a default in `dylint.toml` instead (provisional, #23):
+
+```toml
+[warrant_lint.default]
+"sim" = "pure, deterministic"   # the crate `sim` and every module in it
+"sim::render" = "pure"          # a more specific default wins
+```
+
+- Every function, method and trait impl method in a covered module that has no `#[warrant]` of its own is checked exactly as if it carried the default, and calls to it see that claim. A key is a crate's name, as rustc spells it (`my_game`, with an underscore), or a path to a module in it, never with `::*`. The value is a claim in the attribute's grammar; `assert(...)` is rejected, since a default is always checked.
+- **Exceptions are explicit**: a function's own `#[warrant(...)]` always wins, weaker (`#[warrant(effects(console))] fn debug_dump`) or stronger. An error from the default says where it came from and how to make one:
+
+  ```text
+  error: `world::wobble` is held to `deterministic` by default but calls `f64::sin`, which is not
+    = note: `world::wobble` has no `#[warrant]`, so it is checked against the default for `sim` in `dylint.toml`: `pure, deterministic`
+    = help: to make an exception, give `world::wobble` its own `#[warrant(...)]`
+  ```
+- **Across crates**: every crate in the workspace reads the same `dylint.toml`, so code in `app` that calls `sim::step` sees the default, which `sim::step`'s body was checked against when `sim` was linted. `[warrant_lint.claims]` entries don't apply to functions a default covers, in any crate (they are for code you can't annotate).
+- **Traits**: a hand-written impl in a covered module is held to the default, with errors (an `impl Display` that formats is not `deterministic`). If the trait method has its own `#[warrant]`, impls are held to that instead, as before. A trait in a covered module with no `#[warrant]` has the default as its contract, for its impls in every crate.
+- **Derives are exempt**: `#[derive(...)]` output (std's or another crate's) can't carry a `#[warrant]`, and a derived `Debug` is never `deterministic`, so derived impls keep the rules for unannotated impls above. Code that calls them is still checked: `format!("{p:?}")` in a covered function is an error there.
+- Not covered: functions in `extern` blocks, `const`/`static` items, and build scripts. `main` and `const fn` are functions like any other. A `--tests` build checks nothing against a default (the normal build checks every covered function), so tests and `#[cfg(test)]` code are not held to it.
+- The [snapshot](#a-snapshot-of-every-claim) lists each default that covers the crate in its header, and only functions with their own `#[warrant]` as lines, so adding or removing a default changes the header and an exception shows up as one new line.
+
 ## Declaring effects for code you don't own
 
 Functions in other crates can't carry your `#[warrant]` attributes. Declare their claims in a `dylint.toml` at your workspace root, in the same syntax as the attribute:
@@ -257,7 +281,7 @@ snapshot = "warrant"   # a directory, relative to the workspace root
 Each run of `cargo dylint` then writes one file per crate, `warrant/<crate>.lib.claims` or `warrant/<crate>.bin.claims`, listing every function in that crate with a `#[warrant]` (private ones, trait methods and impl methods included), one line each, sorted, in the attribute's own syntax. Commit the files like `Cargo.lock`:
 
 ```text
-# warrant claims v2: crate `store` (lib). Written by warrant-lint; do not edit.
+# warrant claims v3: crate `store` (lib). Written by warrant-lint; do not edit.
 <cart::Cart as std::default::Default>::default = pure
 <units::Cents as std::convert::From<u32>>::from = deterministic, pure
 <units::Prices as std::iter::Iterator>::next = deterministic, pure
@@ -281,9 +305,20 @@ test -z "$(git status --porcelain -- warrant/)"   # also fails on a new crate's 
 
 A reviewer reads the snapshot's diff instead of hunting for `#[warrant]` changes in the code diff.
 
+A crate covered by a [default](#a-default-claim-for-a-whole-crate-or-module) lists it after the first line; functions the default covers have no line, so only exceptions do:
+
+```text
+# warrant claims v3: crate `sim` (lib). Written by warrant-lint; do not edit.
+# default `sim` = deterministic, pure
+# default `sim::render` = pure
+trace = effects(console)
+```
+
+The format went from `v2` to `v3` when default lines were added (#23), so every file's first line changed once.
+
 Known limits: cargo does not recheck a crate that has not changed, so a deleted or hand-edited snapshot file is only rewritten the next time that crate is checked (`touch` a source file, or start clean, as CI does); a crate removed from the workspace leaves its file behind; the snapshot reflects the features and targets `cargo dylint` checked (`--tests` builds are skipped, so claims in `#[cfg(test)]` code are not listed); two binaries with the same name in different packages would share one file. If two functions in one crate print the same path (two `fn inner` in different blocks of one function, or two impls that differ only in lifetimes, such as `impl Tr for fn(&u8)` beside `impl<'a> Tr for fn(&'a u8)`), both lines are written and the lint warns that they can't be told apart.
 
-[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, a `deterministic` function called from a `deterministic` one in another crate, an asserted `idempotent` called from another crate, an iterator whose `next` claims `effects(fs)` iterated from another crate, types whose snapshot lines show how paths are printed (a lifetime parameter, generic impls), a `dylint.toml` entry, an entry for a method a proc-macro derive generates in `app` (the `labels` crate), a function passed to another crate's higher-order function, an `allow` at one call site, and an unknown callee from another crate, which is an error in a `pure` function and a warning in one with only `effects(...)`, and its committed claims snapshot in [`fixtures/shop/warrant/`](fixtures/shop/warrant/).
+[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, a `deterministic` function called from a `deterministic` one in another crate, an asserted `idempotent` called from another crate, an iterator whose `next` claims `effects(fs)` iterated from another crate, types whose snapshot lines show how paths are printed (a lifetime parameter, generic impls), a `dylint.toml` entry, an entry for a method a proc-macro derive generates in `app` (the `labels` crate), a function passed to another crate's higher-order function, an `allow` at one call site, an unknown callee from another crate, which is an error in a `pure` function and a warning in one with only `effects(...)`, a crate (`sim`) checked against a default claim and called from `app`, and its committed claims snapshot in [`fixtures/shop/warrant/`](fixtures/shop/warrant/).
 
 ## Layout
 
