@@ -1,0 +1,94 @@
+// Destructors that the claims allow, and values that are not dropped.
+
+use warrant_macros::warrant;
+
+/// Flushes a log file when it goes out of scope.
+struct Guard(u32);
+
+impl Drop for Guard {
+    #[warrant(effects(fs))]
+    fn drop(&mut self) {
+        let _ = std::fs::write("guard.log", self.0.to_string());
+    }
+}
+
+#[warrant(pure)]
+fn guard(id: u32) -> Guard {
+    Guard(id)
+}
+
+// A function whose claim allows the destructor's effect.
+#[warrant(effects(fs))]
+fn scope_end(id: u32) -> u32 {
+    let g = guard(id);
+    g.0 + 1
+}
+
+// Returned rather than dropped.
+#[warrant(pure)]
+fn handed_back(id: u32) -> Guard {
+    let g = guard(id);
+    g
+}
+
+// Kept in the caller's vector, not dropped here.
+#[warrant(pure)]
+fn stored(all: &mut Vec<Guard>, id: u32) {
+    all.push(guard(id));
+}
+
+// Forgotten: no destructor runs.
+#[warrant(pure)]
+fn forgotten(g: Guard) {
+    std::mem::forget(g);
+}
+
+// Borrowed, not owned: the caller drops it.
+#[warrant(pure)]
+fn borrowed(g: &Guard) -> u32 {
+    g.0
+}
+
+// A memory-only destructor in `pure, deterministic` code, hand-written with
+// no claim: it keeps to the table's `pure, deterministic` for `Drop::drop`.
+struct Pool(Vec<u32>);
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
+#[warrant(pure, deterministic)]
+fn pooled(n: u32) -> usize {
+    let pool = Pool(vec![n]);
+    let boxed: Box<Pool> = Box::new(Pool(Vec::new()));
+    pool.0.len() + boxed.0.len()
+}
+
+// Std's own destructors free memory: strings, collections, `Rc`, locks.
+#[warrant(pure, deterministic)]
+fn std_values(words: &[&str]) -> usize {
+    let joined: String = words.concat();
+    let list: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+    let shared = std::rc::Rc::new(list.clone());
+    joined.len() + list.len() + shared.len()
+}
+
+// A file opened and closed in a function whose claim says `fs`.
+#[warrant(effects(fs))]
+fn reads(path: &str) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
+fn main() {
+    let _ = scope_end(1);
+    let _ = handed_back(1);
+    let mut all = Vec::new();
+    stored(&mut all, 1);
+    forgotten(guard(1));
+    let _ = borrowed(&guard(1));
+    let _ = pooled(1);
+    let _ = std_values(&["a"]);
+    let _ = reads("Cargo.toml");
+}

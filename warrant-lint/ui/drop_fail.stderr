@@ -1,0 +1,238 @@
+error: `scope_end` is declared `pure` but drops a value of type `Guard`, running `<Guard as std::ops::Drop>::drop`, which has effect `fs`
+  --> $DIR/drop_fail.rs:31:9
+   |
+LL |     let g = guard(id);
+   |         ^
+   |
+note: `<Guard as std::ops::Drop>::drop` is declared here
+  --> $DIR/drop_fail.rs:18:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Guard` is dropped in `scope_end`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = help: if `scope_end` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `in_vec` is declared `pure` but drops a value of type `std::vec::Vec<Guard>`, running `<Guard as std::ops::Drop>::drop`, which has effect `fs`
+  --> $DIR/drop_fail.rs:38:9
+   |
+LL |     let all: Vec<Guard> = ids.iter().map(|id| guard(*id)).collect();
+   |         ^^^
+   |
+note: `<Guard as std::ops::Drop>::drop` is declared here
+  --> $DIR/drop_fail.rs:18:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   = note: a value of type `std::vec::Vec<Guard>` is dropped in `in_vec`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = note: dropping a `std::vec::Vec<Guard>` drops the `Guard` in it, which runs `<Guard as std::ops::Drop>::drop`
+   = help: if `in_vec` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: `in_option` is declared `pure` but drops a value of type `std::option::Option<Guard>`, running `<Guard as std::ops::Drop>::drop`, which has effect `fs`
+  --> $DIR/drop_fail.rs:44:9
+   |
+LL |     let first: Option<Guard> = ids.first().map(|id| guard(*id));
+   |         ^^^^^
+   |
+note: `<Guard as std::ops::Drop>::drop` is declared here
+  --> $DIR/drop_fail.rs:18:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   = note: a value of type `std::option::Option<Guard>` is dropped in `in_option`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = note: dropping a `std::option::Option<Guard>` drops the `Guard` in it, which runs `<Guard as std::ops::Drop>::drop`
+   = help: if `in_option` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: `twice` is declared `pure` but drops a value of type `Guard`, running `<Guard as std::ops::Drop>::drop`, which has effect `fs`
+  --> $DIR/drop_fail.rs:52:9
+   |
+LL |     let a = guard(id);
+   |         ^
+   |
+note: `<Guard as std::ops::Drop>::drop` is declared here
+  --> $DIR/drop_fail.rs:18:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Guard` is dropped in `twice`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = help: if `twice` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: `by_mem_drop` is declared `pure` but passes a value of type `Guard` to `std::mem::drop`, which may drop it, running `<Guard as std::ops::Drop>::drop`, which has effect `fs`
+  --> $DIR/drop_fail.rs:60:5
+   |
+LL |     std::mem::drop(g);
+   |     ^^^^^^^^^^^^^^^^^
+   |
+note: `<Guard as std::ops::Drop>::drop` is declared here
+  --> $DIR/drop_fail.rs:18:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Guard` is passed by value to `std::mem::drop`, which neither returns nor stores it, so it may drop it; `std::mem::drop`'s claims cover what it does, not the destructors of the types it is given
+   = help: if `by_mem_drop` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: `overwrite` is declared `pure` but drops a value of type `Guard`, running `<Guard as std::ops::Drop>::drop`, which has effect `fs`
+  --> $DIR/drop_fail.rs:66:5
+   |
+LL |     *slot = guard(id);
+   |     ^^^^^
+   |
+note: `<Guard as std::ops::Drop>::drop` is declared here
+  --> $DIR/drop_fail.rs:18:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Guard` is dropped in `overwrite`: the place that holds it is assigned a new value here, so the old value's destructors run
+   = help: if `overwrite` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: `temporary` is declared `pure` but drops a value of type `Guard`, running `<Guard as std::ops::Drop>::drop`, which has effect `fs`
+  --> $DIR/drop_fail.rs:72:5
+   |
+LL |     guard(id).0
+   |     ^^^^^^^^^
+   |
+note: `<Guard as std::ops::Drop>::drop` is declared here
+  --> $DIR/drop_fail.rs:18:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Guard` is dropped in `temporary`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = help: if `temporary` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: `conditional` is declared `pure` but drops a value of type `Guard`, running `<Guard as std::ops::Drop>::drop`, which has effect `fs`
+  --> $DIR/drop_fail.rs:82:16
+   |
+LL | fn conditional(g: Guard, keep_it: bool) -> Option<Guard> {
+   |                ^
+   |
+note: `<Guard as std::ops::Drop>::drop` is declared here
+  --> $DIR/drop_fail.rs:18:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Guard` is dropped in `conditional`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = help: if `conditional` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: `into_generic` is declared `pure` but passes a value of type `Guard` to `consume`, which may drop it, running `<Guard as std::ops::Drop>::drop`, which has effect `fs`
+  --> $DIR/drop_fail.rs:96:5
+   |
+LL |     consume(guard(id))
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+note: `<Guard as std::ops::Drop>::drop` is declared here
+  --> $DIR/drop_fail.rs:18:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Guard` is passed by value to `consume`, which neither returns nor stores it, so it may drop it; `consume`'s claims cover what it does, not the destructors of the types it is given
+   = help: if `into_generic` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: `erase` is declared `pure` but converts a value of type `Guard` to `dyn std::any::Any`, which may be dropped later, running `<Guard as std::ops::Drop>::drop`, which has effect `fs`
+  --> $DIR/drop_fail.rs:103:5
+   |
+LL |     Box::new(guard(id))
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Guard as std::ops::Drop>::drop` is declared here
+  --> $DIR/drop_fail.rs:18:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Guard` is converted to `dyn std::any::Any` here; dropping it later runs `Guard`'s destructors, which the `dyn` hides from whoever drops it, so they are checked here
+   = help: if `erase` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: `in_closure` is declared `pure` but drops a value of type `Guard`, running `<Guard as std::ops::Drop>::drop`, which has effect `fs`
+  --> $DIR/drop_fail.rs:112:13
+   |
+LL |         let inner = g;
+   |             ^^^^^
+   |
+note: `<Guard as std::ops::Drop>::drop` is declared here
+  --> $DIR/drop_fail.rs:18:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Guard` is dropped in `in_closure`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = help: if `in_closure` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: `closes` is declared `pure` but drops a value of type `std::fs::File`, running `std::fs::File::drop`, which has effect `fs`
+  --> $DIR/drop_fail.rs:120:11
+   |
+LL | fn closes(file: std::fs::File) -> bool {
+   |           ^^^^
+   |
+   = note: a value of type `std::fs::File` is dropped in `closes`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = note: the claims on `std::fs::File::drop` come from the built-in table: `"std::fs::File::drop" = "effects(fs)"`
+   = help: if `closes` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: `buffered` is declared `pure` but drops a value of type `std::io::BufWriter<std::io::Stdout>`, running `<std::io::Stdout as std::io::Write>::write`, which has effect `console`
+  --> $DIR/drop_fail.rs:127:13
+   |
+LL | fn buffered(writer: std::io::BufWriter<std::io::Stdout>) -> bool {
+   |             ^^^^^^
+   |
+   = note: a value of type `std::io::BufWriter<std::io::Stdout>` is dropped in `buffered`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = note: the destructor of `std::io::BufWriter<std::io::Stdout>` is given `std::io::Stdout`, and may call `<std::io::Stdout as std::io::Write>::write`, which has `effects(console)` from the table, under `std::io::Stdout::write`
+   = note: the claims on `std::io::Stdout::write` combine two entries in the built-in table, `"std::io::Stdout::*" = "effects(console)"` for its type and `"std::io::Write::write" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+   = help: if `buffered` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: `opens` is declared `pure` but calls `std::fs::File::open`, which has effect `fs`
+  --> $DIR/drop_fail.rs:136:5
+   |
+LL |     std::fs::File::open(path).is_ok()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::fs::File::open` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+
+error: `counts` is declared `deterministic` but drops a value of type `Counter`, running `<Counter as std::ops::Drop>::drop`, which is not
+  --> $DIR/drop_fail.rs:152:9
+   |
+LL |     let c = Counter(n);
+   |         ^
+   |
+note: `<Counter as std::ops::Drop>::drop` is declared here
+  --> $DIR/drop_fail.rs:145:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   = note: a value of type `Counter` is dropped in `counts`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = note: `<Counter as std::ops::Drop>::drop` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `<Counter as std::ops::Drop>::drop` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `counts` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = help: if `counts` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+   = note: `#[deny(warrant_deterministic)]` on by default
+
+warning: `<Temp as std::ops::Drop>::drop` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Drop::drop`
+  --> $DIR/drop_fail.rs:162:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `std::fs::remove_file`, which has effect `fs`
+  --> $DIR/drop_fail.rs:163:17
+   |
+LL |         let _ = std::fs::remove_file(&self.0);
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
+   = note: code with a claim that calls `<Temp as std::ops::Drop>::drop` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
+   = help: declare what `<Temp as std::ops::Drop>::drop` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+   = note: `#[warn(warrant_impl_exceeds_default)]` on by default
+
+error: `temp_len` is declared `pure` but drops a value of type `Temp`, running `<Temp as std::ops::Drop>::drop`, which has no `#[warrant]` claim and does more than the claims the table gives `std::ops::Drop::drop`
+  --> $DIR/drop_fail.rs:169:9
+   |
+LL |     let temp = Temp(path.to_owned());
+   |         ^^^^
+   |
+   = note: a value of type `Temp` is dropped in `temp_len`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
+   = note: those claims hold for implementations that keep to them; `<Temp as std::ops::Drop>::drop` does not (see the warning on it), so what it does is unknown
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `<Temp as std::ops::Drop>::drop` saying what it does
+   = help: otherwise, if `temp_len` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = help: if `temp_len` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+   = note: `#[deny(warrant_unverified)]` on by default
+
+error: aborting due to 16 previous errors; 1 warning emitted
+

@@ -179,6 +179,21 @@ pub mod sim {
     }
 
     // A more specific default wins: this module may print.
+    // A `Drop` impl that only frees memory keeps to the module's
+    // default, and dropping it is too.
+    pub struct Scratch(pub Vec<i64>);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            self.0.clear();
+        }
+    }
+
+    pub fn scratch_len(n: i64) -> usize {
+        let scratch = Scratch(vec![n]);
+        scratch.0.len()
+    }
+
     pub mod report {
         pub fn show(world: &super::World) {
             println!("{world:?}");
@@ -206,6 +221,7 @@ fn main() {
     banner();
     let world = sim::World::default();
     let _ = ten_ticks(&world);
+    let _ = sim::scratch_len(1);
     sim::report::show(&world);
     let _ = sim::label(&world);
     sim::Reporter::report(&world);

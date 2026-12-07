@@ -142,7 +142,7 @@ What it does **not** catch yet, so a test that runs the same input on two machin
 
 - built-in arithmetic on floats (`a * b` is not a call, so nothing sees it), and NaN: std doesn't fix the sign or payload of a NaN an operation returns, so code that reads a NaN's bits (`to_bits`, `is_sign_negative`) can differ between runs;
 - 32-bit x86 without SSE2, which computes floats with extra precision, and `usize`/`isize`, which have different widths on 32- and 64-bit targets;
-- `unsafe` code (reading a pointer's address, say), `as usize` on a pointer, and `Drop` impls, which run implicitly;
+- `unsafe` code (reading a pointer's address, say) and `as usize` on a pointer;
 - calls through `dyn` or a generic, which are checked against the trait method's claim plus what the impls the lint can see at the call bring, and std's or other crates' impls of a trait whose table entry says `deterministic`, which the entry vouches for (comparing paths through `PartialEq`, say, which follows the OS's path syntax);
 - a `HashMap` iterated inside std with no call to see (one passed itself or by reference to a function that takes `impl IntoIterator`, such as `vec.extend(&map)` or `zip(&map)`, is caught);
 - `?` converts errors through `From::from`, which is checked through `From`'s table entry and your own `From` impls reached through it;
@@ -164,7 +164,7 @@ Provisional (#14, #15).
 - **Function values.** Any other call whose target can't be named (a function pointer, `dyn Fn` or closure read from a struct field, `(self.hook)(x)`, returned by another function, or bound by a pattern such as a closure's parameter) is reported as unknown: an error under `pure`, `idempotent` or `deterministic`, a warning otherwise. So is such a value passed to a function with a claim.
 - **`async`.** Calls in an `async fn` or `async` block count against the function they are written in. Awaiting a future returned by a named function is checked at the call that made it; awaiting one made elsewhere (a generic `F: Future`, a `Pin<Box<dyn Future>>`) is reported as unknown.
 - **FFI.** A call to a function in an `extern` block is unknown unless it carries a `#[warrant]`, which it can.
-- **Not checked:** destructors (`Drop`, which runs implicitly), std's own impls of a trait whose table entry is `pure` (the entry vouches for them), and an unannotated impl in another crate that does more than its entry (only its own crate's build warns). See [`docs/DESIGN.md`](docs/DESIGN.md) for the full list.
+- **Not checked:** destructors run through a `dyn` made in unclaimed code, inside std through a `&mut` (`vec.clear()`), or in generic code (other destructors are charged where the value is dropped; provisional), std's own impls of a trait whose table entry is `pure` (the entry vouches for them), and an unannotated impl in another crate that does more than its entry (only its own crate's build warns). See [`docs/DESIGN.md`](docs/DESIGN.md) for the full list.
 
 ## Using it on your crate
 

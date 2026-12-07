@@ -354,6 +354,29 @@
 # `Cow`, `Ref`, `RefMut`, the lock guards, `PathBuf`) are `pure,
 # deterministic` there through these entries, and `LazyCell`/`LazyLock` are
 # `pure` only (below).
+# `Drop::drop` (#22 gaps follow-up, provisional) runs where a value is
+# dropped, with no call expression; the lint charges it to the function that
+# drops the value. Std's destructors free memory, release locks in the
+# process or detach threads, which the vocabulary does not count, so the
+# trait's entry vouches for them, and a project's unannotated `Drop` impls
+# are checked quietly against it like any impl of a table entry. The few std
+# types whose destructor touches the world have exact entries, which decide
+# alone (a type prefix such as `std::fs::*` does not apply to `drop`):
+# closing a file or a socket, or a child process's end of a pipe (the child
+# sees end of file or a broken pipe; a `Child` holds its pipes, and the lint
+# does not walk the private fields of std's types, only their generic
+# arguments). `BufWriter` and `LineWriter` flush
+# through their inner stream's `write`, which the lint charges through the
+# `W: Write` bound of their `Drop` impls.
+"std::ops::Drop::drop" = "pure, deterministic"
+"std::fs::File::drop" = "effects(fs)"
+"std::net::TcpListener::drop" = "effects(network)"
+"std::net::TcpStream::drop" = "effects(network)"
+"std::net::UdpSocket::drop" = "effects(network)"
+"std::process::Child::drop" = "effects(process)"
+"std::process::ChildStderr::drop" = "effects(process)"
+"std::process::ChildStdin::drop" = "effects(process)"
+"std::process::ChildStdout::drop" = "effects(process)"
 "std::ops::Deref::deref" = "pure, deterministic"
 "std::ops::DerefMut::deref_mut" = "pure, deterministic"
 "std::str::FromStr::from_str" = "pure, deterministic"
@@ -452,15 +475,17 @@
 "std::vec::Vec::index_mut" = "pure, deterministic"
 
 # --- Memory (safe parts) ---------------------------------------------------------
-# `drop` runs the value's destructor, which Warrant does not track: implicit
-# drops are not calls it sees, and `std::ops::Drop::drop` is deliberately not
-# listed, so a project's `Drop` impls are not held to any claim.
+# `drop` itself does nothing but take the value; what dropping it runs is
+# charged by the lint where the value is passed, like every by-value argument
+# a callee neither returns nor stores (see `Drop` below).
 # `size_of` and `align_of` are not `deterministic`: std says "the size of a
 # type is not stable across compilations, but specific types such as
 # primitives are", and std's own types differ between operating systems.
 "std::mem::align_of" = "pure"
 "std::mem::discriminant" = "pure, deterministic"
 "std::mem::drop" = "pure, deterministic"
+# `forget` leaks the value: its destructors never run.
+"std::mem::forget" = "pure, deterministic"
 "std::mem::replace" = "pure, deterministic"
 "std::mem::size_of" = "pure"
 "std::mem::size_of_val" = "pure"

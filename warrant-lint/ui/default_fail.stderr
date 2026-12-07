@@ -285,8 +285,20 @@ LL |         std::fs::read("save").unwrap_or_default()
    = note: the claims on `std::fs::read` come from the built-in table: `"std::fs::*" = "effects(fs)"`
    = help: to make an exception, give `shell::load` its own `#[warrant(...)]`
 
+error: `waves` is held to `pure` by default but drops a value of type `shell::Banner`, running `<shell::Banner as std::ops::Drop>::drop`, which has effect `console`
+  --> $DIR/default_fail.rs:220:9
+   |
+LL |     let banner = shell::Banner;
+   |         ^^^^^^
+   |
+   = note: `waves` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: a value of type `shell::Banner` is dropped in `waves`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = note: the claims on `<shell::Banner as std::ops::Drop>::drop` come from the default for `default_fail::shell` in `dylint.toml`: `effects(console)`; it has no `#[warrant]` of its own
+   = help: if `waves` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+   = help: to make an exception, give `waves` its own `#[warrant(...)]`
+
 error: `magnitude` is held to `deterministic` and `pure` by default but calls `labs`, which has no `#[warrant]` claim
-  --> $DIR/default_fail.rs:214:5
+  --> $DIR/default_fail.rs:232:5
    |
 LL |     labs(x)
    |     ^^^^^^^
@@ -297,5 +309,5 @@ LL |     labs(x)
    = help: otherwise, if `magnitude` can't keep these claims, give it its own `#[warrant(...)]` with weaker claims: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
    = help: to make an exception, give `magnitude` its own `#[warrant(...)]`
 
-error: aborting due to 21 previous errors; 1 warning emitted
+error: aborting due to 22 previous errors; 1 warning emitted
 

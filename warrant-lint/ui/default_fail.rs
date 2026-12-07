@@ -202,6 +202,24 @@ mod shell {
     pub fn load() -> Vec<u8> {
         std::fs::read("save").unwrap_or_default()
     }
+
+    // A `Drop` impl is covered like any trait impl method whose trait
+    // method has only a table entry: this one is held to the module's
+    // `effects(console)`, and dropping a `Banner` does that.
+    pub struct Banner;
+
+    impl Drop for Banner {
+        fn drop(&mut self) {
+            println!("bye");
+        }
+    }
+}
+
+// Covered by the crate's `pure, deterministic`, and drops a `Banner`.
+fn waves() -> usize {
+    let banner = shell::Banner;
+    let _ = &banner;
+    1
 }
 
 // A function in an `extern` block has no body to check, so no default
@@ -238,4 +256,5 @@ fn main() {
     let _ = (wobble_twice(0.5), point.render(), Score(1).render());
     shell::show(1);
     let _ = shell::load();
+    let _ = waves();
 }

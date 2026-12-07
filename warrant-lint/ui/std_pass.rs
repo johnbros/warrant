@@ -259,7 +259,7 @@ fn locked(
 #[warrant(pure)]
 fn values(
     err: &std::io::Error,
-    file: std::fs::File,
+    file: &std::fs::File,
     n: u32,
     earlier: std::time::SystemTime,
     later: std::time::SystemTime,
@@ -368,6 +368,6 @@ fn main() {
     }
     if let Ok(file) = std::fs::File::open("Cargo.toml") {
         let now = std::time::SystemTime::now();
-        let _ = values(&std::io::Error::other("x"), file, 3, now, now);
+        let _ = values(&std::io::Error::other("x"), &file, 3, now, now);
     }
 }

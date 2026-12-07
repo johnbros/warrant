@@ -62,6 +62,7 @@ extern crate rustc_errors;
 extern crate rustc_hir;
 extern crate rustc_lint;
 extern crate rustc_middle;
+extern crate rustc_mir_dataflow;
 extern crate rustc_session;
 extern crate rustc_span;
 extern crate rustc_structures;
@@ -87,9 +88,13 @@ use rustc_hir::{
 };
 use rustc_lint::{LateContext, LateLintPass, Lint, LintContext, LintStore};
 use rustc_middle::hir::nested_filter::OnlyBodies;
+use rustc_middle::mir::{self, ClearCrossCrate, TerminatorKind};
 use rustc_middle::traits::ImplSource;
 use rustc_middle::ty::adjustment::{Adjust, DerefAdjustKind, PointerCoercion};
 use rustc_middle::ty::{self, GenericArgsRef, Ty, TyCtxt, TypeVisitableExt, Upcast};
+use rustc_mir_dataflow::impls::MaybeInitializedPlaces;
+use rustc_mir_dataflow::move_paths::{LookupResult, MoveData};
+use rustc_mir_dataflow::{Analysis, on_all_children_bits};
 use rustc_session::Session;
 
 use rustc_span::{DesugaringKind, ExpnKind, MacroKind, Span};
@@ -382,6 +387,10 @@ struct Warrant {
     /// function's body, so that repeats can be shortened and the calls one
     /// macro makes merged (see [`flush`]).
     out: Sink,
+    /// For each function, the destructors already reported as run by a
+    /// value it drops, so that each is reported once per function (see
+    /// [`Warrant::check_drop_glue`]). Only looked up, never iterated.
+    drops_reported: RefCell<Vec<(DefId, String)>>,
 }
 
 /// Registers the lints with rustc. Dylint calls this when it loads the library.
@@ -403,6 +412,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             quiet: RefCell::default(),
             in_progress: RefCell::default(),
             out: Sink::Emit(RefCell::default()),
+            drops_reported: RefCell::default(),
         })
     }));
 }
@@ -433,7 +443,13 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
     fn check_body_post(&mut self, cx: &LateContext<'tcx>, body: &rustc_hir::Body<'tcx>) {
         let owner = cx.tcx.hir_body_owner_def_id(body.id()).to_def_id();
         if cx.tcx.typeck_root_def_id(owner) == owner {
+            if let Some(governing) = self.governing(cx, owner) {
+                self.check_drops(cx, owner, &governing, &self.out);
+            }
             self.flush(cx, Some(owner));
+            self.drops_reported
+                .borrow_mut()
+                .retain(|(caller, _)| *caller != owner);
         }
     }
 
@@ -501,12 +517,14 @@ impl Warrant {
             sink,
             calls: "calls",
             implicit: None,
+            help: None,
+            secondary: false,
         };
         if let Some(call) = call {
             self.check_call_expr(cx, &site, expr, call);
         }
-        if let Some((source, target)) = coercion {
-            self.check_coercion(cx, &site, source, target);
+        if let Some((source, target, owned)) = coercion {
+            self.check_coercion(cx, &site, source, target, owned);
         }
         if !derefs.is_empty() {
             self.check_derefs(cx, &site, &derefs);
@@ -618,6 +636,7 @@ impl Warrant {
                 self.reached_by_call(cx, site.caller, call.def_id, call.args, &callee, lazy);
             let through = Through::Call(site.calls, &callee.name);
             check_reached(cx, site, &through, claims, &reached);
+            self.check_moved_into(cx, site, call.def_id, call.args, &callee);
         }
     }
 
@@ -695,14 +714,31 @@ impl Warrant {
     /// function with claims. Calls through the `dyn` are checked against
     /// the trait methods' claims, so an impl of the trait for `source` that
     /// claims more than a table entry for them brings that excess here.
+    ///
+    /// With `owned`, the conversion is inside an owning pointer (`Box<Guard>`
+    /// to `Box<dyn Any>`), so whoever drops the `dyn` runs `source`'s drop
+    /// glue, which the `dyn` hides from them: its destructors are charged
+    /// here, like a stream converted to `dyn Write`.
     fn check_coercion<'tcx>(
         &self,
         cx: &LateContext<'tcx>,
         site: &Site<'_>,
         source: Ty<'tcx>,
         target: Ty<'tcx>,
+        owned: bool,
     ) {
         let tcx = cx.tcx;
+        if owned {
+            let why = format!(
+                "a value of type `{source}` is converted to `{target}` here; dropping it later runs \
+                 `{source}`'s destructors, which the `dyn` hides from whoever drops it, so they are \
+                 checked here"
+            );
+            let does = format!(
+                "converts a value of type `{source}` to `{target}`, which may be dropped later"
+            );
+            self.check_drop_glue(cx, site, source, &does, &why);
+        }
         let ty::Dynamic(predicates, ..) = *target.kind() else {
             return;
         };
@@ -955,7 +991,13 @@ impl Warrant {
             tcx,
             visit: |expr| self.check_in_body(&inner, expr, impl_fn, Some(&governing), &sink),
         };
+        // Destructors reported in an earlier quiet check of this impl,
+        // whose result was not kept, are reported again.
+        self.drops_reported
+            .borrow_mut()
+            .retain(|(caller, _)| *caller != impl_fn);
         walker.visit_body(body);
+        self.check_drops(&inner, impl_fn, &governing, &sink);
         match sink {
             Sink::Collect(findings) => findings.into_inner(),
             Sink::Emit(_) => unreachable!("the sink collects"),
@@ -1875,6 +1917,692 @@ impl Warrant {
     }
 }
 
+// --- Destructors -------------------------------------------------------------
+
+/// How a value comes to be dropped in a function, for the note that says so.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DropKind {
+    /// It goes out of scope (a binding, a parameter or a temporary), on at
+    /// least one path where it was not moved out.
+    ScopeEnd,
+    /// The place holding it is assigned a new value.
+    Overwritten,
+}
+
+/// A value a function body drops, read from its MIR.
+struct Dropped<'tcx> {
+    ty: Ty<'tcx>,
+    /// The binding, parameter or temporary's expression; for an overwrite,
+    /// the assignment.
+    span: Span,
+    /// Where lint levels are read for it.
+    hir_id: HirId,
+    kind: DropKind,
+}
+
+/// One destructor a value's drop glue runs that does more than the table's
+/// entry for `Drop::drop` (see [`Warrant::drop_parts`]).
+struct DropPart<'a, 'tcx> {
+    /// The type whose drop glue it is part of.
+    owner: Ty<'tcx>,
+    /// Its claims, or, for one reached through the bounds of a `Drop` impl
+    /// (`impl<W: Write> Drop for BufWriter<W>` flushes through `W::write`),
+    /// `None` and `reached` set.
+    callee: Option<Callee<'a>>,
+    reached: Option<Reached>,
+}
+
+impl<'a, 'tcx> DropPart<'a, 'tcx> {
+    /// How diagnostics name it.
+    fn name(&self) -> &str {
+        match (&self.callee, &self.reached) {
+            (Some(callee), _) => &callee.name,
+            (None, Some(reached)) => &reached.name,
+            (None, None) => unreachable!("a part is a destructor or what one reaches"),
+        }
+    }
+
+    /// Its claims, if known.
+    fn claims(&self) -> Option<&Claims> {
+        match (&self.callee, &self.reached) {
+            (Some(callee), _) => callee.claims.as_ref().map(|(claims, _)| claims.as_ref()),
+            (None, Some(reached)) => reached.claims.as_ref(),
+            (None, None) => None,
+        }
+    }
+}
+
+impl Warrant {
+    /// Checks the values the body of `caller` (and the closures and `async`
+    /// blocks in it) drops, against `governing`, its claims. Each value's
+    /// drop glue is checked by [`Self::check_drop_glue`].
+    ///
+    /// Which values are dropped is read from the MIR rustc built for borrow
+    /// checking (`mir_promoted`), which every function body has by the time
+    /// lints run and which nothing has yet consumed in a `cargo check`
+    /// build. Its `Drop` terminators are every drop a scope schedules; a
+    /// value moved out on every path to one (returned, passed on by value,
+    /// `mem::forget`) is not dropped there, which the same dataflow analysis
+    /// rustc's drop elaboration uses (`MaybeInitializedPlaces`) tells. Drops
+    /// on unwind paths are left out: they run only if something panics, and
+    /// the value would be dropped on the normal path anyway, or was moved
+    /// out of it. Where that MIR was already consumed (a `const fn`, whose
+    /// MIR const evaluation elaborated first, or a build that generates
+    /// code), the elaborated MIR is read instead, if it is still there.
+    fn check_drops(
+        &self,
+        cx: &LateContext<'_>,
+        caller: DefId,
+        governing: &Governing<'_>,
+        sink: &Sink,
+    ) {
+        let tcx = cx.tcx;
+        let Some(local) = caller.as_local() else {
+            return;
+        };
+        let mut dropped = Vec::new();
+        for body in tcx.nested_bodies_within(local).iter().chain([local]) {
+            dropped.extend(dropped_in(tcx, body));
+        }
+        dropped.sort_by_key(|d| (d.span.lo(), d.span.hi()));
+        if dropped.is_empty() {
+            return;
+        }
+        let caller_name = tcx.def_path_str(caller);
+        for value in dropped {
+            let site = Site {
+                caller,
+                caller_name: &caller_name,
+                caller_claims: &governing.claims,
+                inherited: governing.inherited.as_ref(),
+                default: governing.default,
+                span: report_span(cx, value.span),
+                hir_id: value.hir_id,
+                macro_call: None,
+                choice: None,
+                sink,
+                calls: "calls",
+                implicit: None,
+                help: None,
+                secondary: true,
+            };
+            let why = match value.kind {
+                DropKind::ScopeEnd => format!(
+                    "a value of type `{}` is dropped in `{caller_name}`: it goes out of scope here \
+                     on a path where it was not moved out, returned or forgotten, so its \
+                     destructors run",
+                    value.ty
+                ),
+                DropKind::Overwritten => format!(
+                    "a value of type `{}` is dropped in `{caller_name}`: the place that holds it \
+                     is assigned a new value here, so the old value's destructors run",
+                    value.ty
+                ),
+            };
+            let does = format!("drops a value of type `{}`", value.ty);
+            self.check_drop_glue(cx, &site, value.ty, &does, &why);
+        }
+    }
+
+    /// Checks what dropping a value of type `ty` runs, at `site`, where it is
+    /// dropped (or may be): `does` says what the function does ("drops a
+    /// value of type `Guard`"), `why` how it comes to.
+    ///
+    /// Each destructor the drop glue runs that does more than the table's
+    /// `pure, deterministic` for `Drop::drop` (see [`Self::drop_parts`]) is
+    /// charged like a call: the known ones together, in one diagnostic per
+    /// problem, named after the first; each unknown one on its own. A
+    /// destructor already reported for this function is not reported again.
+    fn check_drop_glue<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        site: &Site<'_>,
+        ty: Ty<'tcx>,
+        does: &str,
+        why: &str,
+    ) {
+        let parts = self.drop_parts(cx, site.caller, ty);
+        let parts: Vec<DropPart<'_, '_>> = {
+            let mut reported = self.drops_reported.borrow_mut();
+            parts
+                .into_iter()
+                .filter(|part| {
+                    let key = (site.caller, part.name().to_owned());
+                    if reported.contains(&key) {
+                        false
+                    } else {
+                        reported.push(key);
+                        true
+                    }
+                })
+                .collect()
+        };
+        if parts.is_empty() {
+            return;
+        }
+        let calls = format!("{does}, running");
+        let help = format!(
+            "if `{}` may do what dropping the value does, its claim must allow it; otherwise \
+             return the value, or hand it to code that keeps it, instead of dropping it here",
+            site.caller_name
+        );
+        let site = Site {
+            calls: &calls,
+            implicit: Some(why),
+            help: Some(&help),
+            secondary: true,
+            ..*site
+        };
+
+        // The known destructors, as one callee whose claims they all keep.
+        let known: Vec<&DropPart<'_, '_>> = parts
+            .iter()
+            .filter(|part| part.claims().is_some())
+            .collect();
+        if let Some(first) = known.first() {
+            let mut glue = Context::default();
+            let mut claims: Option<Claims> = None;
+            for part in &known {
+                let part_claims = part.claims().expect("filtered above");
+                claims = Some(match claims {
+                    None => part_claims.clone(),
+                    Some(so_far) => so_far.meet(part_claims),
+                });
+                let owner = part.owner;
+                match (&part.callee, &part.reached) {
+                    (Some(callee), _) => {
+                        if owner != ty {
+                            glue.notes.push(format!(
+                                "dropping a `{ty}` drops the `{owner}` in it, which runs `{}`",
+                                callee.name
+                            ));
+                        }
+                        if let Some((callee_claims, source)) = &callee.claims {
+                            source_notes(cx, callee, callee_claims, source, &mut glue);
+                        }
+                    }
+                    (None, Some(reached)) => {
+                        if matches!(reached.kind, ReachedKind::Declared) {
+                            glue.span_notes.push((
+                                report_span(cx, cx.tcx.def_span(reached.impl_fn)),
+                                format!("`{}` is declared here", reached.name),
+                            ));
+                        }
+                        glue.notes.push(format!(
+                            "the destructor of `{owner}` is given `{}`, and may call `{}`, which \
+                             {}",
+                            reached.ty,
+                            reached.name,
+                            reached_has(cx, reached)
+                        ));
+                        if !glue.notes.contains(&reached.table_note) {
+                            glue.notes.push(reached.table_note.clone());
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+            if known.len() > 1 {
+                glue.notes.push(format!(
+                    "dropping it also runs {}",
+                    join_names(known[1..].iter().map(|part| part.name()))
+                ));
+            }
+            let callee = Callee {
+                def_id: first.callee.as_ref().map_or_else(
+                    || first.reached.as_ref().expect("a part").impl_fn,
+                    |c| c.def_id,
+                ),
+                name: first.name().to_owned(),
+                claims: Some((
+                    Cow::Owned(claims.expect("one part at least")),
+                    Source::Glue(glue),
+                )),
+                keys: Vec::new(),
+                impl_fn: None,
+                exceeds_default: None,
+                hand_written_entry: None,
+                unlisted_stream: None,
+            };
+            check_call(cx, &site, &callee, None);
+        }
+        // The unknown ones, each on its own: each needs its own claim.
+        for part in parts.iter().filter(|part| part.claims().is_none()) {
+            match (&part.callee, &part.reached) {
+                (Some(callee), _) => check_call(cx, &site, callee, None),
+                (None, Some(reached)) => {
+                    let baseline = reached.table_claims.clone();
+                    let via = format!("<{} as std::ops::Drop>::drop", part.owner);
+                    check_reached(
+                        cx,
+                        &site,
+                        &Through::Call(site.calls, &via),
+                        &baseline,
+                        std::slice::from_ref(reached),
+                    );
+                }
+                (None, None) => {}
+            }
+        }
+    }
+
+    /// The destructors dropping a value of type `ty` runs, in the body of
+    /// `caller`, that do more than the table's entry for `Drop::drop`
+    /// (`pure, deterministic`), in the order found. The drop glue is walked
+    /// through the types it drops, as rustc builds it, with the generic
+    /// arguments instantiated (`Vec<Guard>`, `Option<Guard>`, tuples,
+    /// arrays, `Box<Guard>`, a closure's captures):
+    ///
+    /// - a type from another crate with an exact `"<type>::drop"` entry in
+    ///   the claims table (`std::fs::File::drop`) has those claims, and the
+    ///   entry decides alone: what is inside is not walked;
+    /// - an ADT with a `Drop` impl runs it, with the impl's own claims, a
+    ///   default's, or, for an unannotated local one, #16's (the entry, the
+    ///   entry less a property, or unknown); a `Drop` impl in another crate
+    ///   with no marker is vouched for by the entry, as any trait impl is,
+    ///   except for what its bounds reach (rule 4: `BufWriter<File>`'s
+    ///   `Drop` flushes through `File`'s `Write` impl);
+    /// - then its fields are dropped, and, for a type from another crate,
+    ///   whose fields are private and may hold its generic arguments behind
+    ///   a pointer (`Vec<T>`, `Rc<T>`), its generic arguments too;
+    /// - a type parameter, a `dyn Trait` and anything with no drop glue run
+    ///   nothing the lint can name here.
+    fn drop_parts<'a, 'tcx>(
+        &'a self,
+        cx: &LateContext<'tcx>,
+        caller: DefId,
+        ty: Ty<'tcx>,
+    ) -> Vec<DropPart<'a, 'tcx>> {
+        /// How many types deep to follow drop glue.
+        const DEPTH: usize = 8;
+        let tcx = cx.tcx;
+        let Some(drop_fn) = tcx
+            .lang_items()
+            .drop_trait()
+            .and_then(|drop| tcx.associated_item_def_ids(drop).first().copied())
+        else {
+            return Vec::new();
+        };
+        let typing_env = ty::TypingEnv::post_analysis(tcx, caller);
+        let entry = self.resolve(cx, drop_fn, None, None);
+        let Some((entry_claims, _)) = &entry.claims else {
+            return Vec::new();
+        };
+        let mut parts = Vec::new();
+        let mut seen: Vec<Ty<'tcx>> = Vec::new();
+        let mut work: Vec<(Ty<'tcx>, usize)> = vec![(ty, 0)];
+        while let Some((ty, depth)) = work.pop() {
+            let Ok(ty) =
+                tcx.try_normalize_erasing_regions(typing_env, ty::Unnormalized::new_wip(ty))
+            else {
+                continue;
+            };
+            let ty = reveal(tcx, typing_env, ty);
+            if depth > DEPTH || seen.contains(&ty) || !ty.needs_drop(tcx, typing_env) {
+                continue;
+            }
+            seen.push(ty);
+            let mut inner: Vec<Ty<'tcx>> = Vec::new();
+            match *ty.kind() {
+                ty::Adt(adt, args) => {
+                    let foreign = !adt.did().is_local();
+                    if foreign
+                        && let Some(path) = paths::type_path(tcx, ty)
+                        && let Some(exact) = self
+                            .config
+                            .table
+                            .lookup(&format!("{path}::drop"))
+                            .filter(|exact| !exact.pattern.is_prefix())
+                    {
+                        if !exact.claims.excess_over(entry_claims).is_empty() {
+                            parts.push(DropPart {
+                                owner: ty,
+                                callee: Some(Callee {
+                                    def_id: drop_fn,
+                                    name: format!("{path}::drop"),
+                                    claims: Some((
+                                        Cow::Borrowed(&exact.claims),
+                                        Source::Table(vec![exact]),
+                                    )),
+                                    keys: Vec::new(),
+                                    impl_fn: None,
+                                    exceeds_default: None,
+                                    hand_written_entry: None,
+                                    unlisted_stream: None,
+                                }),
+                                reached: None,
+                            });
+                        }
+                        continue;
+                    }
+                    if adt.destructor(tcx).is_some() {
+                        let drop_args = tcx.mk_args(&[ty.into()]);
+                        let callee = self.resolve(cx, drop_fn, Some(drop_args), None);
+                        let reached = match &callee.claims {
+                            Some(_) => {
+                                self.reached_by_call(cx, caller, drop_fn, drop_args, &callee, false)
+                            }
+                            None => Vec::new(),
+                        };
+                        let exceeds = match &callee.claims {
+                            Some((claims, _)) => !claims.excess_over(entry_claims).is_empty(),
+                            None => true,
+                        };
+                        if exceeds {
+                            parts.push(DropPart {
+                                owner: ty,
+                                callee: Some(callee),
+                                reached: None,
+                            });
+                        }
+                        for reached in reached {
+                            parts.push(DropPart {
+                                owner: ty,
+                                callee: None,
+                                reached: Some(reached),
+                            });
+                        }
+                    }
+                    // Std's fields are private machinery (a `StdoutLock`
+                    // holds a `BufWriter` of a private raw stream); what a
+                    // std type holds of the program's is its generic
+                    // arguments (`Vec<T>`, `Rc<T>`, `BufWriter<W>`).
+                    if !paths::is_std(tcx, adt.did()) {
+                        for variant in adt.variants() {
+                            for field in &variant.fields {
+                                inner.push(field.ty(tcx, args).skip_normalization());
+                            }
+                        }
+                    }
+                    if foreign || adt.is_box() {
+                        inner.extend(args.types());
+                    }
+                }
+                ty::Tuple(types) => inner.extend(types.iter()),
+                ty::Array(element, _) | ty::Slice(element) | ty::Pat(element, _) => {
+                    inner.push(element)
+                }
+                ty::Closure(_, args) => inner.extend(args.as_closure().upvar_tys()),
+                ty::CoroutineClosure(_, args) => {
+                    inner.extend(args.as_coroutine_closure().upvar_tys())
+                }
+                ty::Coroutine(_, args) => inner.extend(args.as_coroutine().upvar_tys()),
+                _ => {}
+            }
+            for inner in inner.into_iter().rev() {
+                work.push((inner, depth + 1));
+            }
+        }
+        parts
+    }
+
+    /// Checks a call made at `site` to `def_id` with generic arguments
+    /// `args`, whose callee has claims, for values it is handed by value and
+    /// may drop: an argument whose type, as the callee is instantiated
+    /// here, has drop glue the callee's own signature does not name
+    /// (`std::mem::drop::<Guard>`, a generic function of the crate's), and
+    /// that the callee neither returns (its return type does not contain
+    /// the type) nor stores (no `&mut` among its arguments leads to the
+    /// type). The callee's claims are about the types it names, so the
+    /// destructors of the types it is given are the caller's to answer for,
+    /// like a callback. `std::mem::forget` drops nothing.
+    fn check_moved_into<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        site: &Site<'_>,
+        def_id: DefId,
+        args: GenericArgsRef<'tcx>,
+        callee: &Callee<'_>,
+    ) {
+        let tcx = cx.tcx;
+        if tcx.is_diagnostic_item(rustc_span::sym::mem_forget, def_id)
+            || args.has_escaping_bound_vars()
+            || args.len() != tcx.generics_of(def_id).count()
+            || !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn)
+        {
+            return;
+        }
+        let typing_env = ty::TypingEnv::post_analysis(tcx, site.caller);
+        let Ok(args) =
+            tcx.try_normalize_erasing_regions(typing_env, ty::Unnormalized::new_wip(args))
+        else {
+            return;
+        };
+        let (def_id, args) = match ty::Instance::try_resolve(tcx, typing_env, def_id, args) {
+            Ok(Some(instance)) => match instance.def {
+                ty::InstanceKind::Item(item) => (item, instance.args),
+                _ => (def_id, args),
+            },
+            _ => (def_id, args),
+        };
+        let sig = tcx.fn_sig(def_id);
+        let declared = tcx
+            .instantiate_bound_regions_with_erased(sig.instantiate_identity().skip_normalization());
+        let given = tcx
+            .instantiate_bound_regions_with_erased(sig.instantiate(tcx, args).skip_normalization());
+        let Ok(given) =
+            tcx.try_normalize_erasing_regions(typing_env, ty::Unnormalized::new_wip(given))
+        else {
+            return;
+        };
+        // What the callee returns or may store keeps the value alive.
+        let mut kept: Vec<Ty<'tcx>> = given.output().walk().filter_map(|a| a.as_type()).collect();
+        for input in given.inputs() {
+            for inner in input.walk().filter_map(|a| a.as_type()) {
+                if let ty::Ref(_, pointee, Mutability::Mut) = *inner.kind() {
+                    kept.extend(pointee.walk().filter_map(|a| a.as_type()));
+                }
+            }
+        }
+        let callee_typing_env = ty::TypingEnv::post_analysis(tcx, def_id);
+        for (declared_ty, given_ty) in declared.inputs().iter().zip(given.inputs()) {
+            if !declared_ty.has_param() || matches!(given_ty.kind(), ty::Ref(..) | ty::RawPtr(..)) {
+                continue;
+            }
+            // What the callee's own signature names, its claims cover.
+            let named: Vec<String> = if declared_ty.needs_drop(tcx, callee_typing_env) {
+                self.drop_parts(cx, def_id, *declared_ty)
+                    .iter()
+                    .map(|part| part.name().to_owned())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let parts = self.drop_parts(cx, site.caller, *given_ty);
+            // Checked whole if any part is neither kept nor named: the
+            // others are the same value's, dropped with it.
+            if !parts
+                .iter()
+                .any(|part| !kept.contains(&part.owner) && !named.iter().any(|n| n == part.name()))
+            {
+                continue;
+            }
+            let why = format!(
+                "a value of type `{given_ty}` is passed by value to `{}`, which neither returns \
+                 nor stores it, so it may drop it; `{}`'s claims cover what it does, not the \
+                 destructors of the types it is given",
+                callee.name, callee.name
+            );
+            let does = format!(
+                "passes a value of type `{given_ty}` to `{}`, which may drop it",
+                callee.name
+            );
+            self.check_drop_glue(cx, site, *given_ty, &does, &why);
+        }
+    }
+}
+
+/// The values the body `def` drops, on paths that do not unwind, in the
+/// order of its MIR (see [`Warrant::check_drops`]).
+fn dropped_in<'tcx>(tcx: TyCtxt<'tcx>, def: rustc_hir::def_id::LocalDefId) -> Vec<Dropped<'tcx>> {
+    let mut out = Vec::new();
+    if !tcx.def_kind(def).is_fn_like() {
+        return out;
+    }
+    let typing_env = ty::TypingEnv::post_analysis(tcx, def.to_def_id());
+    let (promoted, _) = tcx.mir_promoted(def);
+    if !promoted.is_stolen() {
+        let body = promoted.borrow();
+        if body.tainted_by_errors.is_some() {
+            return out;
+        }
+        let move_data = MoveData::gather_moves(&body, tcx, |ty| ty.needs_drop(tcx, typing_env));
+        let mut inits = MaybeInitializedPlaces::new(tcx, &body, &move_data)
+            .iterate_to_fixpoint(tcx, &body, None)
+            .into_results_cursor(&body);
+        for (bb, data) in body.basic_blocks.iter_enumerated() {
+            if data.is_cleanup {
+                continue;
+            }
+            let terminator = data.terminator();
+            let TerminatorKind::Drop { place, replace, .. } = terminator.kind else {
+                continue;
+            };
+            inits.seek_before_primary_effect(body.terminator_loc(bb));
+            let state = inits.get();
+            let live = match move_data.rev_lookup.find(place.as_ref()) {
+                LookupResult::Exact(path) => {
+                    let mut live = Vec::new();
+                    live_parts(
+                        tcx,
+                        &body,
+                        &move_data,
+                        &|p| state.contains(p),
+                        path,
+                        &mut live,
+                    );
+                    live
+                }
+                // Behind a reference, or not tracked: never moved out.
+                LookupResult::Parent(_) => vec![place.ty(&body.local_decls, tcx).ty],
+            };
+            for ty in live {
+                out.extend(dropped(&body, terminator, ty, place, replace));
+            }
+        }
+        return out;
+    }
+    let elaborated = tcx.mir_drops_elaborated_and_const_checked(def);
+    if elaborated.is_stolen() {
+        return out;
+    }
+    let body = elaborated.borrow();
+    if body.tainted_by_errors.is_some() {
+        return out;
+    }
+    for data in body.basic_blocks.iter() {
+        if data.is_cleanup {
+            continue;
+        }
+        let terminator = data.terminator();
+        if let TerminatorKind::Drop { place, replace, .. } = terminator.kind {
+            let ty = place.ty(&body.local_decls, tcx).ty;
+            out.extend(dropped(&body, terminator, ty, place, replace));
+        }
+    }
+    out
+}
+
+/// The types of the parts of the value at move path `path` that may still
+/// be initialized where `init` says so: the whole value if nothing was
+/// moved out of it, otherwise the parts left (a closure whose body moved
+/// its only capture out drops nothing; a struct with one field moved out
+/// drops the others). A part rustc tracks no move path for is initialized
+/// with its parent. An enum's variants, or anything else whose parts can't
+/// be told apart, count whole.
+fn live_parts<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
+    move_data: &MoveData<'tcx>,
+    init: &dyn Fn(rustc_mir_dataflow::move_paths::MovePathIndex) -> bool,
+    path: rustc_mir_dataflow::move_paths::MovePathIndex,
+    out: &mut Vec<Ty<'tcx>>,
+) {
+    let paths = &move_data.move_paths;
+    let ty = paths[path].place.ty(&body.local_decls, tcx).ty;
+    let mut all = true;
+    let mut any = false;
+    on_all_children_bits(move_data, path, |child| {
+        let set = init(child);
+        all &= set;
+        any |= set;
+    });
+    if all {
+        out.push(ty);
+        return;
+    }
+    if !any {
+        return;
+    }
+    let children: Vec<_> = paths[path]
+        .children(paths)
+        .map(|(child, _)| child)
+        .collect();
+    let fields: Option<Vec<Ty<'tcx>>> = match *ty.kind() {
+        ty::Adt(adt, args) if adt.is_struct() && adt.destructor(tcx).is_none() => Some(
+            adt.non_enum_variant()
+                .fields
+                .iter()
+                .map(|field| field.ty(tcx, args).skip_normalization())
+                .collect(),
+        ),
+        ty::Tuple(types) => Some(types.to_vec()),
+        ty::Closure(_, args) => Some(args.as_closure().upvar_tys().to_vec()),
+        _ => None,
+    };
+    let Some(fields) = fields else {
+        out.push(ty);
+        return;
+    };
+    let mut tracked = Vec::new();
+    for &child in &children {
+        match paths[child].place.projection.last() {
+            Some(mir::ProjectionElem::Field(field, _)) => tracked.push(field.index()),
+            _ => {
+                out.push(ty);
+                return;
+            }
+        }
+        live_parts(tcx, body, move_data, init, child, out);
+    }
+    if init(path) {
+        for (index, field) in fields.into_iter().enumerate() {
+            if !tracked.contains(&index) {
+                out.push(field);
+            }
+        }
+    }
+}
+
+/// The value of type `ty` (all or part of `place`) that `terminator`, a
+/// `Drop` of `place` in `body`, drops.
+fn dropped<'tcx>(
+    body: &mir::Body<'tcx>,
+    terminator: &mir::Terminator<'tcx>,
+    ty: Ty<'tcx>,
+    place: mir::Place<'tcx>,
+    replace: bool,
+) -> Option<Dropped<'tcx>> {
+    let hir_id = match &body.source_scopes[terminator.source_info.scope].local_data {
+        ClearCrossCrate::Set(data) => data.lint_root,
+        ClearCrossCrate::Clear => return None,
+    };
+    let (span, kind) = if replace {
+        (terminator.source_info.span, DropKind::Overwritten)
+    } else {
+        (
+            body.local_decls[place.local].source_info.span,
+            DropKind::ScopeEnd,
+        )
+    };
+    Some(Dropped {
+        ty,
+        span,
+        hir_id,
+        kind,
+    })
+}
+
 /// The claims a function's body is checked against.
 struct Governing<'a> {
     claims: Claims,
@@ -1921,6 +2649,15 @@ struct Site<'a> {
     calls: &'a str,
     /// For such an implicit call, a note on where it comes from.
     implicit: Option<&'a str>,
+    /// For such an implicit call, a help on how to avoid it, added to
+    /// every diagnostic about it.
+    help: Option<&'a str>,
+    /// Set for a value dropped: its `warrant_effects` and
+    /// `warrant_idempotent` diagnostics are left out where another in the
+    /// same function reports the same missing effects (the function that
+    /// opens a file and drops it is told once, at the open), since one
+    /// change to the claim fixes both (see [`Warrant::flush`]).
+    secondary: bool,
 }
 
 /// What becomes of what a check finds.
@@ -1954,6 +2691,8 @@ struct Pending {
     span: Span,
     diag: ClaimDiag,
     grouping: Grouping,
+    /// About a value dropped, not a call (see [`Site::secondary`]).
+    secondary: bool,
 }
 
 /// What lets [`flush`] tell that diagnostics repeat one another.
@@ -1964,6 +2703,12 @@ struct Grouping {
     merge: Option<Merge>,
     /// Set for a call to a named callee with unknown claims.
     repeat: Option<Repeat>,
+    /// For a `warrant_effects` or `warrant_idempotent` diagnostic, the
+    /// effects it says are missing or unsafe to repeat: a diagnostic about a
+    /// value dropped (see [`Site::secondary`]) is left out when another in
+    /// the same function says the same, since the same change to the claim
+    /// fixes both.
+    problem: Option<String>,
 }
 
 /// A call in a macro call whose diagnostic says what others from the same
@@ -2013,6 +2758,7 @@ fn emit(
 ) {
     // A caller whose claims come from a default says so, first, and how to
     // make it an exception, last.
+    diag.helps.extend(site.help.map(str::to_owned));
     if let Some((note, help)) = default_context(site) {
         diag.notes.insert(0, note);
         diag.helps.push(help);
@@ -2025,6 +2771,7 @@ fn emit(
             span,
             diag,
             grouping,
+            secondary: site.secondary,
         }),
         Sink::Collect(findings) => {
             if cx.tcx.lint_level_spec_at_node(lint, site.hir_id).is_allow() {
@@ -2055,6 +2802,7 @@ fn merge(site: &Site<'_>, key: String, callee: &str, same: [String; 2]) -> Group
         (None, macro_call) => (macro_call, None),
     };
     Grouping {
+        problem: (!key.is_empty()).then(|| key.clone()),
         merge: span.map(|macro_call| Merge {
             macro_call,
             choice,
@@ -2103,6 +2851,25 @@ impl Warrant {
             let level = tcx.lint_level_spec_at_node(p.lint, p.hir_id);
             level.is_allow() || level.is_expect()
         };
+
+        // A dropped value's effect that a call in the same function is
+        // already reported for is fixed with it.
+        let primary: Vec<(DefId, &str, String)> = mine
+            .iter()
+            .filter(|p| !p.secondary && !quiet(p))
+            .filter_map(|p| Some((p.caller, p.lint.name, p.grouping.problem.clone()?)))
+            .collect();
+        let mine: Vec<Pending> = mine
+            .into_iter()
+            .filter(|p| {
+                !p.secondary
+                    || p.grouping.problem.as_ref().is_none_or(|problem| {
+                        !primary.iter().any(|(caller, lint, other)| {
+                            *caller == p.caller && *lint == p.lint.name && other == problem
+                        })
+                    })
+            })
+            .collect();
 
         // Merge diagnostics from one macro call. `merged[i]` lists the
         // callees merged into `kept[i]`, in order.
@@ -2316,6 +3083,10 @@ enum Source<'a> {
     /// The second field says why (it gets no warning when all it misses is
     /// a property), completing "it ...".
     Default(Box<Callee<'a>>, Option<String>),
+    /// The destructors a dropped value's drop glue runs, combined: the notes
+    /// say where each one's claims come from (see
+    /// [`Warrant::check_drop_glue`]).
+    Glue(Context),
 }
 
 /// What the quiet check of a local impl method with no `#[warrant]` against
@@ -2527,32 +3298,7 @@ fn check_reached(
     let context_for = |by: &[&Reached]| {
         let mut context = inherited_context(cx, site);
         for reached in by {
-            let has = match (&reached.claims, &reached.kind) {
-                (Some(claims), ReachedKind::Covered) => {
-                    format!("has `{claims}` from a default, with no `#[warrant]` of its own")
-                }
-                (Some(claims), ReachedKind::Declared) => format!("declares `{claims}`"),
-                (Some(claims), ReachedKind::Table { key }) => {
-                    format!("has `{claims}` from the table, under `{key}`")
-                }
-                (Some(claims), ReachedKind::Quiet { why: Some(why) }) => {
-                    if is_derived(cx.tcx, reached.impl_fn) {
-                        format!("is derived and keeps only to `{claims}` (it {why})")
-                    } else {
-                        format!("has no `#[warrant]` claim and keeps only to `{claims}` (it {why})")
-                    }
-                }
-                (Some(claims), _) => format!(
-                    "has no `#[warrant]` claim and keeps only to `{claims}` (see the warning on it)"
-                ),
-                (None, ReachedKind::Unlisted { key }) => format!(
-                    "has no table entry for its type (`{key}`), so what it does with the stream is \
-                     unknown"
-                ),
-                (None, _) => {
-                    "has no `#[warrant]` claim and does more (see the warning on it)".into()
-                }
-            };
+            let has = reached_has(cx, reached);
             if matches!(reached.kind, ReachedKind::Declared) {
                 context.span_notes.push((
                     report_span(cx, cx.tcx.def_span(reached.impl_fn)),
@@ -2611,7 +3357,10 @@ fn check_reached(
                 helps: Vec::new(),
             },
             format!("{phrase}, which {has} {list}"),
-            Grouping::default(),
+            Grouping {
+                problem: Some(list.clone()),
+                ..Grouping::default()
+            },
         );
     }
     if !hazards.is_empty() {
@@ -2651,7 +3400,10 @@ fn check_reached(
                 helps: vec![assert_help(site, Property::Idempotent)],
             },
             format!("{phrase}, which {is} not `idempotent`"),
-            Grouping::default(),
+            Grouping {
+                problem: Some(list_effects(&hazards)),
+                ..Grouping::default()
+            },
         );
     }
     if nondeterministic {
@@ -2807,6 +3559,34 @@ fn check_reached(
     }
 }
 
+/// What `reached` is, completing "`name` ...": "declares `effects(fs)`".
+fn reached_has(cx: &LateContext<'_>, reached: &Reached) -> String {
+    match (&reached.claims, &reached.kind) {
+        (Some(claims), ReachedKind::Covered) => {
+            format!("has `{claims}` from a default, with no `#[warrant]` of its own")
+        }
+        (Some(claims), ReachedKind::Declared) => format!("declares `{claims}`"),
+        (Some(claims), ReachedKind::Table { key }) => {
+            format!("has `{claims}` from the table, under `{key}`")
+        }
+        (Some(claims), ReachedKind::Quiet { why: Some(why) }) => {
+            if is_derived(cx.tcx, reached.impl_fn) {
+                format!("is derived and keeps only to `{claims}` (it {why})")
+            } else {
+                format!("has no `#[warrant]` claim and keeps only to `{claims}` (it {why})")
+            }
+        }
+        (Some(claims), _) => format!(
+            "has no `#[warrant]` claim and keeps only to `{claims}` (see the warning on it)"
+        ),
+        (None, ReachedKind::Unlisted { key }) => format!(
+            "has no table entry for its type (`{key}`), so what it does with the stream is \
+             unknown"
+        ),
+        (None, _) => "has no `#[warrant]` claim and does more (see the warning on it)".into(),
+    }
+}
+
 /// The overloaded dereferences rustc applies to `expr` (see
 /// [`Warrant::check_derefs`]), in order: for each, the type dereferenced and
 /// `Deref::deref` or `DerefMut::deref_mut`. Built-in ones (references, `Box`)
@@ -2826,16 +3606,19 @@ fn overloaded_derefs<'tcx>(cx: &LateContext<'tcx>, expr: &Expr<'tcx>) -> Vec<(Ty
 
 /// For an expression converted to `dyn Trait` (`Box<Stream>` to
 /// `Box<dyn Iterator>`, `&mut file` to `&mut dyn Write`), the type converted
-/// and the `dyn` type it becomes.
+/// and the `dyn` type it becomes, and whether the conversion is inside an
+/// owning pointer (`Box`, `Rc`) rather than a reference.
 fn unsize_coercion<'tcx>(
     cx: &LateContext<'tcx>,
     expr: &Expr<'tcx>,
-) -> Option<(Ty<'tcx>, Ty<'tcx>)> {
+) -> Option<(Ty<'tcx>, Ty<'tcx>, bool)> {
     let typeck = cx.typeck_results();
     let mut before = typeck.expr_ty(expr);
     for adjustment in typeck.expr_adjustments(expr) {
         if let Adjust::Pointer(PointerCoercion::Unsize) = adjustment.kind {
-            return unsized_pair(before, adjustment.target);
+            let owned = !matches!(before.kind(), ty::Ref(..) | ty::RawPtr(..));
+            return unsized_pair(before, adjustment.target)
+                .map(|(source, target)| (source, target, owned));
         }
         before = adjustment.target;
     }
@@ -2870,6 +3653,30 @@ fn check_call(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, why: O
     };
     let mut context = inherited_context(cx, site);
     context.notes.extend(why.map(str::to_owned));
+    source_notes(cx, callee, callee_claims, source, &mut context);
+
+    // The checks are independent, so one call can fail more than one. Each
+    // is reported under its own lint, so any can be allowed on its own. A
+    // caller that asserts `idempotent` or `deterministic` is not checked for
+    // it. A callee with an effect a `deterministic` caller can't have is
+    // reported for the effect only (see `Claims::excess_over`).
+    let excess = callee_claims.excess_in_body_of(site.caller_claims);
+    check_effects(cx, site, callee, &excess.effects, &context);
+    check_idempotent(cx, site, callee, &excess.retry_hazards, &context);
+    if excess.nondeterministic {
+        check_deterministic(cx, site, callee, callee_claims, &context);
+    }
+}
+
+/// Adds to `context` the notes saying where `callee`'s claims, `claims`,
+/// come from (`source`).
+fn source_notes(
+    cx: &LateContext<'_>,
+    callee: &Callee<'_>,
+    claims: &Claims,
+    source: &Source<'_>,
+    context: &mut Context,
+) {
     match source {
         Source::Marker => context.span_notes.push((
             cx.tcx.def_span(callee.def_id),
@@ -2890,22 +3697,14 @@ fn check_call(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, why: O
             };
             context.notes.push(format!(
                 "`{}` has no `#[warrant]` claim and does not keep to every claim the table gives \
-                 `{}` ({why}), so it is held to those it keeps: `{callee_claims}`",
+                 `{}` ({why}), so it is held to those it keeps: `{claims}`",
                 callee.name, trait_fn.name
             ));
         }
-    }
-
-    // The checks are independent, so one call can fail more than one. Each
-    // is reported under its own lint, so any can be allowed on its own. A
-    // caller that asserts `idempotent` or `deterministic` is not checked for
-    // it. A callee with an effect a `deterministic` caller can't have is
-    // reported for the effect only (see `Claims::excess_over`).
-    let excess = callee_claims.excess_in_body_of(site.caller_claims);
-    check_effects(cx, site, callee, &excess.effects, &context);
-    check_idempotent(cx, site, callee, &excess.retry_hazards, &context);
-    if excess.nondeterministic {
-        check_deterministic(cx, site, callee, callee_claims, &context);
+        Source::Glue(glue) => {
+            context.span_notes.extend(glue.span_notes.iter().cloned());
+            context.notes.extend(glue.notes.iter().cloned());
+        }
     }
 }
 
@@ -3009,7 +3808,7 @@ fn check_deterministic(
 
 /// What every diagnostic about one call says about where the claims involved
 /// came from.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Context {
     span_notes: Vec<(Span, String)>,
     notes: Vec<String>,
@@ -3043,7 +3842,7 @@ fn inherited_context(cx: &LateContext<'_>, site: &Site<'_>) -> Context {
             context.notes.push(why);
             context.notes.push(covered_note(name, entry));
         }
-        Some((_, Source::Default(..))) | None => {}
+        Some((_, Source::Default(..) | Source::Glue(_))) | None => {}
     }
     context
 }
@@ -3880,6 +4679,7 @@ fn report_unknown_call(
         Grouping {
             merge: None,
             repeat,
+            problem: None,
         },
     );
 }
@@ -4344,6 +5144,8 @@ mod tests {
             "io_fail",
             "fmt_pass",
             "fmt_fail",
+            "drop_pass",
+            "drop_fail",
         ] {
             Test::example(NAME, example).run();
         }
