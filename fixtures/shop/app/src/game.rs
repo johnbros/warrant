@@ -44,8 +44,10 @@ impl Rule for Gravity {
 }
 
 /// VIOLATION (a derive in a covered crate): `sim::Pos`'s derived `Hash` is
-/// not covered by the default, in `sim` or here, and `Hash::hash` has no
-/// table entry, so the call is unknown.
+/// not covered by the default, in `sim` or here; it keeps to `Hash::hash`'s
+/// table entry. But the hasher is a `DefaultHasher`, whose `finish` is not
+/// `deterministic` (its keys may be `RandomState`'s), and the call reaches
+/// its `Hasher` impl. A generic `H: Hasher` would pass.
 #[warrant(pure, deterministic)]
 pub fn position_hash(pos: Pos, hasher: &mut std::collections::hash_map::DefaultHasher) {
     use std::hash::Hash;

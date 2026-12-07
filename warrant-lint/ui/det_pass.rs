@@ -2,8 +2,8 @@
 // maths, `BTreeMap`, `Vec`, `Option`, closures, `?` and `for`, a leaf that
 // asserts `deterministic` over a `HashMap`, and traits; and (#15) floats,
 // cells, `Rc`, hash-map lookups, `collect`, unstable sorts, Unicode string
-// methods, operator impls and derived impls on structs of std types. The
-// lint is silent.
+// methods, operator impls and derived impls on structs of std types; and
+// (#22 follow-up) hashing. The lint is silent.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -18,7 +18,7 @@ use std::time::Duration;
 use warrant_macros::warrant;
 
 /// A fixed-point number with 16 fractional bits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Fixed(i64);
 
 impl Fixed {
@@ -411,7 +411,105 @@ fn in_memory_io(
     bytes
 }
 
+// Hashing (#22 follow-up). `Hash::hash` and the `Hasher` methods are
+// `deterministic` apart from the hasher and the value: an FNV-1a hasher of
+// the project's own that keeps to the entries, unannotated, and derived
+// `Hash` on integers, `String`, `Vec`, `Option`, arrays, tuples, a nested
+// user type and an enum.
+#[derive(Default)]
+struct Fnv(u64);
+
+impl std::hash::Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Kind {
+    Rock,
+    Ship(u8),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    id: u32,
+    name: String,
+    path: Vec<u8>,
+    tag: Option<i64>,
+    cells: [u8; 4],
+    pair: (u16, char),
+    kind: Kind,
+    size: Fixed,
+}
+
+// A generic hasher is the caller's to answer for, like a stream.
+#[warrant(pure, deterministic)]
+fn digest<T: std::hash::Hash, H: std::hash::Hasher>(value: &T, hasher: &mut H) -> u64 {
+    value.hash(hasher);
+    hasher.finish()
+}
+
+#[warrant(pure, deterministic)]
+fn fingerprint(key: &Key) -> (u64, u64, u64) {
+    use std::hash::{BuildHasher, Hash, Hasher};
+    let mut fnv = Fnv(0xcbf2_9ce4_8422_2325);
+    key.hash(&mut fnv);
+    fnv.write_u32(7);
+    let by_build = std::hash::BuildHasherDefault::<Fnv>::default().hash_one(key);
+    (fnv.finish(), digest(key, &mut Fnv::default()), by_build)
+}
+
+// A map keyed by a derived `Hash`, with the project's hasher: inserts reach
+// `Key`'s impl and `Fnv`'s through their bounds, and both keep to the
+// entries.
+#[warrant(pure, deterministic)]
+fn index(keys: &[Key]) -> usize {
+    let mut map: HashMap<Key, usize, std::hash::BuildHasherDefault<Fnv>> = HashMap::default();
+    for (i, key) in keys.iter().enumerate() {
+        map.insert(key.clone(), i);
+    }
+    map.len()
+}
+
+// A `DefaultHasher` is fine in `pure` code; only `finish` is not
+// `deterministic`. Feeding one is.
+#[warrant(pure)]
+fn std_digest(key: &Key) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    key.hash(&mut hasher);
+    hasher.finish()
+}
+
+// `write` is `DefaultHasher`'s own; a default method such as `write_u64`
+// reaches its whole `Hasher` impl, `finish` included (see `det_fail.rs`).
+#[warrant(pure, deterministic)]
+fn feed(hasher: &mut std::hash::DefaultHasher, key: &Key) {
+    use std::hash::Hasher;
+    hasher.write(&key.path);
+}
+
 fn main() {
+    let key = Key {
+        id: 1,
+        name: String::from("a"),
+        path: vec![1],
+        tag: None,
+        cells: [0; 4],
+        pair: (1, 'a'),
+        kind: Kind::Ship(2),
+        size: Fixed(3),
+    };
+    let _ = (fingerprint(&key), index(&[key.clone()]), std_digest(&key));
+    let _ = Kind::Rock;
+    feed(&mut std::hash::DefaultHasher::new(), &key);
     let _ = in_memory_io(b"a\nb", &[], &mut []);
     let by_id = HashMap::from([(2, 20), (1, 10)]);
     let _ = totals(&[(1, 2), (1, 3)]);

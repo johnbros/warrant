@@ -104,8 +104,45 @@ fn digest(point: &Point) -> u64 {
     hasher.finish()
 }
 
-// A derived impl that does not keep to its trait's table entry gets today's
-// warning, and covered code that reaches it is told.
+// A hand-written hasher in covered code is held to the default: one that
+// reads the clock is an error in its body (#22 follow-up).
+struct Clocked(u64);
+
+impl Hasher for Clocked {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.0 ^= bytes.len() as u64 ^ std::time::Instant::now().elapsed().as_nanos() as u64;
+    }
+}
+
+// `RandomState` holds the process's random keys.
+fn seeded(point: &Point) -> u64 {
+    use std::hash::BuildHasher;
+    std::hash::RandomState::new().build_hasher().finish() ^ Clocked(0).finish() ^ {
+        let mut hasher = Clocked(0);
+        point.hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+// A derived `Hash` that feeds a path, whose hash follows the OS's syntax,
+// falls short of the entry's `deterministic`: no warning on the derive
+// (#22 follow-up), and covered code that reaches it is told why.
+#[derive(Hash)]
+struct Place {
+    path: std::path::PathBuf,
+}
+
+fn place_digest(place: &Place, hasher: &mut Clocked) {
+    place.hash(hasher);
+}
+
+// So does a derived `Clone` of a `OnceLock`. (A derived impl that has an
+// effect the entry lacks, or calls something unknown, is still warned
+// about.)
 #[derive(Clone)]
 struct Cache {
     value: OnceLock<i64>,
@@ -173,6 +210,13 @@ fn main() {
     passes_shout(1);
     let point = Point { x: 1, y: 2 };
     let _ = (describe(&point), digest(&point), noisy_sum(&[1, 2]));
+    let _ = seeded(&point);
+    place_digest(
+        &Place {
+            path: std::path::PathBuf::new(),
+        },
+        &mut Clocked(0),
+    );
     let _ = copy_cache(&Cache {
         value: OnceLock::new(),
     });

@@ -73,8 +73,9 @@
 #     `size_of`/`align_of` ("the size of a type is not stable across
 #     compilations"), the float functions std says are not exactly specified
 #     (see Floats below), formatting (`{:p}` prints an address, `{:?}` on a
-#     `HashMap` its order), hashing (`Hash` output "should not be considered
-#     portable across platforms"), paths (their syntax is the OS's) and
+#     `HashMap` its order), `DefaultHasher::finish` and hashing what differs
+#     between machines (see Hashing below), paths (their syntax is the OS's)
+#     and
 #     anything with an effect other than `may_panic`.
 #     A trait entry that says `deterministic` holds the project's own impls
 #     of the trait to it, like any claim on a trait entry, and vouches for
@@ -1557,6 +1558,84 @@
 "std::process::ExitStatusError::*" = "pure, deterministic"
 "std::process::Output::*" = "pure, deterministic"
 "std::process::Stdio::*" = "pure"
+
+# --- Hashing (#22 follow-up) ---------------------------------------------------
+# `Hash` and `Hasher` describe each method apart from the hasher and the value
+# hashed, like the I/O traits: `Hash::hash` feeds a value's data to the
+# hasher it is given, and `Hasher::write_u32` and the rest feed bytes to
+# `write`. They are `pure, deterministic`: what std's impls feed is the
+# value's data (an integer's native-endian bytes, a length as a `usize`, a
+# `str`'s bytes and a `0xff`), the same on every 64-bit little-endian target;
+# std's "not portable across platforms" is about endianness and `usize`'s
+# width, which the same-build assumption (#15) already excludes. None
+# documents a panic. What a hasher or a value really does comes from its
+# impl: a type's entries below (combined with these by the lookup rule), the
+# project's own impls (#16), and, through `T: Hash` and `H: Hasher` bounds,
+# rule 4, so `x.hash(&mut my_hasher)` and `map.insert(k, v)` are charged
+# with what `MyHasher`'s or `K`'s impl does.
+"std::hash::Hash::hash" = "pure, deterministic"
+"std::hash::Hash::hash_slice" = "pure, deterministic"
+"std::hash::Hasher::finish" = "pure, deterministic"
+"std::hash::Hasher::write" = "pure, deterministic"
+"std::hash::Hasher::write_i128" = "pure, deterministic"
+"std::hash::Hasher::write_i16" = "pure, deterministic"
+"std::hash::Hasher::write_i32" = "pure, deterministic"
+"std::hash::Hasher::write_i64" = "pure, deterministic"
+"std::hash::Hasher::write_i8" = "pure, deterministic"
+"std::hash::Hasher::write_isize" = "pure, deterministic"
+"std::hash::Hasher::write_length_prefix" = "pure, deterministic"
+"std::hash::Hasher::write_str" = "pure, deterministic"
+"std::hash::Hasher::write_u128" = "pure, deterministic"
+"std::hash::Hasher::write_u16" = "pure, deterministic"
+"std::hash::Hasher::write_u32" = "pure, deterministic"
+"std::hash::Hasher::write_u64" = "pure, deterministic"
+"std::hash::Hasher::write_u8" = "pure, deterministic"
+"std::hash::Hasher::write_usize" = "pure, deterministic"
+# Std's hashers. A `DefaultHasher` from `DefaultHasher::new` has fixed keys,
+# and its algorithm, though "not specified" and not to "be relied upon over
+# releases", is the same in every run of one build, which is what
+# `deterministic` asks (as for `sort_unstable`). But one built by
+# `RandomState` has the process's random keys, and the type can't tell the
+# two apart; `finish` is where the keys show, so it is `pure` only. Feeding
+# it is `deterministic`. A project that only hashes with `DefaultHasher::new`
+# can say `"std::hash::DefaultHasher::finish" = "pure, deterministic"` in
+# its own `dylint.toml`. `RandomState::new` stays unlisted (see the header);
+# `build_hasher` and `hash_one` on a `RandomState` show its keys. The
+# deprecated `SipHasher` has fixed or caller-supplied keys. `BuildHasher`
+# itself is not listed: `HashMap`'s methods are bounded by `S: BuildHasher`,
+# and an entry would charge every insert with `RandomState::build_hasher`
+# through rule 4, though a map's contents don't depend on its seed (#15).
+"std::hash::BuildHasherDefault::*" = "pure, deterministic"
+"std::hash::DefaultHasher::*" = "pure, deterministic"
+"std::hash::DefaultHasher::finish" = "pure"
+"std::hash::RandomState::build_hasher" = "pure"
+"std::hash::RandomState::hash_one" = "pure"
+"std::hash::SipHasher::*" = "pure, deterministic"
+# Values whose `Hash` feeds what is not the same on every machine: an
+# address (raw pointers, `NonNull`, `fn` pointers, `ptr::hash`), a value the
+# compiler derives from where the crate was built (`TypeId`; a
+# `Location`'s file path, which for a dependency is under the builder's
+# home directory), the order threads were created in (`ThreadId`), a
+# platform's representation (`Instant`, `SystemTime`, `FileType`), or the
+# OS's path syntax and encoding (`Path`, `PathBuf`, their components,
+# `OsStr`, `OsString`).
+"fn::hash" = "pure"
+"pointer::hash" = "pure"
+"std::any::TypeId::hash" = "pure"
+"std::ffi::OsStr::hash" = "pure"
+"std::ffi::OsString::hash" = "pure"
+"std::fs::FileType::hash" = "pure"
+"std::panic::Location::hash" = "pure"
+"std::path::Component::hash" = "pure"
+"std::path::Path::hash" = "pure"
+"std::path::PathBuf::hash" = "pure"
+"std::path::Prefix::hash" = "pure"
+"std::path::PrefixComponent::hash" = "pure"
+"std::ptr::NonNull::hash" = "pure"
+"std::ptr::hash" = "pure"
+"std::thread::ThreadId::hash" = "pure"
+"std::time::Instant::hash" = "pure"
+"std::time::SystemTime::hash" = "pure"
 
 # --- Randomness ------------------------------------------------------------------
 # Std's only explicit random source is the unstable `std::random` module.

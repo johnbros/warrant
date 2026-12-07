@@ -72,6 +72,7 @@ pub fn type_path(tcx: TyCtxt<'_>, ty: Ty<'_>) -> Option<String> {
         ty::Slice(_) => "slice",
         ty::Array(..) => "array",
         ty::RawPtr(..) => "pointer",
+        ty::FnPtr(..) => "fn",
         ty::Int(int) => int.name_str(),
         ty::Uint(uint) => uint.name_str(),
         ty::Float(float) => float.name_str(),

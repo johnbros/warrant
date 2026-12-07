@@ -915,8 +915,19 @@ impl Warrant {
         if default.keeps() {
             return;
         }
-        let TableDefault { trait_fn, findings } = &default;
         let tcx = cx.tcx;
+        // A derived impl that falls short only of a property (`deterministic`:
+        // a derived `Hash` that feeds a path, a derived `Clone` of a
+        // `OnceLock`) is not warned about. It can't carry a claim, its author
+        // chose the field that makes it so, and the error belongs where
+        // `deterministic` is claimed: code that reaches it is checked against
+        // the table's claims less that property. Warning at every such derive
+        // would charge crates that never claim `deterministic` (#22
+        // follow-up).
+        if is_derived(tcx, impl_fn) && default.claims().is_some() {
+            return;
+        }
+        let TableDefault { trait_fn, findings } = &default;
         let name = tcx.def_path_str(impl_fn);
         let trait_name = &trait_fn.name;
         const SHOWN: usize = 3;
@@ -1206,7 +1217,10 @@ impl Warrant {
                     name,
                     claims: Some((
                         Cow::Owned(claims),
-                        Source::Default(Box::new(default.trait_fn)),
+                        Source::Default(
+                            Box::new(default.trait_fn.clone()),
+                            default.derived_why(tcx, impl_fn),
+                        ),
                     )),
                     keys: Vec::new(),
                     impl_fn: None,
@@ -1521,7 +1535,10 @@ impl Warrant {
             .instantiate_identity()
             .skip_normalization()
             .peel_refs();
-        let delegates = matches!(header.kind(), ty::Param(_));
+        // `impl<F: FnPtr> Hash for F` is for `fn` pointers, not a blanket
+        // impl that hands on to another.
+        let delegates = matches!(header.kind(), ty::Param(_))
+            && !matches!(self_ty.peel_refs().kind(), ty::FnPtr(..));
         let type_key = paths::type_path(tcx, self_ty.peel_refs());
         for &impl_fn in tcx.associated_item_def_ids(impl_id) {
             if tcx.def_kind(impl_fn) != DefKind::AssocFn {
@@ -1540,7 +1557,8 @@ impl Warrant {
                 Some((claims, Some(_))) => (Some(claims), ReachedKind::Covered, None),
                 None if impl_fn.is_local() => match self.table_default(cx, impl_fn) {
                     Some(default) if !default.keeps() => {
-                        (default.claims(), ReachedKind::Quiet, None)
+                        let why = default.derived_why(tcx, impl_fn);
+                        (default.claims(), ReachedKind::Quiet { why }, None)
                     }
                     _ => continue,
                 },
@@ -1577,9 +1595,17 @@ impl Warrant {
                     }
                 }
             };
+            // An impl for a type with no path (`*const T`, `fn()`) prints as
+            // `core::hash::impls::<impl Hash for *const T>::hash`; name it
+            // by the type it was reached for instead.
+            let mut name = tcx.def_path_str(impl_fn);
+            if name.contains("<impl ") {
+                let trait_path = tcx.def_path_str(tcx.parent(trait_fn));
+                name = format!("<{self_ty} as {trait_path}>::{}", tcx.item_name(impl_fn));
+            }
             let reached = Reached {
                 impl_fn,
-                name: tcx.def_path_str(impl_fn),
+                name,
                 ty: String::new(),
                 trait_fn: bound.name.clone(),
                 table_claims: table_claims.clone().into_owned(),
@@ -2208,7 +2234,9 @@ enum Source<'a> {
     /// For a local impl method with no `#[warrant]` that keeps to every
     /// claim the table gives this trait method except a property
     /// (`deterministic`, say): the table's claims less that property.
-    Default(Box<Callee<'a>>),
+    /// The second field, for a derived impl (which gets no warning when
+    /// all it misses is a property), says why, completing "it ...".
+    Default(Box<Callee<'a>>, Option<String>),
 }
 
 /// What the quiet check of a local impl method with no `#[warrant]` against
@@ -2224,6 +2252,15 @@ impl TableDefault<'_> {
     /// Whether the impl keeps to the table's claims.
     fn keeps(&self) -> bool {
         self.findings.is_empty()
+    }
+
+    /// For a derived impl that misses only a property, and so has no
+    /// warning on it, what its first call that misses it does.
+    fn derived_why(&self, tcx: TyCtxt<'_>, impl_fn: DefId) -> Option<String> {
+        if !is_derived(tcx, impl_fn) || self.claims().is_none() {
+            return None;
+        }
+        self.findings.first().map(|finding| finding.short.clone())
     }
 
     /// The claims calls that resolve to the impl are checked against: the
@@ -2302,7 +2339,9 @@ enum ReachedKind {
     Covered,
     /// None: it is local, and was checked quietly against the table's entry
     /// for its trait method.
-    Quiet,
+    /// The field, for a derived impl, says why it falls short, completing
+    /// "it ..."; others have a warning on them that says so.
+    Quiet { why: Option<String> },
     /// None: it is in another crate, and the table has entries for its type
     /// under this key (`std::fs::File::read`), combined with the trait's.
     Table { key: String },
@@ -2416,6 +2455,9 @@ fn check_reached(
                 (Some(claims), ReachedKind::Declared) => format!("declares `{claims}`"),
                 (Some(claims), ReachedKind::Table { key }) => {
                     format!("has `{claims}` from the table, under `{key}`")
+                }
+                (Some(claims), ReachedKind::Quiet { why: Some(why) }) => {
+                    format!("is derived and keeps only to `{claims}` (it {why})")
                 }
                 (Some(claims), _) => format!(
                     "has no `#[warrant]` claim and keeps only to `{claims}` (see the warning on it)"
@@ -2735,13 +2777,17 @@ fn check_call(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, why: O
         )),
         Source::Table(entries) => context.notes.push(table_note(&callee.name, entries)),
         Source::Covered(entry) => context.notes.push(covered_note(&callee.name, entry)),
-        Source::Default(trait_fn) => {
+        Source::Default(trait_fn, why) => {
             if let Some((_, Source::Table(entries))) = &trait_fn.claims {
                 context.notes.push(table_note(&trait_fn.name, entries));
             }
+            let why = match why {
+                Some(why) => format!("it is derived, and {why}"),
+                None => "see the warning on it".into(),
+            };
             context.notes.push(format!(
                 "`{}` has no `#[warrant]` claim and does not keep to every claim the table gives \
-                 `{}` (see the warning on it), so it is held to those it keeps: `{callee_claims}`",
+                 `{}` ({why}), so it is held to those it keeps: `{callee_claims}`",
                 callee.name, trait_fn.name
             ));
         }
@@ -2820,7 +2866,7 @@ fn check_deterministic(
             "if `{name}` always gives the same result for the same arguments, give it its own \
              `#[warrant(...)]` claim that says `deterministic`"
         )),
-        Some((_, Source::Default(_))) if is_derived(cx.tcx, callee.def_id) => helps.push(format!(
+        Some((_, Source::Default(..))) if is_derived(cx.tcx, callee.def_id) => helps.push(format!(
             "`{name}` is derived, so it can't carry a claim; if it should be deterministic, \
              implement the trait by hand with a `#[warrant(...)]` claim saying so"
         )),
@@ -2892,7 +2938,7 @@ fn inherited_context(cx: &LateContext<'_>, site: &Site<'_>) -> Context {
             context.notes.push(why);
             context.notes.push(covered_note(name, entry));
         }
-        Some((_, Source::Default(_))) | None => {}
+        Some((_, Source::Default(..))) | None => {}
     }
     context
 }

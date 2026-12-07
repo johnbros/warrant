@@ -53,11 +53,12 @@ const EXPECTED: &[&str] = &[
      `<game::Gravity as sim::Rule>::apply` implements `sim::Rule::apply`, which is \
      `deterministic`, but calls `std::fmt::Arguments::from_str`, which is not",
     // Derived impls are never covered, in `sim`'s build or `app`'s: the
-    // derived `Hash` on `sim::Pos` is unknown, since `Hash::hash` has no
-    // table entry.
-    "error [warrant_unverified] app/src/game.rs:52:5: \
-     `game::position_hash` is declared `deterministic` and `pure` but calls \
-     `std::hash::Hash::hash`, which has no `#[warrant]` claim or table entry",
+    // derived `Hash` on `sim::Pos` keeps to `Hash::hash`'s table entry. The
+    // `DefaultHasher` it is given does not (#22 follow-up).
+    "error [warrant_deterministic] app/src/game.rs:54:5: \
+     `game::position_hash` is declared `deterministic` but calls \
+     `std::hash::Hash::hash`, which may call \
+     `<std::hash::DefaultHasher as std::hash::Hasher>::finish`, which is not",
     // Cross-crate impl claim (#16): `store::log::LogLines`'s `next` declares
     // `effects(fs)` in `store`, beyond the built-in table's `pure` for
     // `Iterator::next`. A `for` loop resolves to the impl and uses its

@@ -240,7 +240,8 @@ impl Add for Meters {
 
 // So does a `Default`, and a derived `Clone`, checked against `Clone`'s
 // entry: cloning a `OnceLock`, like setting one, reads whether another
-// thread has set it.
+// thread has set it. (The derive itself gets no warning, since all it
+// misses is `deterministic`; the caller is told why.)
 #[allow(dead_code)]
 #[derive(Clone)]
 struct Config {
@@ -273,7 +274,148 @@ fn skips_a_byte(reader: &mut &[u8]) {
     reader.consume(1);
 }
 
+// Hashing (#22 follow-up). The traits' entries describe each method apart
+// from the hasher and the value; what those do is charged where they are
+// known.
+#[derive(Default)]
+struct Fnv(u64);
+
+impl std::hash::Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+#[warrant(pure, deterministic)]
+fn digest<T: std::hash::Hash, H: std::hash::Hasher>(value: &T, hasher: &mut H) -> u64 {
+    value.hash(hasher);
+    hasher.finish()
+}
+
+// A hasher that reads the clock, and says so: its users are charged, called
+// directly or through generic code.
+struct Clocked(u64);
+
+impl std::hash::Hasher for Clocked {
+    #[warrant(pure, deterministic)]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[warrant(effects(clock))]
+    fn write(&mut self, bytes: &[u8]) {
+        let now = std::time::Instant::now();
+        self.0 ^= bytes.len() as u64 ^ now.elapsed().as_nanos() as u64;
+    }
+}
+
+#[warrant(deterministic)]
+fn clocked_digest(value: u32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = Clocked(0);
+    value.hash(&mut hasher);
+    hasher.write(b"x");
+    digest(&value, &mut hasher)
+}
+
+// One that does not say so: a warning on the impl, and calls that reach it
+// are unknown.
+struct Unclaimed(u64);
+
+impl std::hash::Hasher for Unclaimed {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.0 ^= bytes.len() as u64 ^ std::time::Instant::now().elapsed().as_nanos() as u64;
+    }
+}
+
+#[warrant(deterministic)]
+fn unclaimed_digest(value: u32) -> u64 {
+    digest(&value, &mut Unclaimed(0))
+}
+
+// A value whose own `Hash` is not `deterministic`: a map keyed by it is
+// charged through `K: Hash`, and so is generic code given it.
+#[derive(PartialEq, Eq)]
+struct Stamp(u64);
+
+impl std::hash::Hash for Stamp {
+    #[warrant(pure)]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.0);
+    }
+}
+
+#[warrant(pure, deterministic)]
+fn stamps(stamp: Stamp) -> usize {
+    let mut map: HashMap<Stamp, u8, std::hash::BuildHasherDefault<Fnv>> = HashMap::default();
+    let _ = digest(&stamp, &mut Fnv::default());
+    map.insert(stamp, 1);
+    map.len()
+}
+
+// A `RandomState` holds the process's random keys: making one is unknown,
+// and building a hasher from it or hashing with it is not `deterministic`.
+#[warrant(pure, deterministic)]
+fn seeded(value: u32) -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let hasher = std::hash::RandomState::new().build_hasher();
+    hasher.finish() ^ std::hash::RandomState::default().hash_one(value)
+}
+
+// `DefaultHasher::finish` is not `deterministic`, since the type can't tell
+// `new`'s fixed keys from `RandomState`'s. A default method such as
+// `write_u64` reaches the whole `Hasher` impl, so it is reported too: a
+// false alarm, as feeding a hasher shows nothing of its keys.
+#[warrant(pure, deterministic)]
+fn default_hasher(value: u64) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::hash::DefaultHasher::new();
+    hasher.write_u64(value);
+    hasher.finish()
+}
+
+// Values whose `Hash` feeds what differs between machines or runs:
+// addresses, a `TypeId`, a thread's id, a path.
+#[warrant(pure, deterministic)]
+fn hashes_addresses(
+    value: &u32,
+    f: fn(u32) -> u32,
+    path: &Path,
+    ty: std::any::TypeId,
+    thread: std::thread::ThreadId,
+) -> u64 {
+    use std::hash::Hash;
+    let mut fnv = Fnv::default();
+    (value as *const u32).hash(&mut fnv);
+    std::ptr::NonNull::from(value).hash(&mut fnv);
+    f.hash(&mut fnv);
+    std::ptr::hash(value, &mut fnv);
+    ty.hash(&mut fnv);
+    thread.hash(&mut fnv);
+    path.hash(&mut fnv);
+    digest(&(value as *const u32), &mut Fnv::default())
+}
+
 fn main() {
+    let _ = (clocked_digest(1), unclaimed_digest(1), stamps(Stamp(1)));
+    let _ = (seeded(1), default_hasher(1));
+    let _ = hashes_addresses(
+        &1,
+        |x| x,
+        Path::new("a"),
+        std::any::TypeId::of::<u32>(),
+        std::thread::current().id(),
+    );
     skips_a_byte(&mut &b"a"[..]);
     let scores = HashMap::from([(1, 10), (2, 20)]);
     let tick = AtomicU64::new(0);

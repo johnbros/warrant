@@ -162,10 +162,11 @@ fn tick_and_send(ticks: &mut Ticks) -> Option<u32> {
     ticks.next()
 }
 
-// A derived `Clone` that clones a `OnceLock`, which is not `deterministic`:
-// one warning at the derive. Its body keeps to every other claim the table
-// gives `Clone::clone`, so callers see it as `pure`: `pure` code may clone
-// it, `deterministic` code may not.
+// A derived `Clone` that clones a `OnceLock`, which is not `deterministic`.
+// Its body keeps to every other claim the table gives `Clone::clone`, so
+// callers see it as `pure`: `pure` code may clone it, `deterministic` code
+// may not, and is told why. A derived impl that misses only a property gets
+// no warning at the derive (#22 follow-up).
 #[derive(Clone)]
 struct Config {
     cached: OnceLock<u32>,

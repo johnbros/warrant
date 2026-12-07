@@ -158,9 +158,27 @@ fn builds_a_hash_map() -> std::collections::HashMap<u32, u32> {
     std::collections::HashMap::new()
 }
 
-// A hasher has no table entry. Each unknown callee is explained once per
-// function; the first report also says one prefix entry would cover all
-// three, since they share the parent path `std::hash::DefaultHasher`.
+// Each unknown callee is explained once per function; the first report also
+// says one prefix entry would cover both, since they share the parent path
+// `std::collections::HashMap`.
+#[warrant(pure)]
+fn builds_two_hash_maps() -> usize {
+    let a: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    let b: std::collections::HashMap<u32, u32> = std::collections::HashMap::with_capacity(4);
+    a.len() + b.len()
+}
+
+// A trait method with no table entry, on a type with none: the help offers
+// a key for the trait method and one for this type's.
+#[warrant(pure)]
+fn type_of_a_pipe(pipe: std::io::PipeReader) -> std::any::TypeId {
+    use std::any::Any;
+    pipe.type_id()
+}
+
+// A `DefaultHasher`'s `finish` is not `deterministic` (#22 follow-up): the
+// type can't tell `DefaultHasher::new`'s fixed keys from the random ones
+// `RandomState` gives it. Feeding it is.
 #[warrant(pure, deterministic)]
 fn hashes(a: &[u8], b: &[u8]) -> u64 {
     use std::hash::Hasher as _;
@@ -257,6 +275,10 @@ fn main() {
         &std::sync::atomic::AtomicU32::new(0),
     );
     let _ = builds_a_hash_map();
+    let _ = builds_two_hash_maps();
+    if let Ok((pipe, _)) = std::io::pipe() {
+        let _ = type_of_a_pipe(pipe);
+    }
     let _ = hashes(b"a", b"b");
     if let Ok(mut file) = std::fs::File::open("x") {
         pure_but_reads_through_a_trait(&mut file, &mut String::new());

@@ -76,6 +76,43 @@ pub mod sim {
         Night(u8),
     }
 
+    // Hashing (#22 follow-up): a hand-written FNV-1a hasher in covered code
+    // keeps to the default, and so does a derived `Hash` on integers,
+    // `String`, `Vec`, `Option`, arrays, tuples, nested user types and
+    // enums, used with it.
+    #[derive(Default)]
+    pub struct Fnv(u64);
+
+    impl std::hash::Hasher for Fnv {
+        fn finish(&self) -> u64 {
+            self.0
+        }
+
+        fn write(&mut self, bytes: &[u8]) {
+            for byte in bytes {
+                self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    pub struct Label {
+        pub name: String,
+        pub path: Vec<u8>,
+        pub tag: Option<u32>,
+        pub cells: [u8; 4],
+        pub pair: (u16, char),
+        pub at: Fixed,
+        pub phase: Phase,
+    }
+
+    pub fn fingerprint(label: &Label) -> u64 {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        let mut fnv = Fnv(0xcbf2_9ce4_8422_2325);
+        label.hash(&mut fnv);
+        fnv.finish() ^ std::hash::BuildHasherDefault::<Fnv>::default().hash_one(label)
+    }
+
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct World {
         pub tick: u64,
@@ -166,4 +203,13 @@ fn main() {
     sim::report::show(&world);
     sim::Reporter::report(&world);
     let _ = sim::Shape::double_area(&sim::Fixed(2));
+    let _ = sim::fingerprint(&sim::Label {
+        name: String::new(),
+        path: Vec::new(),
+        tag: None,
+        cells: [0; 4],
+        pair: (0, 'a'),
+        at: sim::Fixed(1),
+        phase: sim::Phase::Day,
+    });
 }
