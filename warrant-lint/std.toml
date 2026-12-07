@@ -39,8 +39,8 @@
 #   - In-process memory is not an effect: allocation, atomics, locks,
 #     channels, threads and interior mutability are listed as `pure`, or
 #     `effects(may_panic)` where their docs say a caller can make them panic
-#     (`RefCell::borrow_mut`, an atomic `load` given a `Release` ordering, a
-#     `Mutex` locked again by the thread holding it). Reading the clock or
+#     (`RefCell::borrow_mut`, a `Mutex` locked again by the thread holding
+#     it). Atomics are `pure`. Reading the clock or
 #     sleeping is `clock`. The closure given to `thread::spawn` is checked
 #     where it is written, like any closure.
 #
@@ -1009,21 +1009,13 @@
 "std::thread::yield_now" = "pure"
 
 # --- Atomics, locks and channels -------------------------------------------------
-# Shared memory in the process is not an effect. The documented panics: an
-# atomic `load`, `store`, `compare_exchange` or `fetch_update` given an
-# ordering it can't use, a `fence` with `Relaxed`, a `Mutex` or `RwLock`
-# locked again by the thread holding it, a `Condvar` used with two mutexes,
-# a `OnceLock` initialised from inside its own initialiser.
+# Shared memory in the process is not an effect. The documented panics: a
+# `Mutex` or `RwLock` locked again by the thread holding it, a `Condvar` used
+# with two mutexes, a `OnceLock` initialised from inside its own initialiser.
+# Atomics are `pure` throughout: their one documented panic is an ordering the
+# operation can't use, and rustc's deny-by-default `invalid_atomic_ordering`
+# lint already rejects that.
 "std::sync::atomic::*" = "pure"
-"std::sync::atomic::Atomic::compare_exchange" = "effects(may_panic)"
-"std::sync::atomic::Atomic::compare_exchange_weak" = "effects(may_panic)"
-"std::sync::atomic::Atomic::fetch_update" = "effects(may_panic)"
-"std::sync::atomic::Atomic::load" = "effects(may_panic)"
-"std::sync::atomic::Atomic::store" = "effects(may_panic)"
-"std::sync::atomic::Atomic::try_update" = "effects(may_panic)"
-"std::sync::atomic::Atomic::update" = "effects(may_panic)"
-"std::sync::atomic::compiler_fence" = "effects(may_panic)"
-"std::sync::atomic::fence" = "effects(may_panic)"
 
 "std::sync::Condvar::new" = "pure"
 "std::sync::Condvar::notify_all" = "pure"

@@ -117,7 +117,7 @@ fn idempotent_but_spawns(program: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-// Locks, `RefCell` borrows and atomic loads have documented panics.
+// Locks and `RefCell` borrows have documented panics; atomics do not count.
 #[warrant(pure)]
 fn pure_but_locks(
     ids: &std::sync::Mutex<Vec<u32>>,

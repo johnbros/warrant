@@ -179,14 +179,6 @@ LL |         ids.push(*cache.borrow_mut());
    |
    = note: the claims on `std::cell::RefCell::borrow_mut` come from the built-in table: `"std::cell::RefCell::borrow_mut" = "effects(may_panic)"`
 
-error: `pure_but_locks` is declared `pure` but calls `std::sync::atomic::Atomic::load`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:130:13
-   |
-LL |     let _ = counter.load(std::sync::atomic::Ordering::Relaxed);
-   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = note: the claims on `std::sync::atomic::Atomic::load` come from the built-in table: `"std::sync::atomic::Atomic::load" = "effects(may_panic)"`
-
 warning: `builds_a_hash_map` calls `std::collections::HashMap::new`, which has no `#[warrant]` claim or table entry
   --> $DIR/std_fail.rs:138:5
    |
@@ -211,5 +203,5 @@ LL |     let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(file),
            "std::io::BufReader::read_line" = "..."
            (the first line covers every type; the second only this one)
 
-error: aborting due to 19 previous errors; 5 warnings emitted
+error: aborting due to 18 previous errors; 5 warnings emitted
 
