@@ -3,7 +3,7 @@
 use proc_macro2::TokenStream;
 use syn::meta::ParseNestedMeta;
 use syn::parse::Parser;
-use warrant_core::{Claims, ClaimsBuilder, Property};
+use warrant_core::{ClaimError, Claims, ClaimsBuilder, Property};
 
 /// Reads the attribute's arguments. The grammar's rules live in
 /// `warrant_core::ClaimsBuilder`, shared with the plain-text parser that reads
@@ -19,6 +19,7 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
 
     let mut builder = ClaimsBuilder::new();
     let mut pure = None;
+    let mut deterministic = None;
 
     let parser = syn::meta::parser(|meta| {
         let ident = ident_of(&meta)?;
@@ -37,27 +38,41 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
             opened.map_err(|error| meta.error(error))?;
             return meta.parse_nested_meta(|inner| {
                 let inner_name = ident_of(&inner)?.to_string();
-                let added = if name == "effects" {
-                    builder.effect(&inner_name).map(drop)
+                if name == "effects" {
+                    builder
+                        .effect(&inner_name)
+                        .map_err(|error| inner.error(error))?;
                 } else {
-                    builder.asserted(&inner_name).map(drop)
-                };
-                added.map_err(|error| inner.error(error))
+                    let property = builder
+                        .asserted(&inner_name)
+                        .map_err(|error| inner.error(error))?;
+                    if property == Property::Deterministic {
+                        deterministic = Some(ident_of(&inner)?.span());
+                    }
+                }
+                Ok(())
             });
         }
 
-        if builder.property(&name).map_err(|error| meta.error(error))? == Property::Pure {
-            pure = Some(ident.span());
+        match builder.property(&name).map_err(|error| meta.error(error))? {
+            Property::Pure => pure = Some(ident.span()),
+            Property::Deterministic => deterministic = Some(ident.span()),
+            Property::Idempotent => {}
         }
         Ok(())
     });
     parser.parse2(args)?;
 
-    // Every contradiction involves `pure` (with effects, or with an
-    // assertion); point at `pure`.
-    builder
-        .finish()
-        .map_err(|error| syn::Error::new(pure.unwrap_or_else(proc_macro2::Span::call_site), error))
+    // Every contradiction is about `pure` or `deterministic` (with effects,
+    // or with an assertion either already implies); point at that word.
+    builder.finish().map_err(|error| {
+        let span = match error {
+            ClaimError::PureWithEffects(_) | ClaimError::PureWithAssertion(_) => pure,
+            ClaimError::DeterministicWithEffects(_)
+            | ClaimError::DeterministicWithAssertedIdempotent => deterministic,
+        };
+        syn::Error::new(span.unwrap_or_else(proc_macro2::Span::call_site), error)
+    })
 }
 
 fn ident_of(meta: &ParseNestedMeta<'_>) -> syn::Result<syn::Ident> {
@@ -151,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn only_idempotent_can_be_asserted() {
+    fn only_idempotent_and_deterministic_can_be_asserted() {
         for args in [
             quote!(assert(pure)),
             quote!(assert(effects(fs))),
@@ -161,7 +176,7 @@ mod tests {
         ] {
             let message = error(args.clone());
             assert!(
-                message.contains("only `idempotent` can be asserted"),
+                message.contains("only `deterministic` and `idempotent` can be asserted"),
                 "{args}: {message}"
             );
         }
@@ -186,6 +201,54 @@ mod tests {
     #[test]
     fn rejects_pure_with_an_assertion() {
         assert!(error(quote!(pure, assert(idempotent))).contains("nothing to assert"));
+    }
+
+    #[test]
+    fn parses_deterministic() {
+        assert_eq!(
+            marker(quote!(deterministic)),
+            "@warrant/1 effects= properties=deterministic"
+        );
+        assert_eq!(
+            marker(quote!(pure, deterministic)),
+            "@warrant/1 effects= properties=deterministic,pure"
+        );
+        assert_eq!(
+            marker(quote!(deterministic, effects(may_panic))),
+            "@warrant/1 effects=may_panic properties=deterministic"
+        );
+        assert_eq!(
+            marker(quote!(pure, assert(deterministic))),
+            "@warrant/1 effects= properties=deterministic,pure asserted=deterministic"
+        );
+        assert_eq!(
+            marker(quote!(assert(deterministic), effects(may_panic))),
+            "@warrant/1 effects=may_panic properties=deterministic asserted=deterministic"
+        );
+    }
+
+    #[test]
+    fn rejects_bad_deterministic_claims() {
+        assert!(
+            error(quote!(deterministic, effects(fs)))
+                .contains("`deterministic` allows no effect except `may_panic`")
+        );
+        assert!(
+            error(quote!(assert(deterministic), effects(network)))
+                .contains("`deterministic` allows no effect except `may_panic`")
+        );
+        assert!(
+            error(quote!(deterministic, assert(idempotent)))
+                .contains("`deterministic` already implies `idempotent`")
+        );
+        assert!(
+            error(quote!(assert(idempotent, deterministic)))
+                .contains("`deterministic` already implies `idempotent`")
+        );
+        assert!(
+            error(quote!(deterministic, assert(deterministic)))
+                .contains("both declared and asserted")
+        );
     }
 
     #[test]

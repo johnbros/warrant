@@ -39,6 +39,8 @@ Claims:
 | `pure` | none of the effects below |
 | `idempotent` | safe to call again with the same arguments |
 | `assert(idempotent)` | the same, but *asserted*: its body is not checked for it (see below) |
+| `deterministic` | the same arguments give the same result on every run and every machine (see below) |
+| `assert(deterministic)` | the same, but *asserted* |
 | `effects(...)` | the effects the function may have, from the list below |
 
 | Effect | Meaning |
@@ -66,7 +68,7 @@ fn save_snapshot(path: &str, text: &str) {
 }
 ```
 
-Callers see `save_snapshot` as `idempotent`, exactly as if it said so. Its own body is not checked for idempotency, but its effects still are: a call that reaches `network` is still an error. This is the weakest kind of warrant, *asserted*: someone said so and nothing checked it. The assertion is recorded in the claim, so later tooling can list every assertion in a codebase. Only `idempotent` can be asserted; `assert(idempotent)` together with `idempotent` is an error, and so is `pure` with `assert(idempotent)`, since a `pure` function is already idempotent and checked. When an `idempotent` function calls something not safe to repeat, the error says it can be asserted. Provisional (#11).
+Callers see `save_snapshot` as `idempotent`, exactly as if it said so. Its own body is not checked for idempotency, but its effects still are: a call that reaches `network` is still an error. This is the weakest kind of warrant, *asserted*: someone said so and nothing checked it. The assertion is recorded in the claim, so later tooling can list every assertion in a codebase. Only `idempotent` and `deterministic` (below) can be asserted; `assert(idempotent)` together with `idempotent` is an error, and so is `pure` with `assert(idempotent)`, since a `pure` function is already idempotent and checked. When an `idempotent` function calls something not safe to repeat, the error says it can be asserted. Provisional (#11).
 
 `may_panic` means an *explicit* panic: `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!`, `unimplemented!`, or `unwrap`/`expect`, in the function or anything it calls, including standard-library functions documented to panic on their arguments (`Vec::remove`, `slice::split_at`, …). Indexing, arithmetic overflow, division by zero and allocation failure are out of scope, so a function without `may_panic` can still panic that way.
 
@@ -74,8 +76,8 @@ The standard library comes with claims: a built-in table ([`warrant-lint/std.tom
 
 Warrant never assumes undeclared code is pure. A call to a function with no claim, or through a function value it can't name, leaves the caller's claim unverified, and is reported once:
 
-- In a function declared `pure`, or `idempotent` (not asserted), it is an **error**, `warrant_unverified`. Those claims are about everything the function does, and can't be shown while one call is unknown.
-- Elsewhere (only `effects(...)`, or `assert(idempotent)`) it is a **warning**, `warrant_unknown_callee`, naming the claim left not fully checked.
+- In a function declared `pure`, or `idempotent` or `deterministic` (not asserted), it is an **error**, `warrant_unverified`. Those claims are about everything the function does, and can't be shown while one call is unknown. A call that leaves two of them unverified (`pure, deterministic`) is still reported once, naming both.
+- Elsewhere (only `effects(...)`, or an asserted `idempotent` or `deterministic`) it is a **warning**, `warrant_unknown_callee`, naming the claim left not fully checked.
 
 ```text
 error: `builds_a_hash_map` is declared `pure` but calls `std::collections::HashMap::new`, which has no `#[warrant]` claim or table entry
@@ -96,12 +98,51 @@ warning: `reader` calls `undeclared`, which has no `#[warrant]` claim, so the cl
 
 To accept one such function deliberately, allow or expect `warrant_unverified` on it (as below for `warrant_effects`). This split is provisional (#12).
 
+### `deterministic`
+
+`pure` is about effects, and in-process memory isn't one, so a `pure` function can still return something different on another run: it can read an atomic another thread changed, or iterate a `HashMap`, whose order is seeded per process. For code whose result must be bit-identical on every machine (a simulation that other machines replay to verify it, say), claim `deterministic`:
+
+```rust
+#[warrant(pure, deterministic)]
+fn step(position: i64, velocity: i64) -> i64 {
+    position.wrapping_add(velocity)
+}
+```
+
+- A `deterministic` function allows no effect except `may_panic` (a panic on the same input happens every time), so `deterministic, effects(fs)` is rejected. It is not "`pure` plus more": `pure` does not imply `deterministic`, and `deterministic` does not imply `pure`. `pure, deterministic` is the strongest claim.
+- It may only call functions that are `deterministic` too: declared so with `#[warrant]`, or given `deterministic` by a claims-table entry. A `pure` callee, or a `pure` table entry, is not enough. A violation is an error, `warrant_deterministic`; an unknown callee is a `warrant_unverified` error, as under `pure`.
+- Where determinism is first claimed over code that isn't (a function that collects from a `HashMap` and then sorts), write `assert(deterministic)`. Its body is not checked for determinism; its effects still are. `pure, assert(deterministic)` checks `pure` and asserts the rest. `deterministic` already implies `idempotent`, so `assert(idempotent)` alongside it is rejected; an `idempotent` function may call a `deterministic` one.
+- Impls of a `deterministic` trait method must be `deterministic` (checked or asserted), and unannotated impls are checked against it. The built-in table says `deterministic` for `Clone`, `PartialEq`, `PartialOrd`, `Ord`, `Iterator::next` and `IntoIterator::into_iter`, so your own impls of those, derived ones included, are held to it, even in a crate that never writes `deterministic`. A derived `Clone` on a struct with, say, a `Cell` field is an error until #15 decides what cells are.
+- In the built-in table, so far only an obviously safe core says `deterministic` (integer methods, `Option`/`Result`, `unwrap`/`expect` and the `panic!` family, `Clone`/`PartialEq`/`Ord`, `?` and `for`, iterator adapters, `Vec`, slices, `String`, `str`, `BTreeMap`/`BTreeSet`, `Duration`). Hash-map and hash-set iteration, atomics, locks, channels, threads, cells, formatting and float methods do not; the full audit is #15.
+
+```text
+error: `step` is declared `deterministic` but calls `halve`, which is not
+  |
+  |     halve(x) + 1
+  |     ^^^^^^^^
+  |
+  = note: `halve` is not declared `deterministic`, so it may give different results on different runs or machines
+  = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+  = help: if `halve` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+  = help: if `step` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+```
+
+What it does **not** catch yet, so a test that runs the same input on two machines and compares hashes is still needed (the lint narrows where that test can fail; it doesn't replace it):
+
+- built-in arithmetic on floats (`a * b` is not a call, so nothing sees it; which float *methods* are deterministic is #15);
+- `usize` and `isize` have different widths on 32- and 64-bit targets;
+- `unsafe` code (reading a pointer's address, say) and `Drop` impls, which run implicitly;
+- calls through `dyn` or a generic, which are checked only against the trait method's claim, and std's or other crates' impls of a trait whose table entry says `deterministic`, which the entry vouches for;
+- a table entry is an assertion: nothing checks the code it names.
+
+Provisional (#14).
+
 ### Traits, closures and other indirect calls
 
-- **Traits.** A call through a trait (`store.put(id)` on a `&dyn Store`, an `impl Store` or a `T: Store`, or `x.clone()`) is checked against the claim on the trait method: its `#[warrant]`, or, for a trait from another crate, its table entry (`std::clone::Clone::clone` is `pure`). Every impl of that trait method in your crate is held to the same claim. An impl method with its own `#[warrant]` must claim no more than the trait method (no extra effects; no effects at all under `pure`; safe to retry under `idempotent`, which `assert(idempotent)` also is). An impl method without one is checked as if it carried the trait method's claim, so an `impl Clone` that writes to the database, a `Display` that reads a file, or a `From` that `?` reaches and that does I/O is an error with no annotation. A trait method's `assert(idempotent)` covers its own default body only; an impl without a `#[warrant]` is checked against a plain `idempotent`. Derived impls are checked the same way and pass. When the impl a call reaches is known (`order.clone()` on your own `Order`), the impl's own `#[warrant]`, if it has one, is used instead of the trait method's.
+- **Traits.** A call through a trait (`store.put(id)` on a `&dyn Store`, an `impl Store` or a `T: Store`, or `x.clone()`) is checked against the claim on the trait method: its `#[warrant]`, or, for a trait from another crate, its table entry (`std::clone::Clone::clone` is `pure, deterministic`). Every impl of that trait method in your crate is held to the same claim. An impl method with its own `#[warrant]` must claim no more than the trait method (no extra effects; no effects at all under `pure`; safe to retry under `idempotent`, which `assert(idempotent)` also is; `deterministic`, checked or asserted, under `deterministic`). An impl method without one is checked as if it carried the trait method's claim, so an `impl Clone` that writes to the database, a `Display` that reads a file, or a `From` that `?` reaches and that does I/O is an error with no annotation. A trait method's `assert(idempotent)` or `assert(deterministic)` covers its own default body only; an impl without a `#[warrant]` is checked against the plain claim. Derived impls are checked the same way and pass. When the impl a call reaches is known (`order.clone()` on your own `Order`), the impl's own `#[warrant]`, if it has one, is used instead of the trait method's.
 - **Operators.** `a + b`, `a += b`, `-a`, `!a` and `v[i]` on a type that overloads them are calls to `Add::add` and the rest, and are checked like any call. The `std::ops` arithmetic traits are `pure` in the built-in table, so your impls of them are held to `pure`. `Index` is listed only for std's types: indexing your own type is unknown until its `index` has a `#[warrant]`, so an `Index` impl that panics on a missing key can say `effects(may_panic)`.
 - **Closures.** A closure written in a function, whether called there or passed on (`ids.iter().for_each(|id| save(*id))`), counts as part of that function.
-- **Function values.** A call whose target can't be named (a function pointer, a `dyn Fn`, a generic `F: Fn`, a closure returned by another function, `(self.hook)(x)`) is reported as unknown: an error under `pure` or `idempotent`, a warning otherwise. So is a function value passed to a standard-library function such as `map`, unless it is a named function, which is checked as if called there.
+- **Function values.** A call whose target can't be named (a function pointer, a `dyn Fn`, a generic `F: Fn`, a closure returned by another function, `(self.hook)(x)`) is reported as unknown: an error under `pure`, `idempotent` or `deterministic`, a warning otherwise. So is a function value passed to a standard-library function such as `map`, unless it is a named function, which is checked as if called there.
 - **`async`.** Calls in an `async fn` or `async` block count against the function they are written in. Awaiting a future returned by a named function is checked at the call that made it; awaiting one made elsewhere (a generic `F: Future`, a `Pin<Box<dyn Future>>`) is reported as unknown.
 - **FFI.** A call to a function in an `extern` block is unknown unless it carries a `#[warrant]`, which it can.
 - **Not checked:** destructors (`Drop`, which runs implicitly), and std's or other crates' own impls of a trait whose table entry is `pure`: the entry vouches for them. See [`docs/DESIGN.md`](docs/DESIGN.md) for the full list.
@@ -139,7 +180,7 @@ cargo dylint --path path/to/warrant/warrant-lint
 
 Your crate does not need a nightly toolchain or a `rust-toolchain.toml`. Dylint builds the lint, and checks your code, with the nightly pinned in `warrant-lint/rust-toolchain.toml`; that toolchain has to be available through `rustup`.
 
-`warrant_effects`, `warrant_idempotent` and `warrant_unverified` are deny by default, so a violation in a library crate stops `cargo` before it checks the crates that depend on it. Fix the dependency first, as you would a type error.
+`warrant_effects`, `warrant_idempotent`, `warrant_deterministic` and `warrant_unverified` are deny by default, so a violation in a library crate stops `cargo` before it checks the crates that depend on it. Fix the dependency first, as you would a type error.
 
 To accept one call that breaks a claim, allow the lint on that statement. Plain `cargo check` doesn't know the lint and warns about `#[allow(warrant_effects)]`, so put the `allow` behind the `cfg` that Dylint sets, and declare that `cfg`:
 
@@ -172,7 +213,8 @@ Functions in other crates can't carry your `#[warrant]` attributes. Declare thei
 - Write paths the way the unknown-callee diagnostic prints them: public paths without generic arguments (`std::vec::Vec::new`, not `alloc::vec::Vec::<T>::new`), trait methods under the trait (`std::clone::Clone::clone`), methods on primitives under the primitive (`str::trim`).
 - `#[warrant]` on the function itself always wins, and the table never applies to the crate being checked: annotate your own functions instead. Your other crates in the same workspace count as "other crates".
 - A malformed entry is a compile error that names it.
-- An entry is never checked against the code it describes, so every entry is asserted already: write `idempotent`, not `assert(idempotent)`, which is rejected.
+- An entry is never checked against the code it describes, so every entry is asserted already: write `idempotent`, not `assert(idempotent)`, which is rejected (likewise `deterministic`).
+- A `pure` entry does not make a function `deterministic`; say both: `"fixed::*" = "pure, deterministic"`.
 
 `cargo dylint` picks up `dylint.toml` by itself; there is nothing to pass on the command line. When a claim from a table breaks a caller's claim, the error names the entry:
 
@@ -216,7 +258,7 @@ A reviewer reads the snapshot's diff instead of hunting for `#[warrant]` changes
 
 Known limits: cargo does not recheck a crate that has not changed, so a deleted or hand-edited snapshot file is only rewritten the next time that crate is checked (`touch` a source file, or start clean, as CI does); a crate removed from the workspace leaves its file behind; the snapshot reflects the features and targets `cargo dylint` checked (`--tests` builds are skipped, so claims in `#[cfg(test)]` code are not listed); two binaries with the same name in different packages would share one file. If two functions in one crate print the same path (two `fn inner` in different blocks of one function), both lines are written and the lint warns that they can't be told apart.
 
-[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, an asserted `idempotent` called from another crate, a `dylint.toml` entry, an `allow` at one call site, and an unknown callee from another crate, which is an error in a `pure` function and a warning in one with only `effects(...)`, and its committed claims snapshot in [`fixtures/shop/warrant/`](fixtures/shop/warrant/).
+[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, a `deterministic` function called from a `deterministic` one in another crate, an asserted `idempotent` called from another crate, a `dylint.toml` entry, an `allow` at one call site, and an unknown callee from another crate, which is an error in a `pure` function and a warning in one with only `effects(...)`, and its committed claims snapshot in [`fixtures/shop/warrant/`](fixtures/shop/warrant/).
 
 ## Layout
 

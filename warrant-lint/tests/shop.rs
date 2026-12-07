@@ -3,10 +3,10 @@
 //!
 //! The UI tests in `ui/` compile single files. This test covers what they
 //! can't: claims read across modules and across crates (through crate
-//! metadata), claims from the workspace's own `dylint.toml`, `#[allow]` at
-//! one call site, an unknown callee from another crate (an error under
-//! `pure`, a warning under `effects(...)`), and whether two runs print
-//! exactly the same diagnostics.
+//! metadata, including `deterministic`), claims from the workspace's own
+//! `dylint.toml`, `#[allow]` at one call site, an unknown callee from another
+//! crate (an error under `pure`, a warning under `effects(...)`), and whether
+//! two runs print exactly the same diagnostics.
 //!
 //! It also checks the claims snapshot (#13): the fixture's `dylint.toml`
 //! turns it on, and the files the lint writes must equal the ones committed
@@ -60,6 +60,10 @@ const EXPECTED: &[&str] = &[
      `quote_with_tax` calls `store::pricing::sales_tax`, which has no `#[warrant]` claim \
      or table entry, so the claim `effects(db_read)` on `quote_with_tax` is not fully \
      checked",
+    // (`lines_total`, declared `deterministic`, passes: the `deterministic`
+    // claim on `store::pricing::line_price` is read from `store`'s metadata,
+    // and `u32::saturating_add`, passed by name, is `deterministic` in the
+    // built-in table.)
     // Cross-crate: `save_order` is not declared `idempotent` in `store`.
     // (`reprice`, which calls the `idempotent` `store::db::set_price`, passes,
     // and so does `publish_price`, which calls `store::db::export_prices`,

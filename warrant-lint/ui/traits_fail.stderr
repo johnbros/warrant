@@ -153,7 +153,7 @@ note: `save` is declared here
 LL | fn save(id: u32) {
    | ^^^^^^^^^^^^^^^^
    = note: `<Order as std::clone::Clone>::clone` has no `#[warrant]` of its own, so it is held to the claims on `std::clone::Clone::clone`, the trait method it implements: calls through the trait were checked against them
-   = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure"`
+   = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
 
 error: `<Order as std::fmt::Display>::fmt` implements `std::fmt::Display::fmt`, which is `pure`, but calls `std::fs::read`, which has effect `fs`
   --> $DIR/traits_fail.rs:111:17
@@ -177,7 +177,7 @@ note: `send` is declared here
 LL | fn send(id: u32) {
    | ^^^^^^^^^^^^^^^^
    = note: `<Ticks as std::iter::Iterator>::next` has no `#[warrant]` of its own, so it is held to the claims on `std::iter::Iterator::next`, the trait method it implements: calls through the trait were checked against them
-   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure"`
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
 
 error: `<ParseError as std::convert::From<std::num::ParseIntError>>::from` implements `std::convert::From::from`, which is `pure`, but calls `save`, which has effect `db_write`
   --> $DIR/traits_fail.rs:134:9

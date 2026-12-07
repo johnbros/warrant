@@ -54,6 +54,18 @@ fn overwrite(path: &str) -> usize {
     path.len()
 }
 
+/// The strongest claim, and determinism asserted on a leaf.
+#[warrant(pure, deterministic)]
+fn mix(seed: u64) -> u64 {
+    seed.wrapping_mul(6_364_136_223_846_793_005)
+}
+
+#[warrant(assert(deterministic), effects(may_panic))]
+fn first_sorted(mut ids: Vec<u32>) -> u32 {
+    ids.sort();
+    ids[0]
+}
+
 /// Visibility and every function qualifier, in front of the claim.
 #[warrant(pure)]
 pub const fn double(x: u32) -> u32 {
@@ -131,6 +143,8 @@ fn annotated_items_behave_as_written() {
     assert_eq!(double(2), 4);
     assert_eq!(c_abs(-3), 3);
     assert_eq!(overwrite("a"), 1);
+    assert_eq!(mix(1), 6_364_136_223_846_793_005);
+    assert_eq!(first_sorted(vec![3, 1, 2]), 1);
     c_noop();
     assert_eq!(max_of([1, 9, 4]), 9);
     assert_eq!(paths::both(), 11);

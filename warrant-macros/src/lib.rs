@@ -17,6 +17,11 @@
 //! fn save_snapshot(text: &str) {
 //!     let _ = std::fs::write("snapshot.txt", text);
 //! }
+//!
+//! #[warrant(pure, deterministic)]
+//! fn step(position: i64, velocity: i64) -> i64 {
+//!     position.wrapping_add(velocity)
+//! }
 //! ```
 //!
 //! The macro only *declares*. It checks that the claim is well formed, then
@@ -45,8 +50,8 @@ use quote::quote;
 ///   is not an effect: allocation, atomics, locks, channels, threads and
 ///   interior mutability (`Cell`, `RefCell`) are allowed. So `pure` does not
 ///   mean "a deterministic function of its arguments" in the strict sense; a
-///   `pure` function may read a shared counter. This definition is
-///   provisional.
+///   `pure` function may read a shared counter; that is what `deterministic`
+///   (below) is for. This definition is provisional.
 /// - `idempotent`: calling it again with the same arguments is safe. The
 ///   lint checks this: everything the function calls must be `pure`,
 ///   `idempotent`, or have only effects that are harmless to repeat.
@@ -54,9 +59,22 @@ use quote::quote;
 ///   function as `idempotent`, but its own body is not checked for it. Use it
 ///   on a leaf that nothing below can prove safe to retry, such as a function
 ///   that writes a whole file with `std::fs::write`. Its effects are still
-///   checked. Only `idempotent` can be asserted, it cannot be combined with
-///   a plain `idempotent`, and a `pure` function needs no assertion.
-///   Provisional.
+///   checked. It cannot be combined with a plain `idempotent`, and a `pure`
+///   or `deterministic` function needs no assertion. Provisional.
+/// - `deterministic`: the same arguments give the same result on every run
+///   and every machine. It allows no effect except `may_panic`, and the lint
+///   checks that everything the function calls is `deterministic` too.
+///   `pure` does not imply it (a `pure` function may read an atomic or
+///   iterate a `HashMap`), and it does not imply `pure` (it may panic), so
+///   `pure, deterministic` is the strongest claim. Not checked: built-in
+///   arithmetic on floats, `usize`'s width on 32- and 64-bit targets,
+///   `unsafe` code and `Drop` impls. Provisional (#14).
+/// - `assert(deterministic)`: `deterministic`, asserted: callers see it as
+///   `deterministic`, its body is not checked for it, and its effects still
+///   are. Use it on a leaf whose result is deterministic although what it
+///   calls is not, such as one that collects from a `HashMap` and then
+///   sorts. `pure, assert(deterministic)` checks `pure` and asserts the
+///   rest. Only `idempotent` and `deterministic` can be asserted.
 /// - `effects(...)`: the effects it may have:
 ///   - `clock`: reads wall-clock or monotonic time, or sleeps;
 ///   - `console`: reads or writes stdin, stdout or stderr;
@@ -70,8 +88,9 @@ use quote::quote;
 ///   - `random`: draws from the OS's random source or a generator seeded
 ///     from it.
 ///
-/// `pure` cannot be combined with a non-empty `effects(...)`. The attribute
-/// goes on functions and methods only, at most once per item.
+/// `pure` cannot be combined with a non-empty `effects(...)`, nor
+/// `deterministic` with any effect but `may_panic`. The attribute goes on
+/// functions and methods only, at most once per item.
 #[proc_macro_attribute]
 pub fn warrant(args: TokenStream, item: TokenStream) -> TokenStream {
     let item = TokenStream2::from(item);

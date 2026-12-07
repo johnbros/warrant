@@ -18,5 +18,20 @@ LL |     let _ = std::fs::write(path, &text);
    = help: if `reload` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
    = note: `#[deny(warrant_idempotent)]` on by default
 
-error: aborting due to 2 previous errors
+error: `to_json_strictly` is declared `deterministic` but calls `serde_json::to_string`, which is not
+  --> $DIR/config.rs:52:5
+   |
+LL |     serde_json::to_string(&qty).unwrap_or_default()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `serde_json::to_string` come from `dylint.toml`: `"serde_json::*" = "pure"`
+   = note: `serde_json::to_string` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `serde_json::to_string` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "serde_json::to_string" = "deterministic, pure"
+   = help: if `to_json_strictly` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = note: `#[deny(warrant_deterministic)]` on by default
+
+error: aborting due to 3 previous errors
 

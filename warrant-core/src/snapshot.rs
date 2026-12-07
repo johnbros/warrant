@@ -124,6 +124,24 @@ mod tests {
     }
 
     #[test]
+    fn asserted_and_checked_deterministic_print_differently() {
+        let mut snapshot = Snapshot::new();
+        snapshot.add("sim::step", &claims("pure, deterministic"));
+        snapshot.add(
+            "sim::sorted_ids",
+            &claims("effects(may_panic), assert(deterministic)"),
+        );
+        snapshot.add("sim::hash", &claims("assert(deterministic), pure"));
+        assert_eq!(
+            snapshot.render("sim", "lib"),
+            "# warrant claims v1: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+             sim::hash = pure, assert(deterministic)\n\
+             sim::sorted_ids = assert(deterministic), effects(may_panic)\n\
+             sim::step = deterministic, pure\n"
+        );
+    }
+
+    #[test]
     fn order_of_adding_does_not_matter() {
         let mut reversed = Snapshot::new();
         let forward = sample();

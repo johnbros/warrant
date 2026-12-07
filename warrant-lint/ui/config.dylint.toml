@@ -7,6 +7,9 @@
 # Reading a file twice reads the same thing. Replaces the built-in claim
 # (from `std::fs::*`) for this one function.
 "std::fs::read_to_string" = "idempotent, effects(fs)"
+# A lookup gives the same answer whatever the hasher's seed: `deterministic`
+# has to be said explicitly; `pure` alone would not imply it.
+"std::collections::HashMap::get" = "pure, deterministic"
 # Third-party code.
 "serde_json::*" = "pure"
 "serde_json::to_writer" = "effects(fs)"

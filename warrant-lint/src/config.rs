@@ -232,7 +232,7 @@ mod tests {
                  claims, e.g. `\"number\" = \"effects(fs)\"`; found `3`",
                 "in `dylint.toml`, `[warrant_lint.claims]` has an invalid entry \
                  `\"std::fs::read\" = \"efects(fs)\"`: invalid claims: unknown claim `efects`; \
-                 expected `effects(...)` or one of: idempotent, pure",
+                 expected `effects(...)` or one of: deterministic, idempotent, pure",
                 "in `dylint.toml`, `[warrant_lint.claims]` has an invalid entry \
                  `\"std::vec::Vec::<T>::new\" = \"pure\"`: invalid path: `<T>` is not a path \
                  segment; write plain names without generic arguments or spaces, e.g. \

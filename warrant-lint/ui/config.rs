@@ -38,9 +38,25 @@ fn reload(path: &str) -> String {
     text
 }
 
+// The project says `HashMap::get` is `deterministic` (a lookup does not
+// depend on the map's order).
+#[warrant(pure, deterministic)]
+fn price_of(prices: &HashMap<String, u32>, name: &str) -> u32 {
+    prices.get(name).copied().unwrap_or(0)
+}
+
+// `serde_json::*` is only `pure` in the project's table, which does not make
+// it `deterministic`; the help gives the line that would.
+#[warrant(pure, deterministic)]
+fn to_json_strictly(qty: u32) -> String {
+    serde_json::to_string(&qty).unwrap_or_default()
+}
+
 fn main() {
     let _ = index(&["a"]);
     let _ = to_json("a", 1);
     pure_but_writes_json(&mut Vec::new(), 1);
     let _ = reload("x");
+    let _ = price_of(&HashMap::new(), "a");
+    let _ = to_json_strictly(1);
 }

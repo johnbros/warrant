@@ -11,10 +11,13 @@
 //! instead; see [`config`] and `std.toml`. A callee with neither is unknown.
 //! It is reported, not assumed pure. So is a call through a function value
 //! (a function pointer, `dyn Fn`, generic `F: Fn`), whose target can't be
-//! named. In a function declared `pure` or `idempotent` (not asserted) that
-//! is an error, `warrant_unverified`, since the claim can't be shown at all;
-//! elsewhere it is a warning, `warrant_unknown_callee`, naming the claim it
-//! leaves unchecked.
+//! named. In a function declared `pure`, or `idempotent` or `deterministic`
+//! (not asserted), that is an error, `warrant_unverified`, since the claim
+//! can't be shown at all; elsewhere it is a warning, `warrant_unknown_callee`,
+//! naming the claim it leaves unchecked.
+//!
+//! A function declared `deterministic` may only call functions that are
+//! `deterministic` too (`warrant_deterministic`).
 //!
 //! A call through a trait is checked against the trait method's claims, so
 //! the crate's impls of that trait are held to them too: an impl method with
@@ -99,9 +102,10 @@ declare_lint! {
     /// by `[warrant_lint.claims]` in the workspace's `dylint.toml`.
     ///
     /// This lint covers callers whose claim is only `effects(...)`, or an
-    /// asserted `idempotent`. In a function declared `pure` or (not
-    /// asserted) `idempotent` the same call is an error instead, under
-    /// `warrant_unverified`; each call gets one diagnostic or the other.
+    /// asserted `idempotent` or `deterministic`. In a function declared
+    /// `pure`, or (not asserted) `idempotent` or `deterministic`, the same
+    /// call is an error instead, under `warrant_unverified`; each call gets
+    /// one diagnostic or the other.
     ///
     /// ### Why is this bad?
     ///
@@ -127,22 +131,26 @@ declare_lint! {
 declare_lint! {
     /// ### What it does
     ///
-    /// Reports calls from a function declared `pure`, or `idempotent`
-    /// without `assert(...)`, to a function with no claims, and calls whose
-    /// target it can't name, exactly as `warrant_unknown_callee` does for
-    /// other claims, but as an error.
+    /// Reports calls from a function declared `pure`, or `idempotent` or
+    /// `deterministic` without `assert(...)`, to a function with no claims,
+    /// and calls whose target it can't name, exactly as
+    /// `warrant_unknown_callee` does for other claims, but as an error. A
+    /// call that leaves more than one of them unverified is reported once,
+    /// naming them all.
     ///
-    /// An unannotated trait impl method held to a trait method's `pure` or
-    /// `idempotent` is checked the same way.
+    /// An unannotated trait impl method held to a trait method's `pure`,
+    /// `idempotent` or `deterministic` is checked the same way.
     ///
     /// ### Why is this bad?
     ///
-    /// `pure` and `idempotent` are promises about everything the function
-    /// does, and they are the claims callers lean on most: a `pure` result
-    /// gets cached, an `idempotent` call gets retried. Neither holds unless
-    /// every call in the body is known to keep to it, so a function with an
-    /// unknown call can't be shown to have the property. As a warning, a
-    /// build full of such calls stays green while the claims are unchecked.
+    /// `pure`, `idempotent` and `deterministic` are promises about
+    /// everything the function does, and they are the claims callers lean on
+    /// most: a `pure` result gets cached, an `idempotent` call gets retried,
+    /// a `deterministic` result gets compared with another machine's. None
+    /// holds unless every call in the body is known to keep to it, so a
+    /// function with an unknown call can't be shown to have the property. As
+    /// a warning, a build full of such calls stays green while the claims
+    /// are unchecked.
     ///
     /// To accept one such function deliberately, `#[allow]` or `#[expect]`
     /// this lint on it; `warrant_unknown_callee` keeps its meaning elsewhere.
@@ -159,7 +167,8 @@ declare_lint! {
     /// ```
     pub WARRANT_UNVERIFIED,
     Deny,
-    "a function declared `pure` or `idempotent` calls a function whose claims are unknown"
+    "a function declared `pure`, `idempotent` or `deterministic` calls a function whose claims \
+     are unknown"
 }
 
 declare_lint! {
@@ -200,7 +209,52 @@ declare_lint! {
     "a function declared `idempotent` calls one that is not safe to repeat"
 }
 
+declare_lint! {
+    /// ### What it does
+    ///
+    /// Checks that a function declared `deterministic` only calls functions
+    /// that are `deterministic` too: declared so with `#[warrant(...)]`
+    /// (checked or asserted), or, for code outside the crate being checked,
+    /// given `deterministic` by a claims-table entry. An impl of a trait
+    /// method declared `deterministic` must be `deterministic` itself.
+    ///
+    /// A callee whose effects a `deterministic` function can't have (any
+    /// but `may_panic`) is reported by `warrant_effects` instead, once.
+    ///
+    /// ### Why is this bad?
+    ///
+    /// `deterministic` tells callers the same arguments give the same result
+    /// on every run and machine, which is what replaying a log on another
+    /// machine relies on. `pure` is not enough: a `pure` function may read an
+    /// atomic another thread changed, or iterate a `HashMap`, whose order
+    /// differs between runs. So `pure` does not imply `deterministic`.
+    ///
+    /// Where determinism is first claimed over code that is not (collecting
+    /// from a `HashMap`, then sorting), write `assert(deterministic)`: the
+    /// body is not checked by this lint, its effects still are.
+    ///
+    /// Not checked: built-in arithmetic on floats, which is not a call;
+    /// `usize`'s width; `unsafe` code; `Drop` impls; impls in other crates
+    /// of traits the table says are `deterministic`.
+    ///
+    /// ### Example
+    ///
+    /// ```rust,ignore
+    /// #[warrant(pure)]
+    /// fn tick_count(counter: &AtomicU64) -> u64 { counter.load(Relaxed) }
+    ///
+    /// #[warrant(deterministic)]
+    /// fn step(counter: &AtomicU64) -> u64 {
+    ///     tick_count(counter) // error: `tick_count` is not `deterministic`
+    /// }
+    /// ```
+    pub WARRANT_DETERMINISTIC,
+    Deny,
+    "a function declared `deterministic` calls one that is not"
+}
+
 impl_lint_pass!(Warrant => [
+    WARRANT_DETERMINISTIC,
     WARRANT_EFFECTS,
     WARRANT_IDEMPOTENT,
     WARRANT_UNKNOWN_CALLEE,
@@ -218,6 +272,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
     dylint_linting::init_config(sess);
     let config = Arc::new(Config::load());
     lint_store.register_lints(&[
+        WARRANT_DETERMINISTIC,
         WARRANT_EFFECTS,
         WARRANT_IDEMPOTENT,
         WARRANT_UNKNOWN_CALLEE,
@@ -321,7 +376,7 @@ impl Warrant {
     /// exactly as if it had repeated them in its own attribute. An assertion
     /// on the trait method is not inherited: it vouches for the trait
     /// method's own default body, and an impl that says nothing has its body
-    /// checked against a plain `idempotent`.
+    /// checked against a plain `idempotent` or `deterministic`.
     fn governing<'a>(&'a self, cx: &LateContext<'_>, def_id: DefId) -> Option<Governing<'a>> {
         if let Some(claims) = claims_of(cx, def_id) {
             return Some(Governing {
@@ -389,9 +444,15 @@ impl Warrant {
 
         if !excess.effects.is_empty() {
             let effects = list_effects(&excess.effects);
-            let message = if bound_claims.is_pure() {
+            let strict = strict_property(bound_claims, &excess.effects);
+            let mut notes = notes.clone();
+            if strict == Some(Property::Deterministic) {
+                notes.push(DETERMINISTIC_ALLOWS_NO_EFFECTS.into());
+            }
+            let message = if let Some(property) = strict {
                 format!(
-                    "`{name}` declares {effects}, but implements `{trait_name}`, which is `pure`"
+                    "`{name}` declares {effects}, but implements `{trait_name}`, which is \
+                     `{property}`"
                 )
             } else {
                 format!(
@@ -405,7 +466,7 @@ impl Warrant {
                 ClaimDiag {
                     message,
                     span_notes: span_notes.clone(),
-                    notes: notes.clone(),
+                    notes,
                     helps: vec![format!(
                         "move the effect out of this implementation (an inherent method can have \
                          a claim of its own), or {widen}; every caller through the trait must \
@@ -415,7 +476,7 @@ impl Warrant {
             );
         }
         if !excess.retry_hazards.is_empty() {
-            let mut notes = notes;
+            let mut notes = notes.clone();
             let pronoun = pronoun(&excess.retry_hazards);
             notes.push(format!(
                 "`{name}` has {} and is not declared `idempotent`, so a retry may repeat {pronoun}",
@@ -429,12 +490,39 @@ impl Warrant {
                         "`{name}` implements `{trait_name}`, which is `idempotent`, but is not \
                          declared `idempotent` itself"
                     ),
-                    span_notes,
+                    span_notes: span_notes.clone(),
                     notes,
                     helps: vec![format!(
                         "if repeating `{name}` is harmless, declare it `idempotent` (or \
                          `assert(idempotent)` if what it calls can't show it); otherwise it breaks \
                          the promise callers of `{trait_name}` rely on"
+                    )],
+                },
+            );
+        }
+        if excess.nondeterministic {
+            let mut notes = notes;
+            notes.push(format!(
+                "`{name}` is not declared `deterministic`, so it may give different results on \
+                 different runs or machines"
+            ));
+            if claims.is_pure() {
+                notes.push(PURE_IS_NOT_DETERMINISTIC.into());
+            }
+            cx.emit_span_lint(
+                WARRANT_DETERMINISTIC,
+                span,
+                ClaimDiag {
+                    message: format!(
+                        "`{name}` implements `{trait_name}`, which is `deterministic`, but is not \
+                         declared `deterministic` itself"
+                    ),
+                    span_notes,
+                    notes,
+                    helps: vec![format!(
+                        "if `{name}` always gives the same result for the same arguments, declare \
+                         it `deterministic` (or `assert(deterministic)` if what it calls can't show \
+                         it); otherwise it breaks the promise callers of `{trait_name}` rely on"
                     )],
                 },
             );
@@ -727,12 +815,103 @@ fn check_call(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, passed
         )),
     }
 
-    // The two checks are independent, so one call can fail both. Each is
-    // reported under its own lint, so either can be allowed on its own. A
-    // caller that asserts `idempotent` is not checked for it.
+    // The checks are independent, so one call can fail more than one. Each
+    // is reported under its own lint, so any can be allowed on its own. A
+    // caller that asserts `idempotent` or `deterministic` is not checked for
+    // it. A callee with an effect a `deterministic` caller can't have is
+    // reported for the effect only (see `Claims::excess_over`).
     let excess = callee_claims.excess_in_body_of(site.caller_claims);
     check_effects(cx, site, callee, &excess.effects, &context);
     check_idempotent(cx, site, callee, &excess.retry_hazards, &context);
+    if excess.nondeterministic {
+        check_deterministic(cx, site, callee, callee_claims, &context);
+    }
+}
+
+/// Explains, in a note, why a `pure` callee or impl does not count as
+/// `deterministic`.
+const PURE_IS_NOT_DETERMINISTIC: &str = "`pure` does not imply `deterministic`: a `pure` \
+     function may read memory another thread changes, such as an atomic, or depend on the \
+     order a `HashMap` iterates in, which differs between runs";
+
+/// Explains, in a note, why an effect is an error under `deterministic`
+/// rather than something to declare.
+const DETERMINISTIC_ALLOWS_NO_EFFECTS: &str = "`deterministic` allows no effect except \
+     `may_panic`: whatever else a function does can give a different result on another run or \
+     machine";
+
+/// The property that makes `effects` impossible in claims bounded by
+/// `bound`, if one does: `pure` allows no effects, `deterministic` none but
+/// `may_panic`. Such effects can't be fixed by declaring them.
+fn strict_property(bound: &Claims, effects: &[Effect]) -> Option<Property> {
+    if bound.is_pure() {
+        Some(Property::Pure)
+    } else if bound.is_deterministic() && effects.iter().any(|&e| e != Effect::MayPanic) {
+        Some(Property::Deterministic)
+    } else {
+        None
+    }
+}
+
+/// Reports a call, made from a `deterministic` function, to a callee that
+/// is not `deterministic`. The rule itself lives in `warrant-core`.
+fn check_deterministic(
+    cx: &LateContext<'_>,
+    site: &Site<'_>,
+    callee: &Callee<'_>,
+    callee_claims: &Claims,
+    context: &Context,
+) {
+    let caller = site.caller_name;
+    let name = &callee.name;
+    let mut notes = context.notes.clone();
+    notes.push(format!(
+        "`{name}` is not declared `deterministic`, so it may give different results on different \
+         runs or machines"
+    ));
+    if callee_claims.is_pure() {
+        notes.push(PURE_IS_NOT_DETERMINISTIC.into());
+    }
+    let mut helps = Vec::new();
+    match &callee.claims {
+        Some((_, Source::Table(_))) => {
+            // The matched entry is cited above; an exact entry for this one
+            // function overrides it, whichever layer it came from.
+            let mut claims = callee_claims.clone();
+            claims.properties.insert(Property::Deterministic);
+            helps.push(format!(
+                "if `{name}` really is deterministic, say so in `dylint.toml`:\n\
+                 [warrant_lint.claims]\n\"{name}\" = \"{claims}\""
+            ));
+        }
+        _ => helps.push(format!(
+            "if `{name}` always gives the same result for the same arguments, declare it \
+             `deterministic` (or `assert(deterministic)` if what it calls can't show it)"
+        )),
+    }
+    helps.push(match site.inherited {
+        None => format!(
+            "if `{caller}` really is deterministic, write `assert(deterministic)` instead of \
+             `deterministic`; nothing will check it"
+        ),
+        Some(_) => format!(
+            "if `{caller}` really is deterministic, give it its own \
+             `#[warrant(assert(deterministic), ...)]`; nothing will check it"
+        ),
+    });
+    cx.emit_span_lint(
+        WARRANT_DETERMINISTIC,
+        site.span,
+        ClaimDiag {
+            message: format!(
+                "`{caller}` {} but calls `{name}`, which is not",
+                caller_is(site, "deterministic")
+            ),
+            span_notes: context.span_notes.clone(),
+            notes,
+            helps,
+        },
+    );
 }
 
 /// What every diagnostic about one call says about where the claims involved
@@ -778,9 +957,15 @@ fn inherited_context(cx: &LateContext<'_>, site: &Site<'_>) -> Context {
 /// for a caller held to its trait method's claims, "implements `T::f`,
 /// which is `pure`,".
 fn caller_is(site: &Site<'_>, property: &str) -> String {
+    caller_is_all(site, &format!("`{property}`"))
+}
+
+/// [`caller_is`] for a list of properties already quoted: "is declared
+/// `deterministic` and `pure`".
+fn caller_is_all(site: &Site<'_>, properties: &str) -> String {
     match site.inherited {
-        None => format!("is declared `{property}`"),
-        Some(trait_fn) => format!("implements `{}`, which is `{property}`,", trait_fn.name),
+        None => format!("is declared {properties}"),
+        Some(trait_fn) => format!("implements `{}`, which is {properties},", trait_fn.name),
     }
 }
 
@@ -798,15 +983,20 @@ fn check_effects(
     let caller = site.caller_name;
     let callee = &callee.name;
     let effects = list_effects(undeclared);
-    let message = match (site.caller_claims.is_pure(), site.inherited) {
-        (true, _) => format!(
+    let strict = strict_property(site.caller_claims, undeclared);
+    let mut notes = context.notes.clone();
+    if strict == Some(Property::Deterministic) {
+        notes.push(DETERMINISTIC_ALLOWS_NO_EFFECTS.into());
+    }
+    let message = match (strict, site.inherited) {
+        (Some(property), _) => format!(
             "`{caller}` {} but calls `{callee}`, which has {effects}",
-            caller_is(site, "pure")
+            caller_is(site, property.name())
         ),
-        (false, None) => format!(
+        (None, None) => format!(
             "`{caller}` calls `{callee}`, which has {effects} that `{caller}` does not declare"
         ),
-        (false, Some(trait_fn)) => format!(
+        (None, Some(trait_fn)) => format!(
             "`{caller}` calls `{callee}`, which has {effects} that `{}`, the trait method it \
              implements, does not declare",
             trait_fn.name
@@ -818,7 +1008,7 @@ fn check_effects(
         ClaimDiag {
             message,
             span_notes: context.span_notes.clone(),
-            notes: context.notes.clone(),
+            notes,
             helps: Vec::new(),
         },
     );
@@ -981,12 +1171,12 @@ struct UnknownCall {
 }
 
 /// The lint an unknown call from `site` is reported under:
-/// `warrant_unverified` (deny) if the caller is held to `pure` or a checked
-/// `idempotent`, which the call leaves unverified, and
+/// `warrant_unverified` (deny) if the caller is held to `pure`, or a checked
+/// `idempotent` or `deterministic`, which the call leaves unverified, and
 /// `warrant_unknown_callee` (warn) otherwise. The rule is
-/// `Claims::checked_property` in `warrant-core`.
+/// `Claims::checked_properties` in `warrant-core`.
 fn unknown_call_lint(site: &Site<'_>) -> &'static Lint {
-    if site.caller_claims.checked_property().is_some() {
+    if !site.caller_claims.checked_properties().is_empty() {
         WARRANT_UNVERIFIED
     } else {
         WARRANT_UNKNOWN_CALLEE
@@ -1007,16 +1197,9 @@ fn report_unknown_call(
     let mut notes = context.notes;
     notes.extend(call.notes);
     let mut helps = vec![call.help];
-    let message = match site.caller_claims.checked_property() {
-        Some(property) => {
-            notes.push(format!(
-                "`{property}` is checked against every call in the body, so a call with unknown \
-                 effects leaves it unverified"
-            ));
-            helps.push(format!("otherwise, {}", weaken_help(site, property)));
-            format!("`{caller}` {} but {what}", caller_is(site, property.name()))
-        }
-        None => match site.inherited {
+    let checked = site.caller_claims.checked_properties();
+    let message = match checked.as_slice() {
+        [] => match site.inherited {
             None => format!(
                 "`{caller}` {what}, so the claim `{}` on `{caller}` is not fully checked",
                 site.caller_claims
@@ -1026,6 +1209,34 @@ fn report_unknown_call(
                 site.caller_claims, trait_fn.name
             ),
         },
+        properties => {
+            // One diagnostic per call, naming every claim it leaves
+            // unverified, with a way to weaken each.
+            let names = properties
+                .iter()
+                .map(|property| format!("`{property}`"))
+                .collect::<Vec<_>>()
+                .join(" and ");
+            let (verb, pronoun) = if properties.len() == 1 {
+                ("is", "it")
+            } else {
+                ("are", "them")
+            };
+            let unknown = if properties.contains(&Property::Deterministic) {
+                "claims"
+            } else {
+                "effects"
+            };
+            notes.push(format!(
+                "{names} {verb} checked against every call in the body, so a call with unknown \
+                 {unknown} leaves {pronoun} unverified"
+            ));
+            for (i, &property) in properties.iter().enumerate() {
+                let lead = if i == 0 { "otherwise," } else { "and" };
+                helps.push(format!("{lead} {}", weaken_help(site, property)));
+            }
+            format!("`{caller}` {} but {what}", caller_is_all(site, &names))
+        }
     };
     cx.emit_span_lint(
         unknown_call_lint(site),
@@ -1060,6 +1271,15 @@ fn weaken_help(site: &Site<'_>, property: Property) -> String {
         (Property::Idempotent, Some(_)) => format!(
             "if `{caller}` really is safe to retry, give it its own \
              `#[warrant(assert(idempotent), ...)]`; nothing will check it"
+        ),
+        (Property::Deterministic, None) => format!(
+            "weaken the claim: if `{caller}` really is deterministic, write \
+             `assert(deterministic)` instead of `deterministic` (nothing will check it); if not, \
+             drop `deterministic`"
+        ),
+        (Property::Deterministic, Some(_)) => format!(
+            "if `{caller}` really is deterministic, give it its own \
+             `#[warrant(assert(deterministic), ...)]`; nothing will check it"
         ),
     }
 }
@@ -1306,6 +1526,8 @@ mod tests {
             "traits_fail",
             "calls_pass",
             "calls_fail",
+            "det_pass",
+            "det_fail",
         ] {
             Test::example(NAME, example).run();
         }

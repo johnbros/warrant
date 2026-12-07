@@ -21,7 +21,7 @@ error: `pure_but_unwraps` is declared `pure` but calls `std::result::Result::unw
 LL |     text.parse().unwrap()
    |     ^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `std::result::Result::unwrap` come from the built-in table: `"std::result::Result::unwrap" = "effects(may_panic)"`
+   = note: the claims on `std::result::Result::unwrap` come from the built-in table: `"std::result::Result::unwrap" = "deterministic, effects(may_panic)"`
 
 error: `pure_but_asserts` is declared `pure` but calls `std::rt::panic_fmt`, which has effect `may_panic`
   --> $DIR/std_fail.rs:29:5
@@ -29,7 +29,7 @@ error: `pure_but_asserts` is declared `pure` but calls `std::rt::panic_fmt`, whi
 LL |     assert!(n > 0, "n must be positive");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `std::rt::panic_fmt` come from the built-in table: `"std::rt::panic_fmt" = "effects(may_panic)"`
+   = note: the claims on `std::rt::panic_fmt` come from the built-in table: `"std::rt::panic_fmt" = "deterministic, effects(may_panic)"`
 
 error: `pure_but_asserts` is declared `pure` but calls `core::panicking::assert_failed`, which has effect `may_panic`
   --> $DIR/std_fail.rs:30:5
@@ -37,7 +37,7 @@ error: `pure_but_asserts` is declared `pure` but calls `core::panicking::assert_
 LL |     assert_eq!(n % 2, 0);
    |     ^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `core::panicking::assert_failed` come from the built-in table: `"core::panicking::*" = "effects(may_panic)"`
+   = note: the claims on `core::panicking::assert_failed` come from the built-in table: `"core::panicking::*" = "deterministic, effects(may_panic)"`
 
 error: `pure_but_asserts` is declared `pure` but calls `std::rt::panic_fmt`, which has effect `may_panic`
   --> $DIR/std_fail.rs:32:9
@@ -45,7 +45,7 @@ error: `pure_but_asserts` is declared `pure` but calls `std::rt::panic_fmt`, whi
 LL |         panic!("too big: {n}");
    |         ^^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `std::rt::panic_fmt` come from the built-in table: `"std::rt::panic_fmt" = "effects(may_panic)"`
+   = note: the claims on `std::rt::panic_fmt` come from the built-in table: `"std::rt::panic_fmt" = "deterministic, effects(may_panic)"`
 
 error: `pure_but_asserts` is declared `pure` but calls `core::panicking::panic`, which has effect `may_panic`
   --> $DIR/std_fail.rs:35:9
@@ -53,7 +53,7 @@ error: `pure_but_asserts` is declared `pure` but calls `core::panicking::panic`,
 LL |         todo!()
    |         ^^^^^^^
    |
-   = note: the claims on `core::panicking::panic` come from the built-in table: `"core::panicking::*" = "effects(may_panic)"`
+   = note: the claims on `core::panicking::panic` come from the built-in table: `"core::panicking::*" = "deterministic, effects(may_panic)"`
 
 error: `reads_and_expects` calls `std::result::Result::expect`, which has effect `may_panic` that `reads_and_expects` does not declare
   --> $DIR/std_fail.rs:43:5
@@ -61,7 +61,7 @@ error: `reads_and_expects` calls `std::result::Result::expect`, which has effect
 LL |     std::fs::read_to_string(path).expect("readable")
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `std::result::Result::expect` come from the built-in table: `"std::result::Result::expect" = "effects(may_panic)"`
+   = note: the claims on `std::result::Result::expect` come from the built-in table: `"std::result::Result::expect" = "deterministic, effects(may_panic)"`
 
 error: `idempotent_but_appends` is declared `idempotent` but calls `std::fs::OpenOptions::open`, which is not
   --> $DIR/std_fail.rs:49:13

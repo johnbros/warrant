@@ -2,6 +2,7 @@
 audit::append = effects(fs)
 cart_total = pure
 checkout = effects(db_read, db_write)
+lines_total = deterministic, pure
 publish_price = idempotent, effects(db_read, fs)
 quote_and_log = effects(db_read, fs)
 quote_with_tax = effects(db_read)

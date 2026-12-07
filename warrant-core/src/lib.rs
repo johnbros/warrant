@@ -124,8 +124,24 @@ impl fmt::Display for Effect {
 }
 
 /// A promise about a function's effects as a whole, rather than one effect.
+///
+/// Variants are declared in alphabetical order of their names, like
+/// [`Effect`]'s, so markers and printed claims list them in that order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Property {
+    /// Gives the same result for the same arguments on every run and every
+    /// machine (#14, provisional).
+    ///
+    /// It allows no effect except `may_panic`: a panic on the same input
+    /// happens on every run, but reading a clock, a file or the environment
+    /// does not give the same answer everywhere. It is not "`pure` plus
+    /// more": a `pure` function may read an atomic another thread changes or
+    /// iterate a `HashMap` in an order that differs between runs, so `pure`
+    /// does not imply `deterministic`, and a `deterministic` function may
+    /// have `may_panic`, so `deterministic` does not imply `pure`. A
+    /// `deterministic` function may only call functions that are
+    /// `deterministic` too.
+    Deterministic,
     /// Safe to call more than once with the same arguments.
     Idempotent,
     /// Has none of the effects in the vocabulary ([`Effect`]).
@@ -134,17 +150,24 @@ pub enum Property {
     /// channels, threads and interior mutability (`Cell`, `RefCell`) are all
     /// allowed in a `pure` function. So `pure` is not "a deterministic
     /// function of its arguments" in the strict sense: a `pure` function can
-    /// read a shared counter. This definition is provisional (#10).
+    /// read a shared counter. This definition is provisional (#10). For "a
+    /// deterministic function of its arguments", see
+    /// [`Deterministic`](Property::Deterministic).
     Pure,
 }
 
 impl Property {
     /// Every property, in canonical order.
-    pub const ALL: [Property; 2] = [Property::Idempotent, Property::Pure];
+    pub const ALL: [Property; 3] = [
+        Property::Deterministic,
+        Property::Idempotent,
+        Property::Pure,
+    ];
 
     /// The name used in `#[warrant(...)]`.
     pub const fn name(self) -> &'static str {
         match self {
+            Property::Deterministic => "deterministic",
             Property::Idempotent => "idempotent",
             Property::Pure => "pure",
         }
@@ -157,14 +180,29 @@ impl Property {
 
     /// Whether the property may be asserted with `assert(...)`.
     ///
-    /// Only `idempotent` can be, for now (#11): it is the one property
-    /// checked against the function's body that nothing can prove at a leaf.
-    /// `pure` needs no assertion, since a function with no effects can call
-    /// nothing unsafe to retry.
+    /// `idempotent` (#11) and `deterministic` (#14) can be: each is checked
+    /// against the calls in the function's body, and at a leaf nothing can
+    /// prove it (an upsert that is safe to retry; a function that collects
+    /// from a `HashMap` and then sorts). `pure` can't be: it is only about
+    /// effects, which are always checked.
     pub const fn is_assertable(self) -> bool {
         match self {
-            Property::Idempotent => true,
+            Property::Deterministic | Property::Idempotent => true,
             Property::Pure => false,
+        }
+    }
+
+    /// The assertable properties, in canonical order, as the grammar's
+    /// messages list them: "`deterministic` and `idempotent`".
+    pub(crate) fn assertable_list() -> String {
+        let names: Vec<String> = Property::ALL
+            .into_iter()
+            .filter(|p| p.is_assertable())
+            .map(|p| format!("`{p}`"))
+            .collect();
+        match names.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => names.join(""),
         }
     }
 }
@@ -183,9 +221,10 @@ pub struct Claims {
     /// Properties the function declares it holds, asserted or not.
     pub properties: BTreeSet<Property>,
     /// The properties among `properties` that are *asserted*, written
-    /// `assert(idempotent)`: the function says it holds them, and nothing
-    /// checks its body for them. Callers see an asserted property exactly as
-    /// they see one that is checked. Provisional (#11).
+    /// `assert(idempotent)` or `assert(deterministic)`: the function says it
+    /// holds them, and nothing checks its body for them. Callers see an
+    /// asserted property exactly as they see one that is checked.
+    /// Provisional (#11, #14).
     pub asserted: BTreeSet<Property>,
 }
 
@@ -226,12 +265,16 @@ pub struct Excess {
     /// When the bound is `idempotent`: the effects that make the claims
     /// unsafe to retry, in canonical order (see [`Claims::retry_hazards`]).
     pub retry_hazards: Vec<Effect>,
+    /// When the bound is `deterministic`: whether the claims are not
+    /// `deterministic` themselves. Only set when that is the whole problem;
+    /// see [`Claims::excess_over`].
+    pub nondeterministic: bool,
 }
 
 impl Excess {
     /// Whether the claims fit within the bound.
     pub fn is_empty(&self) -> bool {
-        self.effects.is_empty() && self.retry_hazards.is_empty()
+        self.effects.is_empty() && self.retry_hazards.is_empty() && !self.nondeterministic
     }
 }
 
@@ -243,6 +286,13 @@ pub enum ClaimError {
     /// `pure` was declared together with an asserted property, which a
     /// `pure` function already has, checked.
     PureWithAssertion(Property),
+    /// `deterministic` (declared or asserted) was declared together with
+    /// effects other than `may_panic`, which it does not allow.
+    DeterministicWithEffects(Vec<Effect>),
+    /// `deterministic` (declared or asserted) was declared together with
+    /// `assert(idempotent)`, which it already implies: it allows no effect
+    /// but `may_panic`, and effects are always checked.
+    DeterministicWithAssertedIdempotent,
 }
 
 impl fmt::Display for ClaimError {
@@ -260,6 +310,20 @@ impl fmt::Display for ClaimError {
                 f,
                 "`pure` already implies `{property}`, and is checked, so there is nothing to \
                  assert; drop `assert({property})`"
+            ),
+            ClaimError::DeterministicWithEffects(effects) => {
+                let names: Vec<&str> = effects.iter().map(|e| e.name()).collect();
+                write!(
+                    f,
+                    "`deterministic` allows no effect except `may_panic`, so it contradicts the \
+                     declared effects: {}",
+                    names.join(", ")
+                )
+            }
+            ClaimError::DeterministicWithAssertedIdempotent => f.write_str(
+                "`deterministic` already implies `idempotent`: it allows no effect except \
+                 `may_panic`, and effects are always checked, so there is nothing to assert; \
+                 drop `assert(idempotent)`",
             ),
         }
     }
@@ -313,6 +377,21 @@ impl Claims {
     /// Whether the function is declared `idempotent`, asserted or not.
     pub fn is_idempotent(&self) -> bool {
         self.properties.contains(&Property::Idempotent)
+    }
+
+    /// Whether the function is declared `deterministic`, asserted or not.
+    pub fn is_deterministic(&self) -> bool {
+        self.properties.contains(&Property::Deterministic)
+    }
+
+    /// The declared effects a `deterministic` function may not have: every
+    /// one except `may_panic`, in canonical order.
+    pub fn nondeterministic_effects(&self) -> Vec<Effect> {
+        self.effects
+            .iter()
+            .copied()
+            .filter(|&effect| effect != Effect::MayPanic)
+            .collect()
     }
 
     /// Whether `property` is asserted: declared with `assert(...)`, so the
@@ -393,6 +472,14 @@ impl Claims {
     /// safe to retry, so `retry_hazards` is only filled for a bound that says
     /// `idempotent` itself, and one problem is never reported twice.
     ///
+    /// A `deterministic` bound needs claims that are `deterministic` too,
+    /// checked or asserted. Claims with an effect other than `may_panic`
+    /// can't be (that would contradict itself), and that effect is already
+    /// excess, since the bound can't declare it either; then the effect is
+    /// the problem to report, and `nondeterministic` stays `false`, so one
+    /// call never gets two diagnostics for one cause. It is set only for
+    /// claims that could have said `deterministic` and did not.
+    ///
     /// ```
     /// use warrant_core::{Claims, Effect, Property};
     ///
@@ -406,6 +493,12 @@ impl Claims {
     /// assert!(insert.excess_over(&upsert).effects.is_empty());
     /// assert_eq!(insert.excess_over(&upsert).retry_hazards, [Effect::DbWrite]);
     /// assert!(upsert.excess_over(&upsert).is_empty());
+    ///
+    /// let step = Claims::parse("deterministic").unwrap();
+    /// assert!(Claims::parse("pure").unwrap().excess_over(&step).nondeterministic);
+    /// assert!(Claims::parse("pure, deterministic").unwrap().excess_over(&step).is_empty());
+    /// let read = Claims::parse("effects(fs)").unwrap().excess_over(&step);
+    /// assert_eq!((read.effects, read.nondeterministic), (vec![Effect::Fs], false));
     /// ```
     pub fn excess_over(&self, bound: &Claims) -> Excess {
         Excess {
@@ -415,6 +508,9 @@ impl Claims {
             } else {
                 Vec::new()
             },
+            nondeterministic: bound.is_deterministic()
+                && !self.is_deterministic()
+                && self.nondeterministic_effects().is_empty(),
         }
     }
 
@@ -422,11 +518,12 @@ impl Claims {
     /// a function with claims `caller`, allows beyond the caller's claims.
     ///
     /// The same as [`excess_over`](Self::excess_over), except that a caller
-    /// that *asserts* `idempotent` has no retry hazards: the assertion says
-    /// exactly that its body is not checked for them. Its effects still are.
-    /// The difference is only in the body: an implementation of a trait
-    /// method that asserts `idempotent` must still be `idempotent` itself,
-    /// which is `excess_over`.
+    /// that *asserts* `idempotent` has no retry hazards, and one that
+    /// asserts `deterministic` is not checked for callees that are not
+    /// `deterministic`: an assertion says exactly that its body is not
+    /// checked for it. Its effects still are. The difference is only in the
+    /// body: an implementation of a trait method that asserts a property
+    /// must still have the property itself, which is `excess_over`.
     ///
     /// ```
     /// use warrant_core::Claims;
@@ -446,49 +543,83 @@ impl Claims {
         if caller.is_asserted(Property::Idempotent) {
             excess.retry_hazards.clear();
         }
+        if caller.is_asserted(Property::Deterministic) {
+            excess.nondeterministic = false;
+        }
         excess
     }
 
-    /// The property these claims check against the function's whole body,
-    /// if any: `pure`, or `idempotent` when it is not asserted.
+    /// The properties these claims check against the function's whole body,
+    /// in canonical order: `pure`, `deterministic` when it is not asserted,
+    /// and `idempotent` when it is not asserted and neither of the other two
+    /// is declared (each implies it, and the stronger claim is the one to
+    /// name).
     ///
     /// Such a property holds only if every call in the body is known to keep
     /// to it, so a call whose claims are unknown leaves it unverified, and
-    /// the lint reports that as an error. Otherwise an unknown call only
-    /// leaves the declared effects unverified, and is a warning. An asserted
-    /// `idempotent` is not checked against the body at all, so it is not
-    /// returned. Provisional (#12).
+    /// the lint reports that as an error, once, naming every property it
+    /// leaves unverified. With none, an unknown call only leaves the declared
+    /// effects unverified, and is a warning. An asserted property is not
+    /// checked against the body at all, so it is not returned. Provisional
+    /// (#12, #14).
     ///
     /// ```
     /// use warrant_core::{Claims, Property};
     ///
-    /// let checked = |text| Claims::parse(text).unwrap().checked_property();
-    /// assert_eq!(checked("pure"), Some(Property::Pure));
-    /// assert_eq!(checked("idempotent, effects(fs)"), Some(Property::Idempotent));
-    /// assert_eq!(checked("assert(idempotent), effects(fs)"), None);
-    /// assert_eq!(checked("effects(db_read)"), None);
+    /// let checked = |text| Claims::parse(text).unwrap().checked_properties();
+    /// assert_eq!(checked("pure"), [Property::Pure]);
+    /// assert_eq!(checked("idempotent, effects(fs)"), [Property::Idempotent]);
+    /// assert_eq!(checked("assert(idempotent), effects(fs)"), []);
+    /// assert_eq!(checked("effects(db_read)"), []);
+    /// assert_eq!(checked("pure, deterministic"), [Property::Deterministic, Property::Pure]);
+    /// assert_eq!(checked("pure, assert(deterministic)"), [Property::Pure]);
     /// ```
-    pub fn checked_property(&self) -> Option<Property> {
-        if self.is_pure() {
-            Some(Property::Pure)
-        } else if self.is_idempotent() && !self.is_asserted(Property::Idempotent) {
-            Some(Property::Idempotent)
-        } else {
-            None
+    pub fn checked_properties(&self) -> Vec<Property> {
+        let checked = |property| self.properties.contains(&property) && !self.is_asserted(property);
+        let deterministic = checked(Property::Deterministic);
+        let idempotent =
+            checked(Property::Idempotent) && !self.is_pure() && !self.is_deterministic();
+        let mut properties = Vec::new();
+        if deterministic {
+            properties.push(Property::Deterministic);
         }
+        if idempotent {
+            properties.push(Property::Idempotent);
+        }
+        if self.is_pure() {
+            properties.push(Property::Pure);
+        }
+        properties
     }
 
     /// Checks that the claims do not contradict each other.
+    ///
+    /// `pure` allows no effects, and `deterministic` none but `may_panic`,
+    /// whether it is declared or asserted. A property one of them already
+    /// implies can't be asserted alongside it: `pure` implies `idempotent`,
+    /// and so does `deterministic` (its only possible effect, `may_panic`,
+    /// is safe to retry). `pure` does not imply `deterministic`, so
+    /// `pure, assert(deterministic)` is allowed: `pure` is checked, and
+    /// determinism is asserted.
     pub fn validate(&self) -> Result<(), ClaimError> {
         if self.is_pure() && !self.effects.is_empty() {
             return Err(ClaimError::PureWithEffects(
                 self.effects.iter().copied().collect(),
             ));
         }
-        match self.asserted.iter().next() {
-            Some(&property) if self.is_pure() => Err(ClaimError::PureWithAssertion(property)),
-            _ => Ok(()),
+        let nondeterministic = self.nondeterministic_effects();
+        if self.is_deterministic() && !nondeterministic.is_empty() {
+            return Err(ClaimError::DeterministicWithEffects(nondeterministic));
         }
+        if self.is_asserted(Property::Idempotent) {
+            if self.is_pure() {
+                return Err(ClaimError::PureWithAssertion(Property::Idempotent));
+            }
+            if self.is_deterministic() {
+                return Err(ClaimError::DeterministicWithAssertedIdempotent);
+            }
+        }
+        Ok(())
     }
 
     /// Encodes the claims as a marker string.
@@ -606,6 +737,14 @@ mod tests {
         claims
     }
 
+    /// `claims` with `deterministic` asserted.
+    fn asserting_deterministic(effects: &[Effect], properties: &[Property]) -> Claims {
+        let mut claims = claims(effects, properties);
+        claims.properties.insert(Property::Deterministic);
+        claims.asserted.insert(Property::Deterministic);
+        claims
+    }
+
     #[test]
     fn marker_round_trips() {
         let cases = [
@@ -616,6 +755,11 @@ mod tests {
             asserting_idempotent(&[]),
             asserting_idempotent(&[Effect::Fs]),
             asserting_idempotent(&Effect::ALL),
+            claims(&[], &[Property::Deterministic]),
+            claims(&[], &[Property::Deterministic, Property::Pure]),
+            claims(&[Effect::MayPanic], &[Property::Deterministic]),
+            asserting_deterministic(&[], &[Property::Pure]),
+            asserting_deterministic(&[Effect::MayPanic], &[Property::Idempotent]),
         ];
         for case in cases {
             let marker = case.to_marker();
@@ -741,39 +885,70 @@ mod tests {
     #[test]
     fn checked_properties() {
         use Effect::*;
-        assert_eq!(
-            claims(&[], &[Property::Pure]).checked_property(),
-            Some(Property::Pure)
-        );
+        use Property::*;
+        assert_eq!(claims(&[], &[Pure]).checked_properties(), [Pure]);
         // `pure` implies `idempotent`; the stronger one is named.
         assert_eq!(
-            claims(&[], &[Property::Pure, Property::Idempotent]).checked_property(),
-            Some(Property::Pure)
+            claims(&[], &[Pure, Idempotent]).checked_properties(),
+            [Pure]
         );
         assert_eq!(
-            claims(&[DbWrite], &[Property::Idempotent]).checked_property(),
-            Some(Property::Idempotent)
+            claims(&[DbWrite], &[Idempotent]).checked_properties(),
+            [Idempotent]
         );
-        assert_eq!(asserting_idempotent(&[Fs]).checked_property(), None);
-        assert_eq!(asserting_idempotent(&[]).checked_property(), None);
-        assert_eq!(claims(&[DbRead], &[]).checked_property(), None);
+        assert_eq!(asserting_idempotent(&[Fs]).checked_properties(), []);
+        assert_eq!(asserting_idempotent(&[]).checked_properties(), []);
+        assert_eq!(claims(&[DbRead], &[]).checked_properties(), []);
         // A trait impl without a claim of its own is held to the trait
         // method's claims without their assertions, so it is checked.
         assert_eq!(
             asserting_idempotent(&[Fs])
                 .without_assertions()
-                .checked_property(),
-            Some(Property::Idempotent)
+                .checked_properties(),
+            [Idempotent]
+        );
+
+        // `deterministic` is checked unless asserted, and named with `pure`.
+        assert_eq!(
+            claims(&[], &[Deterministic]).checked_properties(),
+            [Deterministic]
+        );
+        assert_eq!(
+            claims(&[MayPanic], &[Deterministic]).checked_properties(),
+            [Deterministic]
+        );
+        assert_eq!(
+            claims(&[], &[Deterministic, Pure]).checked_properties(),
+            [Deterministic, Pure]
+        );
+        // `deterministic` implies `idempotent` too, so it is the one named.
+        assert_eq!(
+            claims(&[], &[Deterministic, Idempotent]).checked_properties(),
+            [Deterministic]
+        );
+        let asserted = asserting_deterministic(&[], &[Pure]);
+        assert_eq!(asserted.checked_properties(), [Pure]);
+        assert_eq!(
+            asserted.without_assertions().checked_properties(),
+            [Deterministic, Pure]
+        );
+        assert_eq!(
+            asserting_deterministic(&[MayPanic], &[]).checked_properties(),
+            []
         );
     }
 
     #[test]
-    fn only_idempotent_is_assertable() {
+    fn assertable_properties() {
         let assertable: Vec<Property> = Property::ALL
             .into_iter()
             .filter(|p| p.is_assertable())
             .collect();
-        assert_eq!(assertable, [Property::Idempotent]);
+        assert_eq!(assertable, [Property::Deterministic, Property::Idempotent]);
+        assert_eq!(
+            Property::assertable_list(),
+            "`deterministic` and `idempotent`"
+        );
     }
 
     #[test]
@@ -947,6 +1122,166 @@ mod tests {
                 .excess_over(&claims(&[Fs], &[]))
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn deterministic_markers() {
+        use Property::*;
+        // Existing markers are unchanged; the new property sorts first.
+        assert_eq!(
+            claims(&[], &[Idempotent, Pure]).to_marker(),
+            "@warrant/1 effects= properties=idempotent,pure"
+        );
+        assert_eq!(
+            claims(&[], &[Deterministic, Pure]).to_marker(),
+            "@warrant/1 effects= properties=deterministic,pure"
+        );
+        assert_eq!(
+            asserting_deterministic(&[Effect::MayPanic], &[]).to_marker(),
+            "@warrant/1 effects=may_panic properties=deterministic asserted=deterministic"
+        );
+        assert_eq!(
+            asserting_deterministic(&[], &[Pure]).to_marker(),
+            "@warrant/1 effects= properties=deterministic,pure asserted=deterministic"
+        );
+        let mut both = asserting_deterministic(&[], &[Idempotent]);
+        both.asserted.insert(Idempotent);
+        assert_eq!(
+            both.to_marker(),
+            "@warrant/1 effects= properties=deterministic,idempotent \
+             asserted=deterministic,idempotent"
+        );
+        assert_eq!(
+            Claims::from_marker("@warrant/1 effects= properties=pure asserted=deterministic"),
+            Some(Err(MarkerError::AssertedNotDeclared(Deterministic)))
+        );
+    }
+
+    #[test]
+    fn deterministic_contradictions() {
+        use Effect::*;
+        use Property::*;
+        assert!(claims(&[], &[Deterministic]).validate().is_ok());
+        assert!(claims(&[MayPanic], &[Deterministic]).validate().is_ok());
+        assert!(claims(&[], &[Deterministic, Pure]).validate().is_ok());
+        assert!(claims(&[], &[Deterministic, Idempotent]).validate().is_ok());
+        assert!(asserting_deterministic(&[], &[Pure]).validate().is_ok());
+        assert!(
+            asserting_deterministic(&[MayPanic], &[Idempotent])
+                .validate()
+                .is_ok()
+        );
+        assert_eq!(
+            claims(&[Fs, MayPanic, Network], &[Deterministic]).validate(),
+            Err(ClaimError::DeterministicWithEffects(vec![Fs, Network]))
+        );
+        assert_eq!(
+            asserting_deterministic(&[Clock], &[]).validate(),
+            Err(ClaimError::DeterministicWithEffects(vec![Clock]))
+        );
+        // `pure` with effects is reported as before, even with `deterministic`.
+        assert_eq!(
+            claims(&[Fs], &[Deterministic, Pure]).validate(),
+            Err(ClaimError::PureWithEffects(vec![Fs]))
+        );
+        let mut asserts_idempotent = claims(&[], &[Deterministic, Idempotent]);
+        asserts_idempotent.asserted.insert(Idempotent);
+        assert_eq!(
+            asserts_idempotent.validate(),
+            Err(ClaimError::DeterministicWithAssertedIdempotent)
+        );
+        asserts_idempotent.asserted.insert(Deterministic);
+        assert_eq!(
+            asserts_idempotent.validate(),
+            Err(ClaimError::DeterministicWithAssertedIdempotent)
+        );
+        assert_eq!(
+            ClaimError::DeterministicWithEffects(vec![Fs]).to_string(),
+            "`deterministic` allows no effect except `may_panic`, so it contradicts the declared \
+             effects: fs"
+        );
+    }
+
+    #[test]
+    fn what_deterministic_may_call() {
+        use Effect::*;
+        use Property::*;
+        let caller = claims(&[MayPanic], &[Deterministic]);
+        let fits = |callee: Claims| callee.excess_in_body_of(&caller).is_empty();
+
+        assert!(fits(claims(&[], &[Deterministic])));
+        assert!(fits(claims(&[], &[Deterministic, Pure])));
+        assert!(fits(claims(&[MayPanic], &[Deterministic])));
+        assert!(fits(asserting_deterministic(&[MayPanic], &[])));
+
+        // `pure` does not imply `deterministic`.
+        let pure = claims(&[], &[Pure]).excess_in_body_of(&caller);
+        assert_eq!(
+            pure,
+            Excess {
+                nondeterministic: true,
+                ..Excess::default()
+            }
+        );
+        assert!(
+            claims(&[MayPanic], &[])
+                .excess_in_body_of(&caller)
+                .nondeterministic
+        );
+        assert!(
+            claims(&[], &[Idempotent])
+                .excess_in_body_of(&caller)
+                .nondeterministic
+        );
+
+        // An effect a `deterministic` function can't have is reported as an
+        // effect, not a second time as nondeterminism.
+        let fs = claims(&[Fs], &[]).excess_in_body_of(&caller);
+        assert_eq!((fs.effects, fs.nondeterministic), (vec![Fs], false));
+        // `may_panic` alone is a separate problem from determinism: both.
+        let strict = claims(&[], &[Deterministic]);
+        let panics = claims(&[MayPanic], &[]).excess_in_body_of(&strict);
+        assert_eq!(
+            (panics.effects, panics.nondeterministic),
+            (vec![MayPanic], true)
+        );
+
+        // An asserted caller is not checked for determinism; its effects are.
+        let asserted = asserting_deterministic(&[], &[]);
+        assert!(claims(&[], &[Pure]).excess_in_body_of(&asserted).is_empty());
+        let excess = claims(&[MayPanic], &[]).excess_in_body_of(&asserted);
+        assert_eq!(
+            (excess.effects, excess.nondeterministic),
+            (vec![MayPanic], false)
+        );
+        // But as a bound for trait conformance, it is not excused.
+        assert!(claims(&[], &[Pure]).excess_over(&asserted).nondeterministic);
+        assert!(asserted.excess_over(&caller).is_empty());
+
+        // Callers that are not `deterministic` don't care.
+        assert!(
+            claims(&[], &[Pure])
+                .excess_over(&claims(&[], &[Pure]))
+                .is_empty()
+        );
+    }
+
+    /// The existing `idempotent` rule already lets an `idempotent` function
+    /// call a `deterministic` one: its only possible effect, `may_panic`, is
+    /// safe to retry.
+    #[test]
+    fn idempotent_may_call_deterministic() {
+        use Effect::*;
+        use Property::*;
+        let caller = claims(&[MayPanic], &[Idempotent]);
+        for callee in [
+            claims(&[], &[Deterministic]),
+            claims(&[MayPanic], &[Deterministic]),
+            asserting_deterministic(&[MayPanic], &[]),
+        ] {
+            assert!(callee.may_be_called_from_idempotent(), "{callee:?}");
+            assert!(callee.excess_in_body_of(&caller).is_empty(), "{callee:?}");
+        }
     }
 
     #[test]

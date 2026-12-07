@@ -8,8 +8,8 @@
 //!         | "assert" "(" property ("," property)* ","? ")"
 //! ```
 //!
-//! Only `idempotent` may be asserted for now (#11), and a property is either
-//! declared or asserted, not both.
+//! Only `idempotent` (#11) and `deterministic` (#14) may be asserted, and a
+//! property is either declared or asserted, not both.
 //!
 //! The rules (which names exist, what may be repeated, what contradicts what)
 //! live in [`ClaimsBuilder`]. `warrant-macros` drives it from the attribute's
@@ -49,8 +49,8 @@ pub enum SyntaxError {
     AssertGivenTwice,
     /// `assert()` with nothing inside.
     EmptyAssert,
-    /// A name inside `assert(...)` that cannot be asserted: a property other
-    /// than `idempotent`, `effects`, or an unknown name.
+    /// A name inside `assert(...)` that cannot be asserted: `pure`,
+    /// `effects`, an effect, or an unknown name.
     NotAssertable(String),
     /// A property both declared and asserted, as in
     /// `idempotent, assert(idempotent)`.
@@ -97,8 +97,10 @@ impl fmt::Display for SyntaxError {
                 Property::ALL.map(Property::name).join(", ")
             ),
             SyntaxError::AssertGivenTwice => f.write_str("`assert(...)` is given more than once"),
-            SyntaxError::EmptyAssert => f.write_str(
-                "`assert()` is empty; only `idempotent` can be asserted, as `assert(idempotent)`",
+            SyntaxError::EmptyAssert => write!(
+                f,
+                "`assert()` is empty; only {} can be asserted, as in `assert(idempotent)`",
+                Property::assertable_list()
             ),
             SyntaxError::NotAssertable(name) => {
                 let name = if name == "effects" {
@@ -108,8 +110,9 @@ impl fmt::Display for SyntaxError {
                 };
                 write!(
                     f,
-                    "`{name}` cannot be asserted; only `idempotent` can be asserted, as \
-                     `assert(idempotent)`"
+                    "`{name}` cannot be asserted; only {} can be asserted, as in \
+                     `assert(idempotent)`",
+                    Property::assertable_list()
                 )
             }
             SyntaxError::DeclaredAndAsserted(property) => write!(
@@ -581,17 +584,18 @@ mod tests {
         let cases = [
             (
                 "assert(pure)",
-                "`pure` cannot be asserted; only `idempotent` can be asserted, as \
-                 `assert(idempotent)`",
+                "`pure` cannot be asserted; only `deterministic` and `idempotent` can be \
+                 asserted, as in `assert(idempotent)`",
             ),
             (
                 "assert(effects(fs))",
-                "`effects(...)` cannot be asserted; only `idempotent` can be asserted, as \
-                 `assert(idempotent)`",
+                "`effects(...)` cannot be asserted; only `deterministic` and `idempotent` can be \
+                 asserted, as in `assert(idempotent)`",
             ),
             (
                 "assert()",
-                "`assert()` is empty; only `idempotent` can be asserted, as `assert(idempotent)`",
+                "`assert()` is empty; only `deterministic` and `idempotent` can be asserted, as \
+                 in `assert(idempotent)`",
             ),
             (
                 "idempotent, assert(idempotent)",
@@ -650,7 +654,117 @@ mod tests {
         );
         assert_eq!(
             error("fast").to_string(),
-            "unknown claim `fast`; expected `effects(...)` or one of: idempotent, pure"
+            "unknown claim `fast`; expected `effects(...)` or one of: deterministic, idempotent, \
+             pure"
         );
+    }
+
+    #[test]
+    fn parses_deterministic() {
+        assert_eq!(
+            marker("deterministic"),
+            "@warrant/1 effects= properties=deterministic"
+        );
+        assert_eq!(
+            marker("pure, deterministic"),
+            "@warrant/1 effects= properties=deterministic,pure"
+        );
+        assert_eq!(
+            marker("effects(may_panic), deterministic"),
+            "@warrant/1 effects=may_panic properties=deterministic"
+        );
+        assert_eq!(
+            marker("deterministic, idempotent"),
+            "@warrant/1 effects= properties=deterministic,idempotent"
+        );
+        assert_eq!(
+            marker("pure, assert(deterministic)"),
+            "@warrant/1 effects= properties=deterministic,pure asserted=deterministic"
+        );
+        assert_eq!(
+            marker("assert(deterministic), effects(may_panic)"),
+            "@warrant/1 effects=may_panic properties=deterministic asserted=deterministic"
+        );
+        assert_eq!(
+            marker("assert(deterministic), idempotent"),
+            "@warrant/1 effects= properties=deterministic,idempotent asserted=deterministic"
+        );
+        // Printed back in the attribute's syntax, and read back the same.
+        for (text, printed) in [
+            ("pure, deterministic", "deterministic, pure"),
+            (
+                "effects(may_panic), deterministic",
+                "deterministic, effects(may_panic)",
+            ),
+            ("assert(deterministic), pure", "pure, assert(deterministic)"),
+            (
+                "assert(deterministic), effects(may_panic)",
+                "assert(deterministic), effects(may_panic)",
+            ),
+        ] {
+            let claims = Claims::parse(text).unwrap();
+            assert_eq!(claims.to_string(), printed, "{text}");
+            assert_eq!(Claims::parse(printed), Ok(claims), "{text}");
+        }
+    }
+
+    #[test]
+    fn rejects_bad_deterministic_claims() {
+        for text in [
+            "deterministic, effects(fs)",
+            "effects(may_panic, fs), deterministic",
+            "assert(deterministic), effects(fs)",
+        ] {
+            assert_eq!(
+                error(text),
+                SyntaxError::Contradiction(ClaimError::DeterministicWithEffects(vec![Effect::Fs])),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            error("deterministic, effects(clock, random)").to_string(),
+            "`deterministic` allows no effect except `may_panic`, so it contradicts the declared \
+             effects: clock, random"
+        );
+        for text in [
+            "deterministic, assert(idempotent)",
+            "assert(idempotent, deterministic)",
+            "assert(deterministic, idempotent), effects(may_panic)",
+        ] {
+            assert_eq!(
+                error(text),
+                SyntaxError::Contradiction(ClaimError::DeterministicWithAssertedIdempotent),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            error("deterministic, assert(idempotent)").to_string(),
+            "`deterministic` already implies `idempotent`: it allows no effect except \
+             `may_panic`, and effects are always checked, so there is nothing to assert; drop \
+             `assert(idempotent)`"
+        );
+        for text in [
+            "deterministic, assert(deterministic)",
+            "assert(deterministic), deterministic",
+        ] {
+            assert_eq!(
+                error(text),
+                SyntaxError::DeclaredAndAsserted(Property::Deterministic),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            error("deterministic, deterministic"),
+            SyntaxError::PropertyGivenTwice(Property::Deterministic)
+        );
+        assert_eq!(
+            error("effects(deterministic)"),
+            SyntaxError::PropertyInEffects(Property::Deterministic)
+        );
+        // `pure` with an effect is still reported as `pure`'s contradiction.
+        assert!(matches!(
+            error("pure, deterministic, effects(fs)"),
+            SyntaxError::Contradiction(ClaimError::PureWithEffects(_))
+        ));
     }
 }

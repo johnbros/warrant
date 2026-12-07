@@ -1,0 +1,17 @@
+error: `deterministic` already implies `idempotent`: it allows no effect except `may_panic`, and effects are always checked, so there is nothing to assert; drop `assert(idempotent)`
+ --> tests/ui/deterministic_with_assert.rs:3:31
+  |
+3 | #[warrant(assert(idempotent), deterministic)]
+  |                               ^^^^^^^^^^^^^
+
+error: `deterministic` already implies `idempotent`: it allows no effect except `may_panic`, and effects are always checked, so there is nothing to assert; drop `assert(idempotent)`
+ --> tests/ui/deterministic_with_assert.rs:6:30
+  |
+6 | #[warrant(assert(idempotent, deterministic))]
+  |                              ^^^^^^^^^^^^^
+
+error: `deterministic` is both declared and asserted; write only `assert(deterministic)`
+ --> tests/ui/deterministic_with_assert.rs:9:33
+  |
+9 | #[warrant(deterministic, assert(deterministic))]
+  |                                 ^^^^^^^^^^^^^

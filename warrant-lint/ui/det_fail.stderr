@@ -1,0 +1,302 @@
+error: `sum_scores` is declared `deterministic` but calls `std::collections::HashMap::into_iter`, which is not
+  --> $DIR/det_fail.rs:35:23
+   |
+LL |     for (_, score) in scores {
+   |                       ^^^^^^
+   |
+   = note: the claims on `std::collections::HashMap::into_iter` come from the built-in table: `"std::collections::HashMap::into_iter" = "pure"`
+   = note: `std::collections::HashMap::into_iter` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `std::collections::HashMap::into_iter` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "std::collections::HashMap::into_iter" = "deterministic, pure"
+   = help: if `sum_scores` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = note: `#[deny(warrant_deterministic)]` on by default
+
+error: `first_score` is declared `deterministic` but calls `std::collections::HashMap::values`, which is not
+  --> $DIR/det_fail.rs:43:5
+   |
+LL |     scores.values().next().copied()
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::collections::HashMap::values` come from the built-in table: `"std::collections::HashMap::values" = "pure"`
+   = note: `std::collections::HashMap::values` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `std::collections::HashMap::values` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "std::collections::HashMap::values" = "deterministic, pure"
+   = help: if `first_score` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `read_tick` is declared `deterministic` but calls `std::sync::atomic::Atomic::load`, which is not
+  --> $DIR/det_fail.rs:49:5
+   |
+LL |     tick.load(Ordering::Relaxed)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::sync::atomic::Atomic::load` come from the built-in table: `"std::sync::atomic::*" = "pure"`
+   = note: `std::sync::atomic::Atomic::load` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `std::sync::atomic::Atomic::load` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "std::sync::atomic::Atomic::load" = "deterministic, pure"
+   = help: if `read_tick` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `step` is declared `deterministic` but calls `halve`, which is not
+  --> $DIR/det_fail.rs:55:5
+   |
+LL |     halve(x) + 1
+   |     ^^^^^^^^
+   |
+note: `halve` is declared here
+  --> $DIR/det_fail.rs:11:1
+   |
+LL | fn halve(x: i64) -> i64 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `halve` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `halve` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `step` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `step_all` is declared `deterministic` but calls `halve`, which is not
+  --> $DIR/det_fail.rs:61:47
+   |
+LL |     let doubled: Vec<i64> = xs.iter().map(|x| halve(*x)).collect();
+   |                                               ^^^^^^^^^
+   |
+note: `halve` is declared here
+  --> $DIR/det_fail.rs:11:1
+   |
+LL | fn halve(x: i64) -> i64 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `halve` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `halve` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `step_all` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `step_all` is declared `deterministic` but calls `halve`, which is not
+  --> $DIR/det_fail.rs:62:29
+   |
+LL |     doubled.into_iter().map(halve).collect()
+   |                             ^^^^^
+   |
+note: `halve` is declared here
+  --> $DIR/det_fail.rs:11:1
+   |
+LL | fn halve(x: i64) -> i64 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `halve` is passed to `std::iter::Iterator::map`, which may call it
+   = note: `halve` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `halve` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `step_all` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `step_unknown` is declared `deterministic` but calls `undeclared`, which has no `#[warrant]` claim
+  --> $DIR/det_fail.rs:68:5
+   |
+LL |     undeclared(x)
+   |     ^^^^^^^^^^^^^
+   |
+   = note: `deterministic` is checked against every call in the body, so a call with unknown claims leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `undeclared`
+   = help: otherwise, weaken the claim: if `step_unknown` really is deterministic, write `assert(deterministic)` instead of `deterministic` (nothing will check it); if not, drop `deterministic`
+   = note: `#[deny(warrant_unverified)]` on by default
+
+error: `step_unknown_twice` is declared `deterministic` and `pure` but calls `undeclared`, which has no `#[warrant]` claim
+  --> $DIR/det_fail.rs:74:5
+   |
+LL |     undeclared(x)
+   |     ^^^^^^^^^^^^^
+   |
+   = note: `deterministic` and `pure` are checked against every call in the body, so a call with unknown claims leaves them unverified
+   = help: add a `#[warrant(...)]` claim to `undeclared`
+   = help: otherwise, weaken the claim: if `step_unknown_twice` really is deterministic, write `assert(deterministic)` instead of `deterministic` (nothing will check it); if not, drop `deterministic`
+   = help: and weaken the claim: declare the `effects(...)` `step_unknown_twice` may have instead of `pure`
+
+error: `apply` is declared `deterministic` and `pure` but calls a function value of type `fn(i64) -> i64`, whose effects are unknown
+  --> $DIR/det_fail.rs:80:5
+   |
+LL |     f(x)
+   |     ^^^^
+   |
+   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
+   = note: `deterministic` and `pure` are checked against every call in the body, so a call with unknown claims leaves them unverified
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unverified` here
+   = help: otherwise, weaken the claim: if `apply` really is deterministic, write `assert(deterministic)` instead of `deterministic` (nothing will check it); if not, drop `deterministic`
+   = help: and weaken the claim: declare the `effects(...)` `apply` may have instead of `pure`
+
+error: `level_size` is declared `deterministic` but calls `load_level`, which has effect `fs`
+  --> $DIR/det_fail.rs:87:5
+   |
+LL |     load_level(name).len()
+   |     ^^^^^^^^^^^^^^^^
+   |
+note: `load_level` is declared here
+  --> $DIR/det_fail.rs:20:1
+   |
+LL | fn load_level(name: &str) -> Vec<u8> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `deterministic` allows no effect except `may_panic`: whatever else a function does can give a different result on another run or machine
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `halve_strictly` calls `checked_halve`, which has effect `may_panic` that `halve_strictly` does not declare
+  --> $DIR/det_fail.rs:94:5
+   |
+LL |     checked_halve(x)
+   |     ^^^^^^^^^^^^^^^^
+   |
+note: `checked_halve` is declared here
+  --> $DIR/det_fail.rs:25:1
+   |
+LL | fn checked_halve(x: i64) -> i64 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `halve_strictly` is declared `deterministic` but calls `checked_halve`, which is not
+  --> $DIR/det_fail.rs:94:5
+   |
+LL |     checked_halve(x)
+   |     ^^^^^^^^^^^^^^^^
+   |
+note: `checked_halve` is declared here
+  --> $DIR/det_fail.rs:25:1
+   |
+LL | fn checked_halve(x: i64) -> i64 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `checked_halve` is not declared `deterministic`, so it may give different results on different runs or machines
+   = help: if `checked_halve` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `halve_strictly` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `parse_strictly` calls `std::result::Result::unwrap`, which has effect `may_panic` that `parse_strictly` does not declare
+  --> $DIR/det_fail.rs:100:5
+   |
+LL |     text.parse().unwrap()
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::result::Result::unwrap` come from the built-in table: `"std::result::Result::unwrap" = "deterministic, effects(may_panic)"`
+
+error: `sort_fast` is declared `deterministic` but calls `slice::sort_unstable`, which is not
+  --> $DIR/det_fail.rs:108:5
+   |
+LL |     xs.sort_unstable();
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `slice::sort_unstable` come from the built-in table: `"slice::sort_unstable" = "pure"`
+   = note: `slice::sort_unstable` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `slice::sort_unstable` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "slice::sort_unstable" = "deterministic, pure"
+   = help: if `sort_fast` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `wobble` is declared `deterministic` but calls `f64::sin`, which is not
+  --> $DIR/det_fail.rs:116:5
+   |
+LL |     (x * 2.0).sin()
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `f64::sin` come from the built-in table: `"f64::*" = "pure"`
+   = note: `f64::sin` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `f64::sin` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "f64::sin" = "deterministic, pure"
+   = help: if `wobble` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+warning: `sorted_scores` calls `undeclared`, which has no `#[warrant]` claim, so the claim `assert(deterministic)` on `sorted_scores` is not fully checked
+  --> $DIR/det_fail.rs:125:13
+   |
+LL |     let _ = undeclared(values[0]);
+   |             ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: add a `#[warrant(...)]` claim to `undeclared`
+   = note: `#[warn(warrant_unknown_callee)]` on by default
+
+error: `sorted_scores` calls `std::option::Option::unwrap`, which has effect `may_panic` that `sorted_scores` does not declare
+  --> $DIR/det_fail.rs:126:5
+   |
+LL |     values.first().copied().unwrap();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::option::Option::unwrap` come from the built-in table: `"std::option::Option::unwrap" = "deterministic, effects(may_panic)"`
+
+error: `sorted_unknown` is declared `pure` but calls `undeclared`, which has no `#[warrant]` claim
+  --> $DIR/det_fail.rs:133:5
+   |
+LL |     undeclared(x)
+   |     ^^^^^^^^^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `undeclared`
+   = help: otherwise, weaken the claim: declare the `effects(...)` `sorted_unknown` may have instead of `pure`
+
+error: `<Halve as Rule>::apply` implements `Rule::apply`, which is `deterministic`, but is not declared `deterministic` itself
+  --> $DIR/det_fail.rs:148:5
+   |
+LL |     fn apply(&self, x: i64) -> i64 {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `Rule::apply` is declared here
+  --> $DIR/det_fail.rs:138:5
+   |
+LL |     fn apply(&self, x: i64) -> i64;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: calls through the trait are checked against the claims on `Rule::apply`, so every implementation must keep within them
+   = note: `<Halve as Rule>::apply` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `<Halve as Rule>::apply` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it); otherwise it breaks the promise callers of `Rule::apply` rely on
+
+error: `<Unannotated as Rule>::apply` implements `Rule::apply`, which is `deterministic`, but calls `halve`, which is not
+  --> $DIR/det_fail.rs:156:9
+   |
+LL |         halve(x)
+   |         ^^^^^^^^
+   |
+note: `<Unannotated as Rule>::apply` has no `#[warrant]` of its own, so it is held to the claims on `Rule::apply`, the trait method it implements: calls through the trait were checked against them
+  --> $DIR/det_fail.rs:138:5
+   |
+LL |     fn apply(&self, x: i64) -> i64;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: `halve` is declared here
+  --> $DIR/det_fail.rs:11:1
+   |
+LL | fn halve(x: i64) -> i64 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `halve` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `halve` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `<Unannotated as Rule>::apply` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+
+error: `<Loader as Rule>::apply` declares effect `fs`, but implements `Rule::apply`, which is `deterministic`
+  --> $DIR/det_fail.rs:163:5
+   |
+LL |     fn apply(&self, x: i64) -> i64 {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `Rule::apply` is declared here
+  --> $DIR/det_fail.rs:138:5
+   |
+LL |     fn apply(&self, x: i64) -> i64;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: calls through the trait are checked against the claims on `Rule::apply`, so every implementation must keep within them
+   = note: `deterministic` allows no effect except `may_panic`: whatever else a function does can give a different result on another run or machine
+   = help: move the effect out of this implementation (an inherent method can have a claim of its own), or widen the claim on `Rule::apply`; every caller through the trait must then declare it
+
+error: `<Score as std::clone::Clone>::clone` implements `std::clone::Clone::clone`, which is `deterministic`, but calls `halve`, which is not
+  --> $DIR/det_fail.rs:174:15
+   |
+LL |         Score(halve(self.0) * 2)
+   |               ^^^^^^^^^^^^^
+   |
+note: `halve` is declared here
+  --> $DIR/det_fail.rs:11:1
+   |
+LL | fn halve(x: i64) -> i64 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `<Score as std::clone::Clone>::clone` has no `#[warrant]` of its own, so it is held to the claims on `std::clone::Clone::clone`, the trait method it implements: calls through the trait were checked against them
+   = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
+   = note: `halve` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `halve` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `<Score as std::clone::Clone>::clone` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+
+error: aborting due to 21 previous errors; 1 warning emitted
+

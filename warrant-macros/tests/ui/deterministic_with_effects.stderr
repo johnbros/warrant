@@ -1,0 +1,11 @@
+error: `deterministic` allows no effect except `may_panic`, so it contradicts the declared effects: fs
+ --> tests/ui/deterministic_with_effects.rs:3:11
+  |
+3 | #[warrant(deterministic, effects(fs, may_panic))]
+  |           ^^^^^^^^^^^^^
+
+error: `deterministic` allows no effect except `may_panic`, so it contradicts the declared effects: clock
+ --> tests/ui/deterministic_with_effects.rs:6:34
+  |
+6 | #[warrant(effects(clock), assert(deterministic))]
+  |                                  ^^^^^^^^^^^^^

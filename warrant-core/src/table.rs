@@ -11,8 +11,10 @@
 //!
 //! An entry may not use `assert(...)`. Nothing checks a table entry against
 //! the code it describes, so every entry is asserted by nature: write
-//! `idempotent`, not `assert(idempotent)`. Accepting both would give one claim
-//! two spellings.
+//! `idempotent`, not `assert(idempotent)`, and `deterministic`, not
+//! `assert(deterministic)`. Accepting both would give one claim two
+//! spellings. A `pure` entry does not imply `deterministic`: an entry that
+//! is both says so, as `pure, deterministic`.
 //!
 //! Lookup is by the most specific matching pattern: an exact pattern beats
 //! any prefix, and a prefix with more segments beats one with fewer. The
@@ -22,7 +24,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::{Claims, SyntaxError};
+use crate::{Claims, Property, SyntaxError};
 
 /// A path pattern: `a::b::c` matches exactly that path; `a::b::*` matches
 /// every path strictly below `a::b`.
@@ -159,8 +161,9 @@ pub enum EntryErrorKind {
     Pattern(PatternError),
     /// The value is not a valid list of claims.
     Claims(SyntaxError),
-    /// The value uses `assert(...)`, which a table entry does not need.
-    Asserted,
+    /// The value uses `assert(...)`, which a table entry does not need. The
+    /// first property it asserts.
+    Asserted(Property),
 }
 
 impl fmt::Display for EntryError {
@@ -168,11 +171,14 @@ impl fmt::Display for EntryError {
         let (what, reason): (&str, &dyn fmt::Display) = match &self.kind {
             EntryErrorKind::Pattern(error) => ("path", error),
             EntryErrorKind::Claims(error) => ("claims", error),
-            EntryErrorKind::Asserted => (
-                "claims",
-                &"every table entry is asserted already, since nothing checks it; write \
-                  `idempotent`, not `assert(idempotent)`",
-            ),
+            EntryErrorKind::Asserted(property) => {
+                return write!(
+                    f,
+                    "`\"{}\" = \"{}\"`: invalid claims: every table entry is asserted already, \
+                     since nothing checks it; write `{property}`, not `assert({property})`",
+                    self.key, self.value
+                );
+            }
         };
         write!(
             f,
@@ -223,8 +229,8 @@ impl<S> Table<S> {
         };
         let pattern = Pattern::parse(key).map_err(|e| error(EntryErrorKind::Pattern(e)))?;
         let claims = Claims::parse(value).map_err(|e| error(EntryErrorKind::Claims(e)))?;
-        if !claims.asserted.is_empty() {
-            return Err(error(EntryErrorKind::Asserted));
+        if let Some(&property) = claims.asserted.iter().next() {
+            return Err(error(EntryErrorKind::Asserted(property)));
         }
         let entry = Entry {
             pattern,
@@ -449,7 +455,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "`\"std::fs::read\" = \"efects(fs)\"`: invalid claims: unknown claim `efects`; \
-             expected `effects(...)` or one of: idempotent, pure"
+             expected `effects(...)` or one of: deterministic, idempotent, pure"
         );
         let error = t
             .insert("std::fs::read", "pure, effects(fs)", ())
@@ -458,7 +464,7 @@ mod tests {
         let error = t
             .insert("std::fs::write", "assert(idempotent), effects(fs)", ())
             .unwrap_err();
-        assert_eq!(error.kind, EntryErrorKind::Asserted);
+        assert_eq!(error.kind, EntryErrorKind::Asserted(Property::Idempotent));
         assert_eq!(
             error.to_string(),
             "`\"std::fs::write\" = \"assert(idempotent), effects(fs)\"`: invalid claims: every \
@@ -482,6 +488,54 @@ mod tests {
              `std::vec::Vec::new`"
         );
         assert!(t.is_empty());
+    }
+
+    #[test]
+    fn entries_may_say_deterministic() {
+        let mut t: Table<()> = Table::new();
+        t.insert("fixed::*", "deterministic", ()).unwrap();
+        t.insert("std::vec::Vec::push", "pure, deterministic", ())
+            .unwrap();
+        t.insert("std::vec::Vec::len", "pure", ()).unwrap();
+        t.insert(
+            "std::option::Option::unwrap",
+            "deterministic, effects(may_panic)",
+            (),
+        )
+        .unwrap();
+        let claims = |path| &t.lookup(path).unwrap().claims;
+        assert!(claims("fixed::I32F32::mul").is_deterministic());
+        assert!(claims("std::vec::Vec::push").is_deterministic());
+        assert!(claims("std::vec::Vec::push").is_pure());
+        // `pure` does not imply `deterministic`.
+        assert!(!claims("std::vec::Vec::len").is_deterministic());
+        assert!(claims("std::option::Option::unwrap").is_deterministic());
+
+        let error = t
+            .insert("fixed::*", "assert(deterministic)", ())
+            .unwrap_err();
+        assert_eq!(
+            error.kind,
+            EntryErrorKind::Asserted(Property::Deterministic)
+        );
+        assert_eq!(
+            error.to_string(),
+            "`\"fixed::*\" = \"assert(deterministic)\"`: invalid claims: every table entry is \
+             asserted already, since nothing checks it; write `deterministic`, not \
+             `assert(deterministic)`"
+        );
+        let error = t
+            .insert("std::fs::read", "deterministic, effects(fs)", ())
+            .unwrap_err();
+        assert!(
+            matches!(
+                error.kind,
+                EntryErrorKind::Claims(SyntaxError::Contradiction(
+                    crate::ClaimError::DeterministicWithEffects(_)
+                ))
+            ),
+            "{error}"
+        );
     }
 
     #[test]

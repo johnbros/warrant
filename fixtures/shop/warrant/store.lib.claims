@@ -11,4 +11,5 @@ orders::Notifier::notify = effects(network)
 orders::place_order = effects(db_read, db_write)
 pricing::apply_discount = pure
 pricing::format_price = pure
+pricing::line_price = deterministic, pure
 pricing::quote = effects(db_read)

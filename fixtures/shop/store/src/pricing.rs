@@ -16,6 +16,14 @@ pub fn quote(item: u32) -> u32 {
     apply_discount(db::load_price(item), 10)
 }
 
+/// The price of `quantity` items, in integer cents, saturating rather than
+/// overflowing. Gives the same answer on every machine, so code that is
+/// replayed elsewhere can rely on it.
+#[warrant(pure, deterministic)]
+pub fn line_price(cents: u32, quantity: u32) -> u32 {
+    cents.saturating_mul(quantity)
+}
+
 /// A price in cents, written as dollars.
 #[warrant(pure)]
 pub fn format_price(cents: u32) -> String {

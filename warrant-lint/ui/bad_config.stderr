@@ -2,7 +2,7 @@ error: warrant_lint: in `dylint.toml`, `[warrant_lint]` has an unknown key `clai
 
 error: warrant_lint: in `dylint.toml`, `warrant_lint.snapshot` must be relative to the workspace root, not absolute, e.g. `snapshot = "warrant"`; found `"/srv/claims"`
 
-error: warrant_lint: in `dylint.toml`, `[warrant_lint.claims]` has an invalid entry `"std::fs::read" = "efects(fs)"`: invalid claims: unknown claim `efects`; expected `effects(...)` or one of: idempotent, pure
+error: warrant_lint: in `dylint.toml`, `[warrant_lint.claims]` has an invalid entry `"std::fs::read" = "efects(fs)"`: invalid claims: unknown claim `efects`; expected `effects(...)` or one of: deterministic, idempotent, pure
 
 error: warrant_lint: in `dylint.toml`, `[warrant_lint.claims]` has an invalid entry `"std::fs::write" = "assert(idempotent), effects(fs)"`: invalid claims: every table entry is asserted already, since nothing checks it; write `idempotent`, not `assert(idempotent)`
 

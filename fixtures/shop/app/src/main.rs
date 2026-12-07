@@ -85,11 +85,22 @@ fn retry_checkout(item: u32) {
     db::save_order(item, total);
 }
 
+/// Totals order lines the same way on every machine. The `deterministic`
+/// claim on `store::pricing::line_price` is read from `store`'s metadata.
+#[warrant(pure, deterministic)]
+fn lines_total(lines: &[(u32, u32)]) -> u32 {
+    lines
+        .iter()
+        .map(|&(cents, quantity)| pricing::line_price(cents, quantity))
+        .fold(0, u32::saturating_add)
+}
+
 fn main() {
     let _ = checkout(1);
     let _ = quote_and_log(1);
     replay(1);
     let _ = cart_total(1, 2);
+    let _ = lines_total(&[(100, 2)]);
     reprice(1);
     publish_price(1);
     retry_checkout(1);
