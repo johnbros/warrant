@@ -1,4 +1,6 @@
-error: warrant_lint: in `dylint.toml`, `[warrant_lint]` has an unknown key `claim`; expected `claims`
+error: warrant_lint: in `dylint.toml`, `[warrant_lint]` has an unknown key `claim`; expected `claims` or `snapshot`
+
+error: warrant_lint: in `dylint.toml`, `warrant_lint.snapshot` must be relative to the workspace root, not absolute, e.g. `snapshot = "warrant"`; found `"/srv/claims"`
 
 error: warrant_lint: in `dylint.toml`, `[warrant_lint.claims]` has an invalid entry `"std::fs::read" = "efects(fs)"`: invalid claims: unknown claim `efects`; expected `effects(...)` or one of: idempotent, pure
 
@@ -10,5 +12,5 @@ error: warrant_lint: in `dylint.toml`, `[warrant_lint.claims]` entry `"std::thre
 
 error: warrant_lint: in `dylint.toml`, `[warrant_lint.claims]` has an invalid entry `"std::vec::Vec::<T>::new" = "pure"`: invalid path: `<T>` is not a path segment; write plain names without generic arguments or spaces, e.g. `std::vec::Vec::new`
 
-error: aborting due to 6 previous errors
+error: aborting due to 7 previous errors
 

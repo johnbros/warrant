@@ -1,0 +1,208 @@
+//! The claims snapshot: one sorted line per function that declares claims,
+//! written to a file that is committed with the code (#13, provisional).
+//!
+//! ```text
+//! # warrant claims v1: crate `store` (lib). Written by warrant-lint; do not edit.
+//! cart::Cart::add = pure
+//! db::export_prices = assert(idempotent), effects(fs)
+//! ```
+//!
+//! The lint collects the entries and writes the file; this module only says
+//! what the file contains, so the format is testable on stable. The text
+//! depends only on the set of entries: no line numbers, file names, absolute
+//! paths or timestamps, and the order entries are added in does not matter.
+
+use crate::Claims;
+
+/// The version in a snapshot's first line. Bump it when the line format
+/// changes in a way a reader could misread.
+pub const SNAPSHOT_VERSION: u32 = 1;
+
+/// The separator between a function's path and its claims. Claims never
+/// contain `=`, so a reader splits a line at its last ` = `.
+pub const SNAPSHOT_SEPARATOR: &str = " = ";
+
+/// The claims declared in one crate, ready to be written as a snapshot.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    /// `(path, claims)` pairs, in no particular order.
+    entries: Vec<(String, String)>,
+}
+
+impl Snapshot {
+    /// An empty snapshot.
+    pub fn new() -> Snapshot {
+        Snapshot::default()
+    }
+
+    /// Records that the function printed as `path` declares `claims`.
+    pub fn add(&mut self, path: impl Into<String>, claims: &Claims) {
+        self.entries.push((path.into(), claims.to_string()));
+    }
+
+    /// Whether no function declares claims.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Paths that more than one entry has, sorted. A reader can't tell such
+    /// lines apart; they are still written, each in its sorted place.
+    pub fn duplicate_paths(&self) -> Vec<&str> {
+        let mut paths: Vec<&str> = self.entries.iter().map(|(path, _)| path.as_str()).collect();
+        paths.sort_unstable();
+        let mut duplicates: Vec<&str> = paths
+            .windows(2)
+            .filter(|pair| pair[0] == pair[1])
+            .map(|pair| pair[0])
+            .collect();
+        duplicates.dedup();
+        duplicates
+    }
+
+    /// The file's text: a header naming the format version, the crate and
+    /// what kind of target it is (`lib`, `bin`), then one line per entry,
+    /// `path = claims`, sorted by path (then by claims, so the order is total
+    /// even when two paths are the same). Ends with a newline.
+    pub fn render(&self, crate_name: &str, kind: &str) -> String {
+        let mut entries: Vec<&(String, String)> = self.entries.iter().collect();
+        entries.sort_unstable();
+        let mut text = format!(
+            "# warrant claims v{SNAPSHOT_VERSION}: crate `{crate_name}` ({kind}). \
+             Written by warrant-lint; do not edit.\n"
+        );
+        for (path, claims) in entries {
+            text.push_str(&format!("{path}{SNAPSHOT_SEPARATOR}{claims}\n"));
+        }
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn claims(text: &str) -> Claims {
+        Claims::parse(text).unwrap()
+    }
+
+    fn sample() -> Snapshot {
+        let mut snapshot = Snapshot::new();
+        snapshot.add("pricing::quote", &claims("effects(db_read)"));
+        snapshot.add("cart::Cart::add", &claims("pure"));
+        snapshot.add(
+            "db::export_prices",
+            &claims("effects(fs), assert(idempotent)"),
+        );
+        snapshot.add(
+            "<cart::Cart as std::default::Default>::default",
+            &claims("pure"),
+        );
+        snapshot.add("db::set_price", &claims("effects(db_write), idempotent"));
+        snapshot
+    }
+
+    #[test]
+    fn renders_a_header_then_sorted_lines_in_attribute_syntax() {
+        assert_eq!(
+            sample().render("store", "lib"),
+            "# warrant claims v1: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+             <cart::Cart as std::default::Default>::default = pure\n\
+             cart::Cart::add = pure\n\
+             db::export_prices = assert(idempotent), effects(fs)\n\
+             db::set_price = idempotent, effects(db_write)\n\
+             pricing::quote = effects(db_read)\n"
+        );
+    }
+
+    #[test]
+    fn asserted_and_checked_idempotent_print_differently() {
+        let mut checked = Snapshot::new();
+        checked.add("f", &claims("idempotent, effects(fs)"));
+        let mut asserted = Snapshot::new();
+        asserted.add("f", &claims("assert(idempotent), effects(fs)"));
+        assert_ne!(checked.render("c", "lib"), asserted.render("c", "lib"));
+    }
+
+    #[test]
+    fn order_of_adding_does_not_matter() {
+        let mut reversed = Snapshot::new();
+        let forward = sample();
+        for (path, text) in forward.entries.iter().rev() {
+            reversed.add(path.clone(), &claims(text));
+        }
+        assert_eq!(
+            forward.render("store", "lib"),
+            reversed.render("store", "lib")
+        );
+    }
+
+    #[test]
+    fn empty_snapshot_is_only_the_header() {
+        assert_eq!(
+            Snapshot::new().render("app", "bin"),
+            "# warrant claims v1: crate `app` (bin). Written by warrant-lint; do not edit.\n"
+        );
+    }
+
+    /// Widening one claim shows up as exactly one changed line, so a review
+    /// of the snapshot's diff sees it and nothing else.
+    #[test]
+    fn changing_one_claim_changes_exactly_one_line() {
+        let before = sample().render("store", "lib");
+        let mut widened = Snapshot::new();
+        for (path, text) in &sample().entries {
+            let text = if path == "db::set_price" {
+                "assert(idempotent), effects(db_write, network)"
+            } else {
+                text
+            };
+            widened.add(path.clone(), &claims(text));
+        }
+        let after = widened.render("store", "lib");
+
+        let before: Vec<&str> = before.lines().collect();
+        let after: Vec<&str> = after.lines().collect();
+        assert_eq!(before.len(), after.len());
+        let changed: Vec<(&str, &str)> = before
+            .iter()
+            .zip(&after)
+            .filter(|(a, b)| a != b)
+            .map(|(a, b)| (*a, *b))
+            .collect();
+        assert_eq!(
+            changed,
+            [(
+                "db::set_price = idempotent, effects(db_write)",
+                "db::set_price = assert(idempotent), effects(db_write, network)"
+            )]
+        );
+    }
+
+    #[test]
+    fn duplicate_paths_are_reported_and_still_ordered() {
+        let mut snapshot = Snapshot::new();
+        snapshot.add("outer::inner", &claims("effects(fs)"));
+        snapshot.add("other", &claims("pure"));
+        snapshot.add("outer::inner", &claims("pure"));
+        snapshot.add("outer::inner", &claims("pure"));
+        assert_eq!(snapshot.duplicate_paths(), ["outer::inner"]);
+        assert_eq!(
+            snapshot.render("c", "lib"),
+            "# warrant claims v1: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+             other = pure\n\
+             outer::inner = effects(fs)\n\
+             outer::inner = pure\n\
+             outer::inner = pure\n"
+        );
+    }
+
+    #[test]
+    fn every_line_splits_back_at_the_last_separator() {
+        let text = sample().render("store", "lib");
+        for line in text.lines().skip(1) {
+            let (path, rest) = line.rsplit_once(SNAPSHOT_SEPARATOR).unwrap();
+            assert!(!path.is_empty());
+            assert!(Claims::parse(rest).is_ok(), "{line}");
+        }
+    }
+}

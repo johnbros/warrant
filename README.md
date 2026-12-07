@@ -182,7 +182,41 @@ error: `receipt::receipt_sku` is declared `pure` but calls `store::legacy::sku`,
   = note: the claims on `store::legacy::sku` come from `dylint.toml`: `"store::legacy::*" = "effects(db_read)"`
 ```
 
-[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, an asserted `idempotent` called from another crate, a `dylint.toml` entry, an `allow` at one call site, and an unknown callee from another crate, which is an error in a `pure` function and a warning in one with only `effects(...)`.
+## A snapshot of every claim
+
+A claim that gets wider (`pure` becoming `effects(fs, network)`, `idempotent` becoming `assert(idempotent)`) still builds green, and the change is one token in a code diff. To make every claim change show up in one reviewable place, turn on the snapshot in the same `dylint.toml`:
+
+```toml
+[warrant_lint]
+snapshot = "warrant"   # a directory, relative to the workspace root
+```
+
+Each run of `cargo dylint` then writes one file per crate, `warrant/<crate>.lib.claims` or `warrant/<crate>.bin.claims`, listing every function in that crate with a `#[warrant]` (private ones, trait methods and impl methods included), one line each, sorted, in the attribute's own syntax. Commit the files like `Cargo.lock`:
+
+```text
+# warrant claims v1: crate `store` (lib). Written by warrant-lint; do not edit.
+<cart::Cart as std::default::Default>::default = pure
+cart::Cart::add = pure
+db::export_prices = assert(idempotent), effects(fs)
+db::set_price = idempotent, effects(db_write)
+orders::Notifier::notify = effects(network)
+```
+
+Paths are written as the diagnostics write them. There are no line numbers, file names or timestamps, so moving code around changes nothing, and changing one claim changes one line. The file is written even when the crate fails the lint (but not when it fails to compile, since the lint does not run then), and only when its text changes. A crate with no claims has no file. Off by default. Provisional (#13).
+
+In CI, check that the committed snapshot is current: run the lint, then fail if it changed anything.
+
+```sh
+cargo dylint --all
+git diff --exit-code -- warrant/                  # shows and fails on a changed claim
+test -z "$(git status --porcelain -- warrant/)"   # also fails on a new crate's file
+```
+
+A reviewer reads the snapshot's diff instead of hunting for `#[warrant]` changes in the code diff.
+
+Known limits: cargo does not recheck a crate that has not changed, so a deleted or hand-edited snapshot file is only rewritten the next time that crate is checked (`touch` a source file, or start clean, as CI does); a crate removed from the workspace leaves its file behind; the snapshot reflects the features and targets `cargo dylint` checked (`--tests` builds are skipped, so claims in `#[cfg(test)]` code are not listed); two binaries with the same name in different packages would share one file. If two functions in one crate print the same path (two `fn inner` in different blocks of one function), both lines are written and the lint warns that they can't be told apart.
+
+[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, an asserted `idempotent` called from another crate, a `dylint.toml` entry, an `allow` at one call site, and an unknown callee from another crate, which is an error in a `pure` function and a warning in one with only `effects(...)`, and its committed claims snapshot in [`fixtures/shop/warrant/`](fixtures/shop/warrant/).
 
 ## Layout
 
@@ -203,7 +237,7 @@ cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
 cd warrant-lint && cargo test
 ```
 
-`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics.
+`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`.
 
 ## Roadmap
 

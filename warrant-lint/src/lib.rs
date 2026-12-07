@@ -30,9 +30,11 @@ extern crate rustc_lint;
 extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
+extern crate rustc_structures;
 
 mod config;
 mod paths;
+mod snapshot;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -234,6 +236,15 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         // state is missing, and lints may pass that should not.
         for error in &self.config.errors {
             cx.tcx.dcx().err(format!("warrant_lint: {error}"));
+        }
+    }
+
+    /// Writes the claims snapshot, if `dylint.toml` asks for one. This runs
+    /// after every other check, and also when they found violations: the
+    /// snapshot records what is claimed, not whether it holds.
+    fn check_crate_post(&mut self, cx: &LateContext<'tcx>) {
+        if let Some(dir) = &self.config.snapshot {
+            snapshot::write(cx, dir);
         }
     }
 

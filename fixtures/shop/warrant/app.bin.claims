@@ -1,0 +1,16 @@
+# warrant claims v1: crate `app` (bin). Written by warrant-lint; do not edit.
+audit::append = effects(fs)
+cart_total = pure
+checkout = effects(db_read, db_write)
+publish_price = idempotent, effects(db_read, fs)
+quote_and_log = effects(db_read, fs)
+quote_with_tax = effects(db_read)
+receipt::receipt_line = pure
+receipt::receipt_lines = pure
+receipt::receipt_sku = pure
+receipt::receipt_tax = pure
+receipt::receipt_total = pure
+replay = effects(db_read)
+reprice = idempotent, effects(db_read, db_write)
+retry_checkout = idempotent, effects(db_read, db_write)
+sku_for = effects(db_read)

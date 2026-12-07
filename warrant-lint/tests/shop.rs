@@ -8,10 +8,18 @@
 //! `pure`, a warning under `effects(...)`), and whether two runs print
 //! exactly the same diagnostics.
 //!
+//! It also checks the claims snapshot (#13): the fixture's `dylint.toml`
+//! turns it on, and the files the lint writes must equal the ones committed
+//! in `fixtures/shop/warrant/`, byte for byte, on both runs. When the lint's
+//! output changes on purpose, the test fails and leaves the new files in
+//! place; review them with `git diff` and commit them.
+//!
 //! Needs `cargo-dylint` and `dylint-link` on `PATH`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::SystemTime;
 
 use serde_json::Value;
 
@@ -63,9 +71,34 @@ const EXPECTED: &[&str] = &[
      which is not",
 ];
 
+/// The snapshot directory set in `fixtures/shop/dylint.toml`, and the files
+/// the lint writes there: one per crate. `app` has deliberate violations, so
+/// its file also shows the snapshot is written when a crate fails its checks.
+const SNAPSHOT_DIR: &str = "warrant";
+const SNAPSHOT_FILES: &[&str] = &["app.bin.claims", "store.lib.claims"];
+
 #[test]
 fn shop() {
+    // The committed snapshot is what the lint must reproduce. Remove it, so
+    // the first run has to write every file rather than leave them be.
+    let committed = read_snapshot();
+    assert_eq!(
+        committed.keys().map(String::as_str).collect::<Vec<_>>(),
+        SNAPSHOT_FILES,
+        "unexpected files in fixtures/shop/{SNAPSHOT_DIR}"
+    );
+    for name in committed.keys() {
+        std::fs::remove_file(snapshot_dir().join(name)).expect("removable snapshot file");
+    }
+
     let first = run_dylint();
+    let written = read_snapshot();
+    assert_eq!(
+        written, committed,
+        "the claims snapshot in fixtures/shop/{SNAPSHOT_DIR} differs from the committed one; \
+         the new files are in place: review them with `git diff`, and commit them if they are \
+         right (or `git checkout` them if not)"
+    );
     assert_eq!(
         summarize(&first),
         EXPECTED,
@@ -97,11 +130,57 @@ fn shop() {
     // Determinism: the same code must produce byte-for-byte the same
     // diagnostics. `run_dylint` forces a fresh check each time, so this
     // compares two real runs, not a run and a replay from cargo's cache.
+    let modified = modified_times();
     let second = run_dylint();
     assert_eq!(
         first, second,
         "two runs of `cargo dylint` on fixtures/shop disagree"
     );
+    // The second run writes the same snapshot, so it leaves the files alone.
+    assert_eq!(
+        read_snapshot(),
+        written,
+        "two runs of `cargo dylint` on fixtures/shop wrote different snapshots"
+    );
+    assert_eq!(
+        modified_times(),
+        modified,
+        "the second run rewrote a snapshot file whose text had not changed"
+    );
+}
+
+fn snapshot_dir() -> PathBuf {
+    fixture_dir().join(SNAPSHOT_DIR)
+}
+
+/// Every file in the snapshot directory, by name, with its text. Anything
+/// else there (a temporary file left behind, say) shows up as a file too.
+fn read_snapshot() -> BTreeMap<String, String> {
+    let Ok(entries) = std::fs::read_dir(snapshot_dir()) else {
+        return BTreeMap::new();
+    };
+    entries
+        .map(|entry| {
+            let path = entry.expect("readable snapshot directory").path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&path).expect("readable snapshot file");
+            (name, text)
+        })
+        .collect()
+}
+
+/// When each snapshot file was last written.
+fn modified_times() -> BTreeMap<String, SystemTime> {
+    SNAPSHOT_FILES
+        .iter()
+        .map(|name| {
+            let metadata = std::fs::metadata(snapshot_dir().join(name)).expect("snapshot file");
+            (
+                name.to_string(),
+                metadata.modified().expect("modification time"),
+            )
+        })
+        .collect()
 }
 
 fn fixture_dir() -> PathBuf {

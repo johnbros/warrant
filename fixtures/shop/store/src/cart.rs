@@ -36,6 +36,9 @@ impl Cart {
 }
 
 impl Default for Cart {
+    /// A trait impl method with a claim of its own: it is listed in the
+    /// snapshot under `<cart::Cart as std::default::Default>::default`.
+    #[warrant(pure)]
     fn default() -> Cart {
         Cart::new()
     }

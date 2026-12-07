@@ -10,6 +10,14 @@
 //! Keys are path patterns and values are claims in the attribute's grammar;
 //! both are parsed by `warrant-core`. The built-in table (`std.toml`) is
 //! written in exactly this format and loaded by the same code.
+//!
+//! The section also turns on the claims snapshot (#13), naming a directory
+//! relative to the workspace root:
+//!
+//! ```toml
+//! [warrant_lint]
+//! snapshot = "warrant"
+//! ```
 
 use std::fmt;
 
@@ -21,8 +29,12 @@ pub const BUILTIN: &str = include_str!("../std.toml");
 /// The library's section in `dylint.toml`.
 pub const SECTION: &str = "warrant_lint";
 
-/// The only key allowed in the section.
+/// The key for the claims table.
 const CLAIMS: &str = "claims";
+
+/// The key for the snapshot directory. Only the user's `dylint.toml` may set
+/// it.
+const SNAPSHOT: &str = "snapshot";
 
 /// Where a table entry came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +59,9 @@ impl fmt::Display for Origin {
 #[derive(Debug, Default)]
 pub struct Config {
     pub table: Table<Origin>,
+    /// Where to write the claims snapshot, relative to the workspace root.
+    /// `None` (the default) writes nothing.
+    pub snapshot: Option<String>,
     pub errors: Vec<String>,
 }
 
@@ -88,10 +103,17 @@ impl Config {
                 .push(format!("in {origin}, `{SECTION}` must be a table"));
             return;
         };
-        for key in section.keys().filter(|key| *key != CLAIMS) {
+        for key in section
+            .keys()
+            .filter(|key| *key != CLAIMS && *key != SNAPSHOT)
+        {
             self.errors.push(format!(
-                "in {origin}, `[{SECTION}]` has an unknown key `{key}`; expected `{CLAIMS}`"
+                "in {origin}, `[{SECTION}]` has an unknown key `{key}`; expected `{CLAIMS}` or \
+                 `{SNAPSHOT}`"
             ));
+        }
+        if let Some(snapshot) = section.get(SNAPSHOT) {
+            self.set_snapshot(snapshot, origin);
         }
         let Some(claims) = section.get(CLAIMS) else {
             return;
@@ -116,6 +138,27 @@ impl Config {
                 ));
             }
         }
+    }
+
+    /// Reads `snapshot = "dir"`: a relative path, so the snapshot lands in
+    /// the same place on every machine.
+    fn set_snapshot(&mut self, value: &toml::Value, origin: Origin) {
+        let problem = match value.as_str() {
+            _ if origin != Origin::DylintToml => "can only be set in `dylint.toml`",
+            None => "must be a string naming a directory",
+            Some("") => "must not be empty",
+            Some(dir) if std::path::Path::new(dir).has_root() => {
+                "must be relative to the workspace root, not absolute"
+            }
+            Some(dir) => {
+                self.snapshot = Some(dir.to_owned());
+                return;
+            }
+        };
+        self.errors.push(format!(
+            "in {origin}, `{SECTION}.{SNAPSHOT}` {problem}, e.g. `{SNAPSHOT} = \"warrant\"`; \
+             found `{value}`"
+        ));
     }
 }
 
@@ -167,6 +210,7 @@ mod tests {
                 r#"
                 [warrant_lint]
                 claim = 1
+                snapshot = "/abs"
 
                 [warrant_lint.claims]
                 "ok::fine" = "pure"
@@ -180,7 +224,10 @@ mod tests {
         assert_eq!(
             config.errors,
             [
-                "in `dylint.toml`, `[warrant_lint]` has an unknown key `claim`; expected `claims`",
+                "in `dylint.toml`, `[warrant_lint]` has an unknown key `claim`; expected `claims` \
+                 or `snapshot`",
+                "in `dylint.toml`, `warrant_lint.snapshot` must be relative to the workspace \
+                 root, not absolute, e.g. `snapshot = \"warrant\"`; found `\"/abs\"`",
                 "in `dylint.toml`, `[warrant_lint.claims]` entry `\"number\"` must be a string of \
                  claims, e.g. `\"number\" = \"effects(fs)\"`; found `3`",
                 "in `dylint.toml`, `[warrant_lint.claims]` has an invalid entry \
@@ -194,5 +241,43 @@ mod tests {
         );
         // The good entry still applies.
         assert!(config.table.lookup("ok::fine").is_some());
+        assert_eq!(config.snapshot, None);
+    }
+
+    #[test]
+    fn snapshot_is_off_by_default_and_set_by_a_relative_directory() {
+        let mut config = Config::default();
+        config.add_builtin();
+        assert_eq!(config.snapshot, None);
+        config.add_section(
+            &section(
+                r#"
+                [warrant_lint]
+                snapshot = "contracts/claims"
+                "#,
+            ),
+            Origin::DylintToml,
+        );
+        assert!(config.errors.is_empty(), "{:?}", config.errors);
+        assert_eq!(config.snapshot.as_deref(), Some("contracts/claims"));
+
+        let mut config = Config::default();
+        config.add_section(
+            &section(
+                r#"
+                [warrant_lint]
+                snapshot = 1
+                "#,
+            ),
+            Origin::DylintToml,
+        );
+        assert_eq!(
+            config.errors,
+            [
+                "in `dylint.toml`, `warrant_lint.snapshot` must be a string naming a directory, \
+                 e.g. `snapshot = \"warrant\"`; found `1`"
+            ]
+        );
+        assert_eq!(config.snapshot, None);
     }
 }

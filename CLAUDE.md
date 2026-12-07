@@ -29,6 +29,10 @@ without being asked.
 - `fixtures/shop/`: a two-crate workspace that `warrant-lint/tests/shop.rs`
   runs `cargo dylint` on, asserting the exact diagnostics. A denied lint in
   `store` stops `cargo` before it checks `app`, so violations go in `app`.
+  Its `dylint.toml` turns on the claims snapshot, and the test requires the
+  lint to reproduce `fixtures/shop/warrant/*.claims` byte for byte. When a
+  fixture's claims change on purpose, the failing test leaves the new files
+  in place: read the `git diff` and commit them.
 
 ## Commands
 

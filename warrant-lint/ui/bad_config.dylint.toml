@@ -2,6 +2,8 @@
 
 [warrant_lint]
 claim = "a typo for `claims`"
+# Must be relative to the workspace root; nothing is written.
+snapshot = "/srv/claims"
 
 [warrant_lint.claims]
 "std::env::var" = "pure"
