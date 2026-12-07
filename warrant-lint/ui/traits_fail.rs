@@ -74,6 +74,25 @@ impl Store for Cache {
     }
 }
 
+struct Memo;
+
+// An unknown callee in an impl without a claim is judged by the claim it
+// inherits: under `pure` (`Cache::name` above) or `idempotent` it is an
+// error, under `effects(db_read)` a warning.
+impl Store for Memo {
+    fn get(&self, id: u32) -> u32 {
+        undeclared(id)
+    }
+
+    fn put(&self, id: u32) {
+        undeclared(id);
+    }
+
+    fn name(&self) -> String {
+        String::from("memo")
+    }
+}
+
 // The same for traits whose claims come from the built-in table: `Clone`,
 // `Display`, `Iterator` and `From` are all `pure` there.
 struct Order {
@@ -247,6 +266,7 @@ impl Snapshot for Appender {
 fn main() {
     let _ = through_dyn(&Db);
     through_generic(&Cache);
+    through_generic(&Memo);
     let _ = through_impl(&Db);
     through_known_impl(&Db);
     let _ = Order { id: 1 }.clone().to_string();

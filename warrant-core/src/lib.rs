@@ -186,6 +186,35 @@ pub struct Claims {
     pub asserted: BTreeSet<Property>,
 }
 
+impl fmt::Display for Claims {
+    /// The claims as they would be written in `#[warrant(...)]`, in canonical
+    /// order: declared properties, then `assert(...)`, then `effects(...)`.
+    /// [`Claims::parse`] reads the text back to the same claims.
+    ///
+    /// ```
+    /// use warrant_core::Claims;
+    ///
+    /// let claims = Claims::parse("effects(fs, db_read), assert(idempotent)").unwrap();
+    /// assert_eq!(claims.to_string(), "assert(idempotent), effects(db_read, fs)");
+    /// ```
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut parts: Vec<String> = self
+            .properties
+            .difference(&self.asserted)
+            .map(|p| p.name().to_owned())
+            .collect();
+        if !self.asserted.is_empty() {
+            let names: Vec<&str> = self.asserted.iter().map(|p| p.name()).collect();
+            parts.push(format!("assert({})", names.join(", ")));
+        }
+        if !self.effects.is_empty() {
+            let names: Vec<&str> = self.effects.iter().map(|e| e.name()).collect();
+            parts.push(format!("effects({})", names.join(", ")));
+        }
+        f.write_str(&parts.join(", "))
+    }
+}
+
 /// What one set of claims allows beyond another; see [`Claims::excess_over`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Excess {
@@ -415,6 +444,35 @@ impl Claims {
             excess.retry_hazards.clear();
         }
         excess
+    }
+
+    /// The property these claims check against the function's whole body,
+    /// if any: `pure`, or `idempotent` when it is not asserted.
+    ///
+    /// Such a property holds only if every call in the body is known to keep
+    /// to it, so a call whose claims are unknown leaves it unverified, and
+    /// the lint reports that as an error. Otherwise an unknown call only
+    /// leaves the declared effects unverified, and is a warning. An asserted
+    /// `idempotent` is not checked against the body at all, so it is not
+    /// returned. Provisional (#12).
+    ///
+    /// ```
+    /// use warrant_core::{Claims, Property};
+    ///
+    /// let checked = |text| Claims::parse(text).unwrap().checked_property();
+    /// assert_eq!(checked("pure"), Some(Property::Pure));
+    /// assert_eq!(checked("idempotent, effects(fs)"), Some(Property::Idempotent));
+    /// assert_eq!(checked("assert(idempotent), effects(fs)"), None);
+    /// assert_eq!(checked("effects(db_read)"), None);
+    /// ```
+    pub fn checked_property(&self) -> Option<Property> {
+        if self.is_pure() {
+            Some(Property::Pure)
+        } else if self.is_idempotent() && !self.is_asserted(Property::Idempotent) {
+            Some(Property::Idempotent)
+        } else {
+            None
+        }
     }
 
     /// Checks that the claims do not contradict each other.
@@ -655,6 +713,55 @@ mod tests {
             Err(ClaimError::PureWithAssertion(Property::Idempotent))
         );
         assert!(asserting_idempotent(&[Effect::Fs]).validate().is_ok());
+    }
+
+    #[test]
+    fn claims_print_as_written_and_parse_back() {
+        let cases = [
+            claims(&[], &[Property::Pure]),
+            claims(&[Effect::DbWrite], &[Property::Idempotent]),
+            claims(&Effect::ALL, &[Property::Idempotent]),
+            claims(&[Effect::Network, Effect::DbRead], &[]),
+            asserting_idempotent(&[]),
+            asserting_idempotent(&[Effect::Fs]),
+        ];
+        for case in cases {
+            let text = case.to_string();
+            assert_eq!(Claims::parse(&text), Ok(case.clone()), "{text}");
+        }
+        assert_eq!(
+            claims(&[Effect::Network, Effect::DbRead], &[Property::Idempotent]).to_string(),
+            "idempotent, effects(db_read, network)"
+        );
+    }
+
+    #[test]
+    fn checked_properties() {
+        use Effect::*;
+        assert_eq!(
+            claims(&[], &[Property::Pure]).checked_property(),
+            Some(Property::Pure)
+        );
+        // `pure` implies `idempotent`; the stronger one is named.
+        assert_eq!(
+            claims(&[], &[Property::Pure, Property::Idempotent]).checked_property(),
+            Some(Property::Pure)
+        );
+        assert_eq!(
+            claims(&[DbWrite], &[Property::Idempotent]).checked_property(),
+            Some(Property::Idempotent)
+        );
+        assert_eq!(asserting_idempotent(&[Fs]).checked_property(), None);
+        assert_eq!(asserting_idempotent(&[]).checked_property(), None);
+        assert_eq!(claims(&[DbRead], &[]).checked_property(), None);
+        // A trait impl without a claim of its own is held to the trait
+        // method's claims without their assertions, so it is checked.
+        assert_eq!(
+            asserting_idempotent(&[Fs])
+                .without_assertions()
+                .checked_property(),
+            Some(Property::Idempotent)
+        );
     }
 
     #[test]

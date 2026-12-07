@@ -59,9 +59,36 @@ fn pure_but_calls_method(repo: &Repo) {
     repo.put(1);
 }
 
-// An undeclared callee is unknown, not assumed pure.
+// An undeclared callee is unknown, not assumed pure. In a `pure` function
+// that leaves the claim unverified, which is an error (`warrant_unverified`).
 #[warrant(pure)]
 fn calls_undeclared(id: u32) -> u32 {
+    undeclared(id)
+}
+
+// So it is under a checked `idempotent`: whether the call is safe to repeat
+// is unknown.
+#[warrant(idempotent, effects(db_write))]
+fn idempotent_calls_undeclared(id: u32) -> u32 {
+    undeclared(id)
+}
+
+// Under `effects(...)` alone, an unknown callee leaves only the declared
+// effects unverified, and is a warning (`warrant_unknown_callee`).
+#[warrant(effects(db_read))]
+fn reader_calls_undeclared(id: u32) -> u32 {
+    undeclared(id)
+}
+
+// An asserted `idempotent` is not checked against the body, so here too an
+// unknown callee leaves only the effects unverified: a warning.
+#[warrant(assert(idempotent), effects(fs))]
+fn asserted_calls_undeclared(id: u32) -> u32 {
+    undeclared(id)
+}
+
+#[warrant(assert(idempotent))]
+fn asserted_without_effects_calls_undeclared(id: u32) -> u32 {
     undeclared(id)
 }
 
@@ -129,6 +156,10 @@ fn main() {
     pure_but_writes_in_closure(1);
     pure_but_calls_method(&Repo);
     let _ = calls_undeclared(1);
+    let _ = idempotent_calls_undeclared(1);
+    let _ = reader_calls_undeclared(1);
+    let _ = asserted_calls_undeclared(1);
+    let _ = asserted_without_effects_calls_undeclared(1);
     retry_charge(1);
     idempotent_but_writes(1);
     idempotent_reader_notifies(1);

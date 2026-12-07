@@ -11,7 +11,10 @@
 //! instead; see [`config`] and `std.toml`. A callee with neither is unknown.
 //! It is reported, not assumed pure. So is a call through a function value
 //! (a function pointer, `dyn Fn`, generic `F: Fn`), whose target can't be
-//! named.
+//! named. In a function declared `pure` or `idempotent` (not asserted) that
+//! is an error, `warrant_unverified`, since the claim can't be shown at all;
+//! elsewhere it is a warning, `warrant_unknown_callee`, naming the claim it
+//! leaves unchecked.
 //!
 //! A call through a trait is checked against the trait method's claims, so
 //! the crate's impls of that trait are held to them too: an impl method with
@@ -39,11 +42,12 @@ use rustc_errors::{Diag, DiagCtxtHandle, Diagnostic, Level};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
 use rustc_hir::{Expr, ExprKind, ImplItem, ImplItemKind, OpaqueTyOrigin};
-use rustc_lint::{LateContext, LateLintPass, LintContext, LintStore};
+use rustc_lint::{LateContext, LateLintPass, Lint, LintContext, LintStore};
 use rustc_middle::ty::{self, GenericArgsRef, Ty, TypeVisitableExt};
 use rustc_session::Session;
+
 use rustc_span::{DesugaringKind, Span};
-use warrant_core::{Claims, Effect, Entry};
+use warrant_core::{Claims, Effect, Entry, Property};
 
 use crate::config::{Config, Origin};
 
@@ -92,13 +96,68 @@ declare_lint! {
     /// entry for it: the built-in table for the standard library, extended
     /// by `[warrant_lint.claims]` in the workspace's `dylint.toml`.
     ///
+    /// This lint covers callers whose claim is only `effects(...)`, or an
+    /// asserted `idempotent`. In a function declared `pure` or (not
+    /// asserted) `idempotent` the same call is an error instead, under
+    /// `warrant_unverified`; each call gets one diagnostic or the other.
+    ///
     /// ### Why is this bad?
     ///
-    /// The callee's effects are unknown, so the caller's claim cannot be
-    /// checked. Warrant does not assume an undeclared function is pure.
+    /// The callee's effects are unknown, so the caller's declared effects
+    /// are not fully checked. Warrant does not assume an undeclared function
+    /// is pure.
+    ///
+    /// ### Example
+    ///
+    /// ```rust,ignore
+    /// fn undeclared(id: u32) {}
+    ///
+    /// #[warrant(effects(db_read))]
+    /// fn load(id: u32) {
+    ///     undeclared(id); // warning: `effects(db_read)` is not fully checked
+    /// }
+    /// ```
     pub WARRANT_UNKNOWN_CALLEE,
     Warn,
     "a function with a `#[warrant]` claim calls a function whose claims are unknown"
+}
+
+declare_lint! {
+    /// ### What it does
+    ///
+    /// Reports calls from a function declared `pure`, or `idempotent`
+    /// without `assert(...)`, to a function with no claims, and calls whose
+    /// target it can't name, exactly as `warrant_unknown_callee` does for
+    /// other claims, but as an error.
+    ///
+    /// An unannotated trait impl method held to a trait method's `pure` or
+    /// `idempotent` is checked the same way.
+    ///
+    /// ### Why is this bad?
+    ///
+    /// `pure` and `idempotent` are promises about everything the function
+    /// does, and they are the claims callers lean on most: a `pure` result
+    /// gets cached, an `idempotent` call gets retried. Neither holds unless
+    /// every call in the body is known to keep to it, so a function with an
+    /// unknown call can't be shown to have the property. As a warning, a
+    /// build full of such calls stays green while the claims are unchecked.
+    ///
+    /// To accept one such function deliberately, `#[allow]` or `#[expect]`
+    /// this lint on it; `warrant_unknown_callee` keeps its meaning elsewhere.
+    ///
+    /// ### Example
+    ///
+    /// ```rust,ignore
+    /// fn undeclared(id: u32) -> u32 { id }
+    ///
+    /// #[warrant(pure)]
+    /// fn total(id: u32) -> u32 {
+    ///     undeclared(id) // error: `total` can't be shown `pure`
+    /// }
+    /// ```
+    pub WARRANT_UNVERIFIED,
+    Deny,
+    "a function declared `pure` or `idempotent` calls a function whose claims are unknown"
 }
 
 declare_lint! {
@@ -139,7 +198,12 @@ declare_lint! {
     "a function declared `idempotent` calls one that is not safe to repeat"
 }
 
-impl_lint_pass!(Warrant => [WARRANT_EFFECTS, WARRANT_IDEMPOTENT, WARRANT_UNKNOWN_CALLEE]);
+impl_lint_pass!(Warrant => [
+    WARRANT_EFFECTS,
+    WARRANT_IDEMPOTENT,
+    WARRANT_UNKNOWN_CALLEE,
+    WARRANT_UNVERIFIED
+]);
 
 /// The lint pass. Holds the claims table, read once per compiler session.
 struct Warrant {
@@ -151,7 +215,12 @@ struct Warrant {
 pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
     dylint_linting::init_config(sess);
     let config = Arc::new(Config::load());
-    lint_store.register_lints(&[WARRANT_EFFECTS, WARRANT_IDEMPOTENT, WARRANT_UNKNOWN_CALLEE]);
+    lint_store.register_lints(&[
+        WARRANT_EFFECTS,
+        WARRANT_IDEMPOTENT,
+        WARRANT_UNKNOWN_CALLEE,
+        WARRANT_UNVERIFIED,
+    ]);
     lint_store.register_late_lint_pass(Box::new(move |_| {
         Box::new(Warrant {
             config: Arc::clone(&config),
@@ -326,11 +395,11 @@ impl Warrant {
                     message,
                     span_notes: span_notes.clone(),
                     notes: notes.clone(),
-                    help: Some(format!(
+                    helps: vec![format!(
                         "move the effect out of this implementation (an inherent method can have \
                          a claim of its own), or {widen}; every caller through the trait must \
                          then declare it"
-                    )),
+                    )],
                 },
             );
         }
@@ -351,11 +420,11 @@ impl Warrant {
                     ),
                     span_notes,
                     notes,
-                    help: Some(format!(
+                    helps: vec![format!(
                         "if repeating `{name}` is harmless, declare it `idempotent` (or \
                          `assert(idempotent)` if what it calls can't show it); otherwise it breaks \
                          the promise callers of `{trait_name}` rely on"
-                    )),
+                    )],
                 },
             );
         }
@@ -476,27 +545,23 @@ impl Warrant {
             check_call(cx, site, &callee, None);
             return;
         }
-        let mut context = inherited_context(cx, site);
-        context.notes.push(
-            "a future returned by a named function, or an `async` block written in the same \
-             function, is checked where it is made; this one was made elsewhere, so what it \
-             does when polled is unknown"
-                .into(),
-        );
-        cx.emit_span_lint(
-            WARRANT_UNKNOWN_CALLEE,
+        let lint = unknown_call_lint(site).name_lower();
+        report_unknown_call(
+            cx,
+            site,
             site.span,
-            ClaimDiag {
-                message: format!(
-                    "`{}` awaits a future of type `{ty}`, whose effects are unknown",
-                    site.caller_name
-                ),
-                span_notes: context.span_notes,
-                notes: context.notes,
-                help: Some(
-                    "await the call that makes the future in this function, or, once you have \
-                     checked every future this can be, allow `warrant_unknown_callee` here"
+            inherited_context(cx, site),
+            UnknownCall {
+                what: format!("awaits a future of type `{ty}`, whose effects are unknown"),
+                notes: vec![
+                    "a future returned by a named function, or an `async` block written in the \
+                     same function, is checked where it is made; this one was made elsewhere, so \
+                     what it does when polled is unknown"
                         .into(),
+                ],
+                help: format!(
+                    "await the call that makes the future in this function, or, once you have \
+                     checked every future this can be, allow `{lint}` here"
                 ),
             },
         );
@@ -556,23 +621,26 @@ impl Warrant {
             _ => false,
         };
         if opaque {
-            let mut context = inherited_context(cx, site);
-            context.notes.push(format!(
-                "what the function value does is unknown, so this call cannot be checked; the \
-                 claims on `{}` don't cover what it is given",
-                outer.name
-            ));
-            cx.emit_span_lint(
-                WARRANT_UNKNOWN_CALLEE,
+            let lint = unknown_call_lint(site).name_lower();
+            report_unknown_call(
+                cx,
+                site,
                 report_span(cx, arg.span),
-                ClaimDiag {
-                    message: format!(
-                        "`{}` passes a function value to `{}`, which may call it",
-                        site.caller_name, outer.name
+                inherited_context(cx, site),
+                UnknownCall {
+                    what: format!(
+                        "passes a function value to `{}`, which may call it",
+                        outer.name
                     ),
-                    span_notes: context.span_notes,
-                    notes: context.notes,
-                    help: None,
+                    notes: vec![format!(
+                        "what the function value does is unknown, so this call cannot be \
+                         checked; the claims on `{}` don't cover what it is given",
+                        outer.name
+                    )],
+                    help: format!(
+                        "pass a function with a `#[warrant(...)]` claim by name instead, or, once \
+                         you have checked every function this can be, allow `{lint}` here"
+                    ),
                 },
             );
         }
@@ -740,7 +808,7 @@ fn check_effects(
             message,
             span_notes: context.span_notes.clone(),
             notes: context.notes.clone(),
-            help: None,
+            helps: Vec::new(),
         },
     );
 }
@@ -786,7 +854,7 @@ fn check_idempotent(
             ),
             span_notes: context.span_notes.clone(),
             notes,
-            help: Some(help),
+            helps: vec![help],
         },
     );
 }
@@ -798,7 +866,6 @@ fn report_unknown(
     callee: &Callee<'_>,
     passed_to: Option<&str>,
 ) {
-    let caller = site.caller_name;
     let name = &callee.name;
     let mut context = inherited_context(cx, site);
     if let Some(outer) = passed_to {
@@ -806,11 +873,8 @@ fn report_unknown(
             "`{name}` is passed to `{outer}`, which may call it"
         ));
     }
-    context
-        .notes
-        .push("its effects are unknown, so this call cannot be checked".into());
     let local_impl = callee.impl_fn.filter(|impl_fn| impl_fn.is_local());
-    let (message, help) = if callee.def_id.is_local() {
+    let (what, help) = if callee.def_id.is_local() {
         let help = match local_impl {
             Some(impl_fn) => format!(
                 "add a `#[warrant(...)]` claim to `{name}`, which every implementation must then \
@@ -820,7 +884,7 @@ fn report_unknown(
             None => format!("add a `#[warrant(...)]` claim to `{name}`"),
         };
         (
-            format!("`{caller}` calls `{name}`, which has no `#[warrant]` claim"),
+            format!("calls `{name}`, which has no `#[warrant]` claim"),
             help,
         )
     } else if let Some(impl_fn) = local_impl {
@@ -829,8 +893,8 @@ fn report_unknown(
         let impl_name = cx.tcx.def_path_str(impl_fn);
         (
             format!(
-                "`{caller}` calls `{impl_name}`, which has no `#[warrant]` claim, and `{name}`, \
-                 the trait method it implements, has no table entry"
+                "calls `{impl_name}`, which has no `#[warrant]` claim, and `{name}`, the trait \
+                 method it implements, has no table entry"
             ),
             format!("add a `#[warrant(...)]` claim to `{impl_name}`"),
         )
@@ -851,18 +915,19 @@ fn report_unknown(
             help.push_str("\n(the first line covers every type; the second only this one)");
         }
         (
-            format!("`{caller}` calls `{name}`, which has no `#[warrant]` claim or table entry"),
+            format!("calls `{name}`, which has no `#[warrant]` claim or table entry"),
             help,
         )
     };
-    cx.emit_span_lint(
-        WARRANT_UNKNOWN_CALLEE,
+    report_unknown_call(
+        cx,
+        site,
         site.span,
-        ClaimDiag {
-            message,
-            span_notes: context.span_notes,
-            notes: context.notes,
-            help: Some(help),
+        context,
+        UnknownCall {
+            what,
+            notes: Vec::new(),
+            help,
         },
     );
 }
@@ -871,30 +936,121 @@ fn report_unknown(
 /// a generic `F: Fn`, or a closure made somewhere else. Which function runs
 /// is decided at run time, so its effects are unknown.
 fn report_value_call(cx: &LateContext<'_>, site: &Site<'_>, ty: Ty<'_>) {
-    let mut context = inherited_context(cx, site);
-    context.notes.push(
-        "only calls to a named function or method, or to a closure written in the same \
-         function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure \
-         made elsewhere could be any function"
-            .into(),
-    );
-    cx.emit_span_lint(
-        WARRANT_UNKNOWN_CALLEE,
+    let lint = unknown_call_lint(site).name_lower();
+    report_unknown_call(
+        cx,
+        site,
         site.span,
-        ClaimDiag {
-            message: format!(
-                "`{}` calls a function value of type `{ty}`, whose effects are unknown",
-                site.caller_name
-            ),
-            span_notes: context.span_notes,
-            notes: context.notes,
-            help: Some(
-                "call a function with a `#[warrant(...)]` claim by name instead, or, once you \
-                 have checked every function this can be, allow `warrant_unknown_callee` here"
+        inherited_context(cx, site),
+        UnknownCall {
+            what: format!("calls a function value of type `{ty}`, whose effects are unknown"),
+            notes: vec![
+                "only calls to a named function or method, or to a closure written in the same \
+                 function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or \
+                 closure made elsewhere could be any function"
                     .into(),
+            ],
+            help: format!(
+                "call a function with a `#[warrant(...)]` claim by name instead, or, once you \
+                 have checked every function this can be, allow `{lint}` here"
             ),
         },
     );
+}
+
+/// A call whose effects are unknown, as a diagnostic describes it.
+struct UnknownCall {
+    /// What the caller does, completing "`f` ...": "calls `g`, which has no
+    /// `#[warrant]` claim".
+    what: String,
+    /// Notes about this kind of call, after those about the caller.
+    notes: Vec<String>,
+    /// How to give the call claims, or to avoid it.
+    help: String,
+}
+
+/// The lint an unknown call from `site` is reported under:
+/// `warrant_unverified` (deny) if the caller is held to `pure` or a checked
+/// `idempotent`, which the call leaves unverified, and
+/// `warrant_unknown_callee` (warn) otherwise. The rule is
+/// `Claims::checked_property` in `warrant-core`.
+fn unknown_call_lint(site: &Site<'_>) -> &'static Lint {
+    if site.caller_claims.checked_property().is_some() {
+        WARRANT_UNVERIFIED
+    } else {
+        WARRANT_UNKNOWN_CALLEE
+    }
+}
+
+/// Reports a call whose effects are unknown, once, under the lint
+/// [`unknown_call_lint`] picks, saying which claim it leaves unchecked.
+fn report_unknown_call(
+    cx: &LateContext<'_>,
+    site: &Site<'_>,
+    span: Span,
+    context: Context,
+    call: UnknownCall,
+) {
+    let caller = site.caller_name;
+    let what = call.what;
+    let mut notes = context.notes;
+    notes.extend(call.notes);
+    let mut helps = vec![call.help];
+    let message = match site.caller_claims.checked_property() {
+        Some(property) => {
+            notes.push(format!(
+                "`{property}` is checked against every call in the body, so a call with unknown \
+                 effects leaves it unverified"
+            ));
+            helps.push(format!("otherwise, {}", weaken_help(site, property)));
+            format!("`{caller}` {} but {what}", caller_is(site, property.name()))
+        }
+        None => match site.inherited {
+            None => format!(
+                "`{caller}` {what}, so the claim `{}` on `{caller}` is not fully checked",
+                site.caller_claims
+            ),
+            Some(trait_fn) => format!(
+                "`{caller}` {what}, so the claim `{}` it inherits from `{}` is not fully checked",
+                site.caller_claims, trait_fn.name
+            ),
+        },
+    };
+    cx.emit_span_lint(
+        unknown_call_lint(site),
+        span,
+        ClaimDiag {
+            message,
+            span_notes: context.span_notes,
+            notes,
+            helps,
+        },
+    );
+}
+
+/// For an unknown call that leaves `property` unverified, the way out that
+/// does not give the call claims: a weaker claim, under which it is only a
+/// warning.
+fn weaken_help(site: &Site<'_>, property: Property) -> String {
+    let caller = site.caller_name;
+    match (property, site.inherited) {
+        (Property::Pure, None) => format!(
+            "weaken the claim: declare the `effects(...)` `{caller}` may have instead of `pure`"
+        ),
+        (Property::Idempotent, None) => format!(
+            "weaken the claim: if `{caller}` really is safe to retry, write \
+             `assert(idempotent)` instead of `idempotent` (nothing will check it); if not, drop \
+             `idempotent`"
+        ),
+        (Property::Pure, Some(trait_fn)) => format!(
+            "move this call out of `{caller}`, or weaken the claim on `{}`",
+            trait_fn.name
+        ),
+        (Property::Idempotent, Some(_)) => format!(
+            "if `{caller}` really is safe to retry, give it its own \
+             `#[warrant(assert(idempotent), ...)]`; nothing will check it"
+        ),
+    }
 }
 
 /// "effect `a`" or "effects `a`, `b`".
@@ -918,12 +1074,12 @@ fn pronoun(effects: &[Effect]) -> &'static str {
 }
 
 /// One Warrant diagnostic: a message, notes pointing at other spans, notes,
-/// and an optional help.
+/// and helps.
 struct ClaimDiag {
     message: String,
     span_notes: Vec<(Span, String)>,
     notes: Vec<String>,
-    help: Option<String>,
+    helps: Vec<String>,
 }
 
 impl<'a> Diagnostic<'a> for ClaimDiag {
@@ -935,7 +1091,7 @@ impl<'a> Diagnostic<'a> for ClaimDiag {
         for note in self.notes {
             diag.note(note);
         }
-        if let Some(help) = self.help {
+        for help in self.helps {
             diag.help(help);
         }
         diag

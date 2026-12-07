@@ -116,7 +116,22 @@ fn ensure_users(ids: [u32; 2]) {
     ensure_user(ids[1]);
 }
 
+// An unknown callee in a `pure` function is an error, but a project can
+// accept one deliberately, on one function, as with any lint. `expect`
+// rather than `allow`, so this fixture fails if the error goes away; behind
+// the `cfg` Dylint sets, so a plain build does not warn about an unknown lint.
+fn unannotated(id: u32) -> u32 {
+    id
+}
+
+#[warrant(pure)]
+#[cfg_attr(dylint_lib = "warrant_lint", expect(warrant_unverified))]
+fn accepts_an_unknown_callee(id: u32) -> u32 {
+    unannotated(id)
+}
+
 fn main() {
+    let _ = accepts_an_unknown_callee(1);
     rename_user(1);
     let _ = via_method(&Repo);
     let _ = via_closure([1, 2]);

@@ -101,6 +101,14 @@ fn through_impl(store: &impl Store) {
     store.put(1);
 }
 
+// A call through a generic bound is known when the trait method has a claim
+// (`Clone::clone` and `Add::add` are `pure` in the built-in table), so it
+// passes under `pure`, where an unknown call would be an error.
+#[warrant(pure)]
+fn sum_generic<T: Add<Output = T> + Clone>(a: &T, b: &T) -> T {
+    a.clone() + b.clone()
+}
+
 // A call that resolves to a known impl is checked against that impl's own
 // claim when it has one: `<Memory as Store>::get` is `pure`, even though
 // `Store::get` reads.
@@ -282,6 +290,7 @@ fn main() {
     through_generic(&Db);
     through_impl(&Memory);
     let _ = through_known_impl(&Memory);
+    let _ = sum_generic(&1, &2);
     let _ = Memory.describe();
     let ledger = Ledger(vec![Money(1), Money(2)]);
     let _ = values(&Order::default(), &ledger);

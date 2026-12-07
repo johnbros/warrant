@@ -65,6 +65,10 @@ dylint_testing = "6.0"
 serde_json = "1"
 warrant-macros = { path = "../warrant-macros" }
 
+# `ui/pass.rs` puts an `expect` behind the `cfg` Dylint sets, as a user would.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values(any()))'] }
+
 # A Dylint library builds against a pinned nightly, so it cannot share the
 # stable workspace at the repo root.
 [workspace]

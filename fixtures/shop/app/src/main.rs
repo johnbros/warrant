@@ -49,6 +49,15 @@ fn sku_for(item: u32) -> String {
     store::legacy::sku(item)
 }
 
+/// Quotes an item with tax. `store::pricing::sales_tax` has no claim, so
+/// this only leaves `effects(db_read)` not fully checked: a warning
+/// (`warrant_unknown_callee`), not an error.
+#[warrant(effects(db_read))]
+fn quote_with_tax(item: u32) -> u32 {
+    let price = pricing::quote(item);
+    price + pricing::sales_tax(price)
+}
+
 /// Re-applies a discount. Safe to retry: it reads, and its one write is
 /// declared `idempotent` in `store`.
 #[warrant(idempotent, effects(db_read, db_write))]
@@ -89,5 +98,7 @@ fn main() {
     let _ = receipt::receipt_lines(&Cart::new());
     let _ = receipt::receipt_sku(1);
     let _ = sku_for(1);
+    let _ = quote_with_tax(1);
+    let _ = receipt::receipt_tax(1);
     mailer::Mailer.notify(1);
 }

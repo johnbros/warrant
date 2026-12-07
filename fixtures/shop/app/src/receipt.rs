@@ -49,3 +49,13 @@ pub fn receipt_lines(cart: &Cart) -> Vec<String> {
 pub fn receipt_sku(item: u32) -> String {
     legacy::sku(item)
 }
+
+/// Tax printed on a receipt.
+///
+/// VIOLATION (unknown callee under `pure`): `store::pricing::sales_tax` has
+/// no claim, so `receipt_tax` can't be shown `pure`. That is an error, not a
+/// warning (#12).
+#[warrant(pure)]
+pub fn receipt_tax(price: u32) -> u32 {
+    pricing::sales_tax(price)
+}

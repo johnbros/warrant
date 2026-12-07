@@ -4,7 +4,9 @@
 //! The UI tests in `ui/` compile single files. This test covers what they
 //! can't: claims read across modules and across crates (through crate
 //! metadata), claims from the workspace's own `dylint.toml`, `#[allow]` at
-//! one call site, and whether two runs print exactly the same diagnostics.
+//! one call site, an unknown callee from another crate (an error under
+//! `pure`, a warning under `effects(...)`), and whether two runs print
+//! exactly the same diagnostics.
 //!
 //! Needs `cargo-dylint` and `dylint-link` on `PATH`.
 
@@ -38,13 +40,25 @@ const EXPECTED: &[&str] = &[
     "error [warrant_effects] app/src/receipt.rs:50:5: \
      `receipt::receipt_sku` is declared `pure` but calls `store::legacy::sku`, \
      which has effect `db_read`",
+    // Cross-crate unknown callee (#12): `store::pricing::sales_tax` has no
+    // claim and no table entry. Under `pure` that is an error of its own
+    // lint, `warrant_unverified`; under `effects(db_read)` it stays a
+    // `warrant_unknown_callee` warning that names the claim left unchecked.
+    // One diagnostic per call, never both.
+    "error [warrant_unverified] app/src/receipt.rs:60:5: \
+     `receipt::receipt_tax` is declared `pure` but calls `store::pricing::sales_tax`, \
+     which has no `#[warrant]` claim or table entry",
+    "warning [warrant_unknown_callee] app/src/main.rs:58:13: \
+     `quote_with_tax` calls `store::pricing::sales_tax`, which has no `#[warrant]` claim \
+     or table entry, so the claim `effects(db_read)` on `quote_with_tax` is not fully \
+     checked",
     // Cross-crate: `save_order` is not declared `idempotent` in `store`.
     // (`reprice`, which calls the `idempotent` `store::db::set_price`, passes,
     // and so does `publish_price`, which calls `store::db::export_prices`,
     // whose `idempotent` is asserted: the marker's `asserted=` part is read
     // from `store`'s metadata, and `export_prices`'s own call to
     // `std::fs::write` is not reported in `store`.)
-    "error [warrant_idempotent] app/src/main.rs:76:5: \
+    "error [warrant_idempotent] app/src/main.rs:85:5: \
      `retry_checkout` is declared `idempotent` but calls `store::db::save_order`, \
      which is not",
 ];
@@ -63,6 +77,21 @@ fn shop() {
                 `\"store::legacy::*\" = \"effects(db_read)\"`"),
         "the `dylint.toml` entry is not cited: {:?}",
         notes(&first)
+    );
+    // The cross-crate unknown callee says how to give it a claim, both in
+    // the error and in the warning.
+    let table_help = "if you can edit `store::pricing::sales_tax`, add a `#[warrant(...)]` \
+                      claim to it; otherwise declare its claims in `dylint.toml`, written as \
+                      in `#[warrant(...)]`:\n[warrant_lint.claims]\n\
+                      \"store::pricing::sales_tax\" = \"...\"";
+    assert_eq!(
+        children(&first, "help")
+            .iter()
+            .filter(|help| *help == table_help)
+            .count(),
+        2,
+        "the unknown-callee help is missing: {:?}",
+        children(&first, "help")
     );
 
     // Determinism: the same code must produce byte-for-byte the same
@@ -191,10 +220,15 @@ fn summarize(messages: &[Value]) -> Vec<String> {
 
 /// The text of every note attached to a diagnostic.
 fn notes(messages: &[Value]) -> Vec<String> {
+    children(messages, "note")
+}
+
+/// The text of every sub-diagnostic at `level` (`note`, `help`).
+fn children(messages: &[Value], level: &str) -> Vec<String> {
     messages
         .iter()
         .flat_map(|message| message["children"].as_array().cloned().unwrap_or_default())
-        .filter(|child| child["level"] == "note")
+        .filter(|child| child["level"] == level)
         .filter_map(|child| child["message"].as_str().map(str::to_owned))
         .collect()
 }

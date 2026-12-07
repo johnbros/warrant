@@ -147,6 +147,54 @@ async fn awaits_a_boxed(future: std::pin::Pin<Box<dyn std::future::Future<Output
     future.await;
 }
 
+// --- Unknown calls outside `pure` and `idempotent` ------------------------------------
+
+// Under `effects(...)` alone an unknown call leaves only the declared effects
+// unverified: a warning naming that claim, not an error.
+#[warrant(effects(db_write))]
+fn writer_calls_a_pointer(f: fn(u32), id: u32) {
+    f(id);
+}
+
+#[warrant(effects(db_write))]
+async fn writer_awaits_a_generic<F: std::future::Future<Output = ()>>(future: F) {
+    future.await;
+}
+
+// --- Unknown calls in closures, macros and `async` bodies --------------------------
+
+// They count against the enclosing function's claim like any other call, so
+// under `pure` they are errors.
+fn unannotated(id: u32) -> u32 {
+    id
+}
+
+macro_rules! look_up {
+    ($id:expr) => {
+        unannotated($id)
+    };
+}
+
+#[warrant(pure)]
+fn unknown_in_a_closure(ids: &[u32]) -> Vec<u32> {
+    ids.iter().map(|id| unannotated(*id)).collect()
+}
+
+#[warrant(pure)]
+fn unknown_through_a_local_macro(id: u32) -> u32 {
+    look_up!(id)
+}
+
+#[warrant(pure)]
+fn unknown_inside_vec(id: u32) -> Vec<u32> {
+    vec![unannotated(id)]
+}
+
+#[warrant(pure)]
+async fn unknown_in_async(id: u32) -> u32 {
+    async { unannotated(id) }.await
+}
+
 fn main() {
     calls_a_pointer(save, 1);
     calls_a_generic(save);
@@ -168,4 +216,10 @@ fn main() {
     let _ = awaits_a_writer();
     let _ = awaits_a_generic(save_later(1));
     let _ = awaits_a_boxed(Box::pin(save_later(1)));
+    writer_calls_a_pointer(save, 1);
+    let _ = writer_awaits_a_generic(save_later(1));
+    let _ = unknown_in_a_closure(&[1]);
+    let _ = unknown_through_a_local_macro(1);
+    let _ = unknown_inside_vec(1);
+    let _ = unknown_in_async(1);
 }

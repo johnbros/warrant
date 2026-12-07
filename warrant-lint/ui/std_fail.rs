@@ -81,6 +81,12 @@ fn passes_a_generic<F: Fn(&u32)>(ids: &[u32], f: F) {
     ids.iter().for_each(f);
 }
 
+// Under `effects(...)` alone the same call is a warning naming that claim.
+#[warrant(effects(db_write))]
+fn writer_passes_a_pointer(ids: &[u32], f: fn(&u32)) {
+    ids.iter().for_each(f);
+}
+
 // Ambient effects: the environment, the console and the clock each have a
 // name, so a `pure` function that uses them is an error naming the effect.
 #[warrant(pure)]
@@ -145,6 +151,15 @@ fn reads_a_line(file: std::fs::File) -> String {
     line
 }
 
+// Declaring the effect does not help: `BufRead::read_line` is still unknown,
+// so `effects(fs)` is not fully checked. A warning, with the same help.
+#[warrant(effects(fs))]
+fn reads_a_line_from_a_file(file: std::fs::File) -> String {
+    let mut line = String::new();
+    let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(file), &mut line);
+    line
+}
+
 // The same leaf as `save_snapshot` in `std_pass.rs`, but declared
 // `idempotent` rather than asserting it, so the write is checked and fails.
 #[warrant(idempotent, effects(fs))]
@@ -172,6 +187,7 @@ fn main() {
     let _ = pure_but_passes_an_undeclared_function(&[1]);
     passes_a_pointer(&[1], |_| {});
     passes_a_generic(&[1], |_| {});
+    writer_passes_a_pointer(&[1], |_| {});
     let _ = reads_the_environment();
     prints(1);
     flushes(&mut std::io::stdout());
@@ -189,5 +205,8 @@ fn main() {
     }
     if let Ok(file) = std::fs::File::open("x") {
         let _ = reads_a_line(file);
+    }
+    if let Ok(file) = std::fs::File::open("x") {
+        let _ = reads_a_line_from_a_file(file);
     }
 }

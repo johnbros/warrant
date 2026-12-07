@@ -70,26 +70,38 @@ Callers see `save_snapshot` as `idempotent`, exactly as if it said so. Its own b
 
 `may_panic` means an *explicit* panic: `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!`, `unimplemented!`, or `unwrap`/`expect`, in the function or anything it calls, including standard-library functions documented to panic on their arguments (`Vec::remove`, `slice::split_at`, …). Indexing, arithmetic overflow, division by zero and allocation failure are out of scope, so a function without `may_panic` can still panic that way.
 
-The standard library comes with claims: a built-in table ([`warrant-lint/std.toml`](warrant-lint/std.toml)) says `std::fs` touches the filesystem, sockets touch the network, `println!` and the standard streams are `console`, `std::env` is `env`, `Instant::now`, `SystemTime::now` and `thread::sleep` are `clock`, `std::process` is `process`, `unwrap` may panic, and collections, strings, iterators, `Option`/`Result`, formatting to a `String`, threads, channels, atomics, locks and cells are pure (or `may_panic` where std documents a panic, such as `Mutex::lock` or `RefCell::borrow_mut`). Standard-library code whose effect the vocabulary can't name (`Read`/`Write` on an unknown target, and `HashMap::new`'s per-process random seed) is deliberately left out. A call to a function with no claim is reported as unknown (`warrant_unknown_callee`, a warning); Warrant never assumes undeclared code is pure.
+The standard library comes with claims: a built-in table ([`warrant-lint/std.toml`](warrant-lint/std.toml)) says `std::fs` touches the filesystem, sockets touch the network, `println!` and the standard streams are `console`, `std::env` is `env`, `Instant::now`, `SystemTime::now` and `thread::sleep` are `clock`, `std::process` is `process`, `unwrap` may panic, and collections, strings, iterators, `Option`/`Result`, formatting to a `String`, threads, channels, atomics, locks and cells are pure (or `may_panic` where std documents a panic, such as `Mutex::lock` or `RefCell::borrow_mut`). Standard-library code whose effect the vocabulary can't name (`Read`/`Write` on an unknown target, and `HashMap::new`'s per-process random seed) is deliberately left out.
+
+Warrant never assumes undeclared code is pure. A call to a function with no claim, or through a function value it can't name, leaves the caller's claim unverified, and is reported once:
+
+- In a function declared `pure`, or `idempotent` (not asserted), it is an **error**, `warrant_unverified`. Those claims are about everything the function does, and can't be shown while one call is unknown.
+- Elsewhere (only `effects(...)`, or `assert(idempotent)`) it is a **warning**, `warrant_unknown_callee`, naming the claim left not fully checked.
 
 ```text
-warning: `builds_a_hash_map` calls `std::collections::HashMap::new`, which has no `#[warrant]` claim or table entry
+error: `builds_a_hash_map` is declared `pure` but calls `std::collections::HashMap::new`, which has no `#[warrant]` claim or table entry
   |
   |     std::collections::HashMap::new()
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: its effects are unknown, so this call cannot be checked
+  = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
           [warrant_lint.claims]
           "std::collections::HashMap::new" = "..."
+  = help: otherwise, weaken the claim: declare the `effects(...)` `builds_a_hash_map` may have instead of `pure`
 ```
+
+```text
+warning: `reader` calls `undeclared`, which has no `#[warrant]` claim, so the claim `effects(db_read)` on `reader` is not fully checked
+```
+
+To accept one such function deliberately, allow or expect `warrant_unverified` on it (as below for `warrant_effects`). This split is provisional (#12).
 
 ### Traits, closures and other indirect calls
 
 - **Traits.** A call through a trait (`store.put(id)` on a `&dyn Store`, an `impl Store` or a `T: Store`, or `x.clone()`) is checked against the claim on the trait method: its `#[warrant]`, or, for a trait from another crate, its table entry (`std::clone::Clone::clone` is `pure`). Every impl of that trait method in your crate is held to the same claim. An impl method with its own `#[warrant]` must claim no more than the trait method (no extra effects; no effects at all under `pure`; safe to retry under `idempotent`, which `assert(idempotent)` also is). An impl method without one is checked as if it carried the trait method's claim, so an `impl Clone` that writes to the database, a `Display` that reads a file, or a `From` that `?` reaches and that does I/O is an error with no annotation. A trait method's `assert(idempotent)` covers its own default body only; an impl without a `#[warrant]` is checked against a plain `idempotent`. Derived impls are checked the same way and pass. When the impl a call reaches is known (`order.clone()` on your own `Order`), the impl's own `#[warrant]`, if it has one, is used instead of the trait method's.
 - **Operators.** `a + b`, `a += b`, `-a`, `!a` and `v[i]` on a type that overloads them are calls to `Add::add` and the rest, and are checked like any call. The `std::ops` arithmetic traits are `pure` in the built-in table, so your impls of them are held to `pure`. `Index` is listed only for std's types: indexing your own type is unknown until its `index` has a `#[warrant]`, so an `Index` impl that panics on a missing key can say `effects(may_panic)`.
 - **Closures.** A closure written in a function, whether called there or passed on (`ids.iter().for_each(|id| save(*id))`), counts as part of that function.
-- **Function values.** A call whose target can't be named (a function pointer, a `dyn Fn`, a generic `F: Fn`, a closure returned by another function, `(self.hook)(x)`) is reported as unknown. So is a function value passed to a standard-library function such as `map`, unless it is a named function, which is checked as if called there.
+- **Function values.** A call whose target can't be named (a function pointer, a `dyn Fn`, a generic `F: Fn`, a closure returned by another function, `(self.hook)(x)`) is reported as unknown: an error under `pure` or `idempotent`, a warning otherwise. So is a function value passed to a standard-library function such as `map`, unless it is a named function, which is checked as if called there.
 - **`async`.** Calls in an `async fn` or `async` block count against the function they are written in. Awaiting a future returned by a named function is checked at the call that made it; awaiting one made elsewhere (a generic `F: Future`, a `Pin<Box<dyn Future>>`) is reported as unknown.
 - **FFI.** A call to a function in an `extern` block is unknown unless it carries a `#[warrant]`, which it can.
 - **Not checked:** destructors (`Drop`, which runs implicitly), and std's or other crates' own impls of a trait whose table entry is `pure`: the entry vouches for them. See [`docs/DESIGN.md`](docs/DESIGN.md) for the full list.
@@ -127,7 +139,7 @@ cargo dylint --path path/to/warrant/warrant-lint
 
 Your crate does not need a nightly toolchain or a `rust-toolchain.toml`. Dylint builds the lint, and checks your code, with the nightly pinned in `warrant-lint/rust-toolchain.toml`; that toolchain has to be available through `rustup`.
 
-`warrant_effects` and `warrant_idempotent` are deny by default, so a violation in a library crate stops `cargo` before it checks the crates that depend on it. Fix the dependency first, as you would a type error.
+`warrant_effects`, `warrant_idempotent` and `warrant_unverified` are deny by default, so a violation in a library crate stops `cargo` before it checks the crates that depend on it. Fix the dependency first, as you would a type error.
 
 To accept one call that breaks a claim, allow the lint on that statement. Plain `cargo check` doesn't know the lint and warns about `#[allow(warrant_effects)]`, so put the `allow` behind the `cfg` that Dylint sets, and declare that `cfg`:
 
@@ -157,7 +169,7 @@ Functions in other crates can't carry your `#[warrant]` attributes. Declare thei
 
 - A key is a path, or a path ending in `::*` for everything below it. The most specific key wins: an exact path beats a prefix, and a longer prefix beats a shorter one.
 - Your entries are layered over the built-in table. An entry with the same key replaces the built-in one; above, `HashMap::new` fills a gap the built-in table leaves on purpose, and `std::fs::read_to_string` replaces the claim it would get from the built-in `"std::fs::*" = "effects(fs)"`.
-- Write paths the way the unknown-callee warning prints them: public paths without generic arguments (`std::vec::Vec::new`, not `alloc::vec::Vec::<T>::new`), trait methods under the trait (`std::clone::Clone::clone`), methods on primitives under the primitive (`str::trim`).
+- Write paths the way the unknown-callee diagnostic prints them: public paths without generic arguments (`std::vec::Vec::new`, not `alloc::vec::Vec::<T>::new`), trait methods under the trait (`std::clone::Clone::clone`), methods on primitives under the primitive (`str::trim`).
 - `#[warrant]` on the function itself always wins, and the table never applies to the crate being checked: annotate your own functions instead. Your other crates in the same workspace count as "other crates".
 - A malformed entry is a compile error that names it.
 - An entry is never checked against the code it describes, so every entry is asserted already: write `idempotent`, not `assert(idempotent)`, which is rejected.
@@ -170,7 +182,7 @@ error: `receipt::receipt_sku` is declared `pure` but calls `store::legacy::sku`,
   = note: the claims on `store::legacy::sku` come from `dylint.toml`: `"store::legacy::*" = "effects(db_read)"`
 ```
 
-[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, an asserted `idempotent` called from another crate, a `dylint.toml` entry, and an `allow` at one call site.
+[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, an asserted `idempotent` called from another crate, a `dylint.toml` entry, an `allow` at one call site, and an unknown callee from another crate, which is an error in a `pure` function and a warning in one with only `effects(...)`.
 
 ## Layout
 
