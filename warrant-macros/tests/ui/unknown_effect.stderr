@@ -1,4 +1,4 @@
-error: unknown effect `teleport`; expected one of: db_read, db_write, fs, may_panic, network
+error: unknown effect `teleport`; expected one of: clock, console, db_read, db_write, env, fs, may_panic, network, process, random
  --> tests/ui/unknown_effect.rs:3:28
   |
 3 | #[warrant(effects(db_read, teleport))]

@@ -113,40 +113,103 @@ LL |     ids.iter().for_each(f);
    |
    = note: what the function value does is unknown, so this call cannot be checked; the claims on `std::iter::Iterator::for_each` don't cover what it is given
 
-warning: `reads_the_environment` calls `std::env::var`, which has no `#[warrant]` claim or table entry
+error: `reads_the_environment` is declared `pure` but calls `std::env::var`, which has effect `env`
   --> $DIR/std_fail.rs:88:5
    |
 LL |     std::env::var("HOME").ok()
    |     ^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: its effects are unknown, so this call cannot be checked
-   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
-           [warrant_lint.claims]
-           "std::env::var" = "..."
+   = note: the claims on `std::env::var` come from the built-in table: `"std::env::*" = "effects(env)"`
 
-warning: `prints` calls `std::io::_print`, which has no `#[warrant]` claim or table entry
+error: `prints` is declared `pure` but calls `std::io::_print`, which has effect `console`
   --> $DIR/std_fail.rs:93:5
    |
 LL |     println!("{n}");
    |     ^^^^^^^^^^^^^^^
    |
-   = note: its effects are unknown, so this call cannot be checked
-   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
-           [warrant_lint.claims]
-           "std::io::_print" = "..."
+   = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
 
-warning: `flushes` calls `std::io::Write::flush`, which has no `#[warrant]` claim or table entry
+error: `flushes` is declared `pure` but calls `std::io::Stdout::flush`, which has effect `console`
   --> $DIR/std_fail.rs:98:13
    |
 LL |     let _ = out.flush();
    |             ^^^^^^^^^^^
    |
+   = note: the claims on `std::io::Stdout::flush` come from the built-in table: `"std::io::Stdout::*" = "effects(console)"`
+
+error: `reads_the_clock` is declared `pure` but calls `std::time::Instant::now`, which has effect `clock`
+  --> $DIR/std_fail.rs:103:5
+   |
+LL |     std::time::Instant::now()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::time::Instant::now` come from the built-in table: `"std::time::Instant::now" = "effects(clock)"`
+
+error: `prints_from_a_thread` is declared `pure` but calls `std::io::_print`, which has effect `console`
+  --> $DIR/std_fail.rs:109:40
+   |
+LL |     let _ = std::thread::spawn(move || println!("{n}"));
+   |                                        ^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
+
+error: `idempotent_but_spawns` is declared `idempotent` but calls `std::process::Command::status`, which is not
+  --> $DIR/std_fail.rs:115:5
+   |
+LL | /     std::process::Command::new(program)
+LL | |         .status()
+   | |_________________^
+   |
+   = note: the claims on `std::process::Command::status` come from the built-in table: `"std::process::Command::status" = "effects(process)"`
+   = note: `std::process::Command::status` has effect `process` and is not declared `idempotent`, so a retry may repeat it
+
+error: `pure_but_locks` is declared `pure` but calls `std::sync::Mutex::lock`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:127:26
+   |
+LL |     if let Ok(mut ids) = ids.lock() {
+   |                          ^^^^^^^^^^
+   |
+   = note: the claims on `std::sync::Mutex::lock` come from the built-in table: `"std::sync::Mutex::lock" = "effects(may_panic)"`
+
+error: `pure_but_locks` is declared `pure` but calls `std::cell::RefCell::borrow_mut`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:128:19
+   |
+LL |         ids.push(*cache.borrow_mut());
+   |                   ^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::cell::RefCell::borrow_mut` come from the built-in table: `"std::cell::RefCell::borrow_mut" = "effects(may_panic)"`
+
+error: `pure_but_locks` is declared `pure` but calls `std::sync::atomic::Atomic::load`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:130:13
+   |
+LL |     let _ = counter.load(std::sync::atomic::Ordering::Relaxed);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::sync::atomic::Atomic::load` come from the built-in table: `"std::sync::atomic::Atomic::load" = "effects(may_panic)"`
+
+warning: `builds_a_hash_map` calls `std::collections::HashMap::new`, which has no `#[warrant]` claim or table entry
+  --> $DIR/std_fail.rs:138:5
+   |
+LL |     std::collections::HashMap::new()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
    = note: its effects are unknown, so this call cannot be checked
    = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
            [warrant_lint.claims]
-           "std::io::Write::flush" = "..."
-           "std::io::Stdout::flush" = "..."
+           "std::collections::HashMap::new" = "..."
+
+warning: `reads_a_line` calls `std::io::BufRead::read_line`, which has no `#[warrant]` claim or table entry
+  --> $DIR/std_fail.rs:144:13
+   |
+LL |     let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(file), &mut line);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: its effects are unknown, so this call cannot be checked
+   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::io::BufRead::read_line" = "..."
+           "std::io::BufReader::read_line" = "..."
            (the first line covers every type; the second only this one)
 
-error: aborting due to 10 previous errors; 6 warnings emitted
+error: aborting due to 19 previous errors; 5 warnings emitted
 

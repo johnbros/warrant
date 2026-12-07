@@ -29,36 +29,58 @@ pub use table::{Entry, EntryError, EntryErrorKind, Pattern, PatternError, Table}
 /// `Ord` gives a stable, human-predictable order in markers and diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Effect {
+    /// Reads wall-clock or monotonic time, or sleeps.
+    Clock,
+    /// Reads or writes the process's standard input, output or error.
+    Console,
     /// Reads from a database.
     DbRead,
     /// Writes to a database.
     DbWrite,
+    /// Reads or writes environment variables, the program's arguments, or
+    /// the current directory.
+    Env,
     /// Touches the filesystem.
     Fs,
     /// May panic.
     MayPanic,
     /// Performs network I/O.
     Network,
+    /// Spawns, signals or exits processes, including the current one.
+    Process,
+    /// Draws from a random source: the operating system's, or a generator
+    /// seeded from it.
+    Random,
 }
 
 impl Effect {
     /// Every effect, in canonical order.
-    pub const ALL: [Effect; 5] = [
+    pub const ALL: [Effect; 10] = [
+        Effect::Clock,
+        Effect::Console,
         Effect::DbRead,
         Effect::DbWrite,
+        Effect::Env,
         Effect::Fs,
         Effect::MayPanic,
         Effect::Network,
+        Effect::Process,
+        Effect::Random,
     ];
 
     /// The name used in `#[warrant(effects(...))]`.
     pub const fn name(self) -> &'static str {
         match self {
+            Effect::Clock => "clock",
+            Effect::Console => "console",
             Effect::DbRead => "db_read",
             Effect::DbWrite => "db_write",
+            Effect::Env => "env",
             Effect::Fs => "fs",
             Effect::MayPanic => "may_panic",
             Effect::Network => "network",
+            Effect::Process => "process",
+            Effect::Random => "random",
         }
     }
 
@@ -72,13 +94,22 @@ impl Effect {
     /// claims about itself.
     ///
     /// Reading twice reads the same thing, and a panic changes nothing a
-    /// retry would repeat. Writes to a database or the filesystem and network
-    /// calls may each happen again on a retry; only the function doing them
-    /// can say that is harmless, by declaring itself `idempotent`.
+    /// retry would repeat. Reading the clock, drawing a random number or
+    /// reading the environment again gives a possibly different answer but
+    /// changes nothing outside, and writing to the console again only
+    /// repeats a line of output (provisional, #10). Writes to a database or
+    /// the filesystem, network calls and spawning or exiting processes may
+    /// each happen again on a retry; only the function doing them can say
+    /// that is harmless, by declaring itself `idempotent`.
     pub const fn is_retry_safe(self) -> bool {
         match self {
-            Effect::DbRead | Effect::MayPanic => true,
-            Effect::DbWrite | Effect::Fs | Effect::Network => false,
+            Effect::Clock
+            | Effect::Console
+            | Effect::DbRead
+            | Effect::Env
+            | Effect::MayPanic
+            | Effect::Random => true,
+            Effect::DbWrite | Effect::Fs | Effect::Network | Effect::Process => false,
         }
     }
 }
@@ -94,7 +125,13 @@ impl fmt::Display for Effect {
 pub enum Property {
     /// Safe to call more than once with the same arguments.
     Idempotent,
-    /// Has no effects at all.
+    /// Has none of the effects in the vocabulary ([`Effect`]).
+    ///
+    /// In-process memory is not an effect: allocation, atomics, locks,
+    /// channels, threads and interior mutability (`Cell`, `RefCell`) are all
+    /// allowed in a `pure` function. So `pure` is not "a deterministic
+    /// function of its arguments" in the strict sense: a `pure` function can
+    /// read a shared counter. This definition is provisional (#10).
     Pure,
 }
 
@@ -453,7 +490,17 @@ mod tests {
             .into_iter()
             .filter(|e| e.is_retry_safe())
             .collect();
-        assert_eq!(safe, [Effect::DbRead, Effect::MayPanic]);
+        assert_eq!(
+            safe,
+            [
+                Effect::Clock,
+                Effect::Console,
+                Effect::DbRead,
+                Effect::Env,
+                Effect::MayPanic,
+                Effect::Random
+            ]
+        );
     }
 
     #[test]
@@ -465,6 +512,10 @@ mod tests {
             claims(&[Effect::DbRead], &[]),
             claims(&[Effect::MayPanic], &[]),
             claims(&[Effect::DbRead, Effect::MayPanic], &[]),
+            claims(
+                &[Effect::Clock, Effect::Console, Effect::Env, Effect::Random],
+                &[],
+            ),
             claims(&[Effect::DbWrite], &[Property::Idempotent]),
             claims(&Effect::ALL, &[Property::Idempotent]),
         ];
@@ -481,9 +532,15 @@ mod tests {
                 claims(&[Effect::DbRead, Effect::DbWrite, Effect::MayPanic], &[]),
                 vec![Effect::DbWrite],
             ),
+            (claims(&[Effect::Process], &[]), vec![Effect::Process]),
             (
                 claims(&Effect::ALL, &[]),
-                vec![Effect::DbWrite, Effect::Fs, Effect::Network],
+                vec![
+                    Effect::DbWrite,
+                    Effect::Fs,
+                    Effect::Network,
+                    Effect::Process,
+                ],
             ),
         ];
         for (callee, hazards) in forbidden {

@@ -36,26 +36,40 @@ Claims:
 
 | Claim | Meaning |
 |---|---|
-| `pure` | no effects |
+| `pure` | none of the effects below |
 | `idempotent` | safe to call again with the same arguments |
-| `effects(...)` | the effects the function may have: `db_read`, `db_write`, `fs`, `may_panic`, `network` |
+| `effects(...)` | the effects the function may have, from the list below |
 
-A function may only call functions whose declared effects it also declares. An `idempotent` function may only call functions that are `pure`, `idempotent`, or whose effects are all safe to repeat (`db_read`, `may_panic`); a callee that writes, touches files or the network must say `idempotent` itself. So `idempotent` is asserted where it is first claimed, on something like an upsert, and checked on everything above it. `pure` and `effects(may_panic)` can't be combined: a function that can abort its caller isn't pure.
+| Effect | Meaning |
+|---|---|
+| `clock` | reads wall-clock or monotonic time, or sleeps |
+| `console` | reads or writes stdin, stdout or stderr |
+| `db_read`, `db_write` | reads from or writes to a database |
+| `env` | reads or writes environment variables, program arguments or the current directory |
+| `fs` | touches the filesystem |
+| `may_panic` | panics explicitly (see below) |
+| `network` | performs network I/O |
+| `process` | spawns, signals or exits processes |
+| `random` | draws from the OS's random source, or a generator seeded from it |
+
+In-process memory is not an effect: a `pure` function may allocate, use atomics, locks, channels and threads, and mutate through a `Cell` or `RefCell`. So `pure` does not mean "a deterministic function of its arguments" in the strict sense; a `pure` function can read a shared counter. This definition, and the new ambient effects `clock`, `console`, `env`, `process` and `random`, are provisional (#10).
+
+A function may only call functions whose declared effects it also declares. An `idempotent` function may only call functions that are `pure`, `idempotent`, or whose effects are all safe to repeat (`clock`, `console`, `db_read`, `env`, `may_panic`, `random`: reading again, or printing a line again, is harmless); a callee that writes to a database or files, uses the network, or spawns or exits processes must say `idempotent` itself. So `idempotent` is asserted where it is first claimed, on something like an upsert, and checked on everything above it. `pure` and `effects(may_panic)` can't be combined: a function that can abort its caller isn't pure.
 
 `may_panic` means an *explicit* panic: `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!`, `unimplemented!`, or `unwrap`/`expect`, in the function or anything it calls, including standard-library functions documented to panic on their arguments (`Vec::remove`, `slice::split_at`, …). Indexing, arithmetic overflow, division by zero and allocation failure are out of scope, so a function without `may_panic` can still panic that way.
 
-The standard library comes with claims: a built-in table ([`warrant-lint/std.toml`](warrant-lint/std.toml)) says `std::fs` touches the filesystem, sockets touch the network, `unwrap` may panic, and collections, strings, iterators, `Option`/`Result` and formatting to a `String` are pure. Standard-library code whose effect the vocabulary can't name (stdout, environment variables, clocks, threads, processes, and `HashMap::new`'s random seed) is deliberately left out. A call to a function with no claim is reported as unknown (`warrant_unknown_callee`, a warning); Warrant never assumes undeclared code is pure.
+The standard library comes with claims: a built-in table ([`warrant-lint/std.toml`](warrant-lint/std.toml)) says `std::fs` touches the filesystem, sockets touch the network, `println!` and the standard streams are `console`, `std::env` is `env`, `Instant::now`, `SystemTime::now` and `thread::sleep` are `clock`, `std::process` is `process`, `unwrap` may panic, and collections, strings, iterators, `Option`/`Result`, formatting to a `String`, threads, channels, atomics, locks and cells are pure (or `may_panic` where std documents a panic, such as `Mutex::lock` or `RefCell::borrow_mut`). Standard-library code whose effect the vocabulary can't name (`Read`/`Write` on an unknown target, and `HashMap::new`'s per-process random seed) is deliberately left out. A call to a function with no claim is reported as unknown (`warrant_unknown_callee`, a warning); Warrant never assumes undeclared code is pure.
 
 ```text
-warning: `reads_the_environment` calls `std::env::var`, which has no `#[warrant]` claim or table entry
+warning: `builds_a_hash_map` calls `std::collections::HashMap::new`, which has no `#[warrant]` claim or table entry
   |
-  |     std::env::var("HOME").ok()
-  |     ^^^^^^^^^^^^^^^^^^^^^
+  |     std::collections::HashMap::new()
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: its effects are unknown, so this call cannot be checked
   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
           [warrant_lint.claims]
-          "std::env::var" = "..."
+          "std::collections::HashMap::new" = "..."
 ```
 
 ### Traits, closures and other indirect calls

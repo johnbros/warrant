@@ -162,6 +162,118 @@ fn operators(
     (arr[1..][0] + both.len() as u32, d * 2, s)
 }
 
+// Ambient effects: the console, the clock, the environment, processes.
+#[warrant(effects(console))]
+fn report(items: &[Item]) -> std::io::Result<()> {
+    println!("{} items", items.len());
+    eprintln!("done");
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{}", summary(items))?;
+    out.flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(())
+}
+
+#[warrant(effects(clock))]
+fn timed(items: &[Item]) -> (String, std::time::Duration) {
+    let start = std::time::Instant::now();
+    let out = summary(items);
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    let age = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (out, start.elapsed() + age)
+}
+
+#[warrant(effects(env))]
+fn settings() -> (Option<String>, Vec<String>, Option<std::path::PathBuf>) {
+    let level = std::env::var("LEVEL").ok();
+    let args = std::env::args().skip(1).collect();
+    (level, args, std::env::current_dir().ok())
+}
+
+#[warrant(effects(process))]
+fn run(program: &str) -> std::io::Result<bool> {
+    let status = std::process::Command::new(program)
+        .arg("--version")
+        .env("LANG", "C")
+        .status()?;
+    Ok(status.success())
+}
+
+// `idempotent` may print, read the clock and read the environment: doing so
+// again is harmless.
+#[warrant(idempotent, effects(clock, console, env))]
+fn log_start() {
+    let when = std::time::SystemTime::now();
+    let user = std::env::var("USER").unwrap_or_default();
+    println!("{user} started at {when:?}");
+}
+
+// In-process memory is not an effect: atomics, locks, channels, threads and
+// cells may be used in a `pure` function.
+#[warrant(pure)]
+fn shared_counter(
+    counter: &std::sync::atomic::AtomicUsize,
+    ids: &std::sync::Mutex<Vec<u32>>,
+) -> usize {
+    let n = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut ids) = ids.try_lock() {
+        ids.push(n as u32);
+    }
+    let cell = std::cell::Cell::new(n);
+    cell.set(cell.get() + 1);
+    cell.get()
+}
+
+#[warrant(pure)]
+fn fan_out(ns: Vec<u32>) -> u32 {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        for n in ns {
+            let _ = tx.send(n * 2);
+        }
+    });
+    let total = rx.iter().sum();
+    let _ = worker.is_finished();
+    total
+}
+
+// Locking and borrowing can panic when misused, so they are `may_panic`.
+#[warrant(effects(may_panic))]
+fn locked(
+    counter: &std::sync::atomic::AtomicU64,
+    ids: &std::sync::Mutex<Vec<u32>>,
+    seen: &std::sync::RwLock<u32>,
+    cache: &std::cell::RefCell<Vec<u32>>,
+) -> u64 {
+    ids.lock().unwrap().push(1);
+    *seen.write().unwrap() += 1;
+    cache.borrow_mut().push(*seen.read().unwrap());
+    let handle = std::thread::spawn(|| 1u64);
+    counter.load(std::sync::atomic::Ordering::Acquire) + handle.join().unwrap_or(0)
+}
+
+// Plain values from `std::io`, `std::ops` and `std::time`.
+#[warrant(pure)]
+fn values(
+    err: &std::io::Error,
+    file: std::fs::File,
+    n: u32,
+    earlier: std::time::SystemTime,
+    later: std::time::SystemTime,
+) -> bool {
+    let _reader = std::io::BufReader::new(file);
+    let recent = later.duration_since(earlier).is_ok();
+    err.kind() == std::io::ErrorKind::NotFound
+        && (1..10).contains(&n)
+        && (1..=10).contains(&n)
+        && (..10).contains(&n)
+        && (1..).contains(&n)
+        && recent
+}
+
 fn main() {
     let items = vec![Item {
         name: " A ".into(),
@@ -185,4 +297,24 @@ fn main() {
         &BTreeSet::new(),
         &BTreeSet::new(),
     );
+    let _ = report(&items);
+    let _ = timed(&items);
+    let _ = settings();
+    let _ = run("true");
+    log_start();
+    let _ = shared_counter(
+        &std::sync::atomic::AtomicUsize::new(0),
+        &std::sync::Mutex::new(Vec::new()),
+    );
+    let _ = fan_out(vec![1, 2]);
+    let _ = locked(
+        &std::sync::atomic::AtomicU64::new(0),
+        &std::sync::Mutex::new(Vec::new()),
+        &std::sync::RwLock::new(0),
+        &std::cell::RefCell::new(Vec::new()),
+    );
+    if let Ok(file) = std::fs::File::open("Cargo.toml") {
+        let now = std::time::SystemTime::now();
+        let _ = values(&std::io::Error::other("x"), file, 3, now, now);
+    }
 }

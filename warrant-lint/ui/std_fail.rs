@@ -81,8 +81,8 @@ fn passes_a_generic<F: Fn(&u32)>(ids: &[u32], f: F) {
     ids.iter().for_each(f);
 }
 
-// Effects the vocabulary can't name are left out of the table, so they stay
-// unknown: environment, stdout, clocks.
+// Ambient effects: the environment, the console and the clock each have a
+// name, so a `pure` function that uses them is an error naming the effect.
 #[warrant(pure)]
 fn reads_the_environment() -> Option<String> {
     std::env::var("HOME").ok()
@@ -98,6 +98,53 @@ fn flushes(out: &mut std::io::Stdout) {
     let _ = out.flush();
 }
 
+#[warrant(pure)]
+fn reads_the_clock() -> std::time::Instant {
+    std::time::Instant::now()
+}
+
+// A thread is not an effect, but the closure it runs is checked here.
+#[warrant(pure)]
+fn prints_from_a_thread(n: u32) {
+    let _ = std::thread::spawn(move || println!("{n}"));
+}
+
+// Spawning a process may do it again on a retry.
+#[warrant(idempotent, effects(process))]
+fn idempotent_but_spawns(program: &str) -> bool {
+    std::process::Command::new(program)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+// Locks, `RefCell` borrows and atomic loads have documented panics.
+#[warrant(pure)]
+fn pure_but_locks(
+    ids: &std::sync::Mutex<Vec<u32>>,
+    cache: &std::cell::RefCell<u32>,
+    counter: &std::sync::atomic::AtomicU32,
+) {
+    if let Ok(mut ids) = ids.lock() {
+        ids.push(*cache.borrow_mut());
+    }
+    let _ = counter.load(std::sync::atomic::Ordering::Relaxed);
+}
+
+// Still unknown: a hasher seeded from per-process randomness, and reading
+// through a `BufReader` (making one is `pure`; what it reads from is not
+// known from the call).
+#[warrant(pure)]
+fn builds_a_hash_map() -> std::collections::HashMap<u32, u32> {
+    std::collections::HashMap::new()
+}
+
+#[warrant(pure)]
+fn reads_a_line(file: std::fs::File) -> String {
+    let mut line = String::new();
+    let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(file), &mut line);
+    line
+}
+
 fn main() {
     let _ = pure_but_reads_a_file("x");
     let _ = pure_but_unwraps("1");
@@ -111,7 +158,19 @@ fn main() {
     let _ = reads_the_environment();
     prints(1);
     flushes(&mut std::io::stdout());
+    let _ = reads_the_clock();
+    prints_from_a_thread(1);
+    let _ = idempotent_but_spawns("true");
+    pure_but_locks(
+        &std::sync::Mutex::new(Vec::new()),
+        &std::cell::RefCell::new(0),
+        &std::sync::atomic::AtomicU32::new(0),
+    );
+    let _ = builds_a_hash_map();
     if let Ok(mut file) = std::fs::File::open("x") {
         pure_but_reads_through_a_trait(&mut file, &mut String::new());
+    }
+    if let Ok(file) = std::fs::File::open("x") {
+        let _ = reads_a_line(file);
     }
 }

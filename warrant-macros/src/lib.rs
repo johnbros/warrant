@@ -36,10 +36,25 @@ use quote::quote;
 ///
 /// Accepted arguments:
 ///
-/// - `pure`: the function has no effects.
+/// - `pure`: the function has none of the effects below. In-process memory
+///   is not an effect: allocation, atomics, locks, channels, threads and
+///   interior mutability (`Cell`, `RefCell`) are allowed. So `pure` does not
+///   mean "a deterministic function of its arguments" in the strict sense; a
+///   `pure` function may read a shared counter. This definition is
+///   provisional.
 /// - `idempotent`: calling it again with the same arguments is safe.
-/// - `effects(...)`: the effects it may have, from `db_read`, `db_write`,
-///   `fs`, `may_panic`, `network`.
+/// - `effects(...)`: the effects it may have:
+///   - `clock`: reads wall-clock or monotonic time, or sleeps;
+///   - `console`: reads or writes stdin, stdout or stderr;
+///   - `db_read`, `db_write`: reads from or writes to a database;
+///   - `env`: reads or writes environment variables, program arguments or
+///     the current directory;
+///   - `fs`: touches the filesystem;
+///   - `may_panic`: panics explicitly (`panic!`, `unwrap`, ...);
+///   - `network`: performs network I/O;
+///   - `process`: spawns, signals or exits processes;
+///   - `random`: draws from the OS's random source or a generator seeded
+///     from it.
 ///
 /// `pure` cannot be combined with a non-empty `effects(...)`. The attribute
 /// goes on functions and methods only, at most once per item.

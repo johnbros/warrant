@@ -106,7 +106,8 @@ declare_lint! {
     ///
     /// Checks that a function declared `idempotent` only calls functions that
     /// are safe to call again: ones declared `pure` or `idempotent`, or ones
-    /// whose declared effects are all retry-safe (`db_read`, `may_panic`).
+    /// whose declared effects are all retry-safe (`clock`, `console`,
+    /// `db_read`, `env`, `may_panic`, `random`).
     /// An impl of a trait method declared `idempotent` must be safe to call
     /// again by the same rule.
     ///

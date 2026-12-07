@@ -62,7 +62,7 @@ fn put_profile(id: u32) {
 }
 
 // `pure`, `idempotent` (including ones that write), and callees whose effects
-// are all retry-safe (`db_read`, `may_panic`).
+// are all retry-safe (`Effect::is_retry_safe` in warrant-core).
 #[warrant(idempotent, effects(db_read, db_write, may_panic, network))]
 fn sync_user(id: u32) {
     let id = check_id(double(id));

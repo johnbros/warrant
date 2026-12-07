@@ -441,7 +441,7 @@ mod tests {
     fn messages_name_the_vocabulary() {
         assert_eq!(
             error("effects(teleport)").to_string(),
-            "unknown effect `teleport`; expected one of: db_read, db_write, fs, may_panic, network"
+            "unknown effect `teleport`; expected one of: clock, console, db_read, db_write, env, fs, may_panic, network, process, random"
         );
         assert_eq!(
             error("fast").to_string(),

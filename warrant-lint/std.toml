@@ -36,23 +36,29 @@
 #     checked as if it carried the entry's claims, and one with a `#[warrant]`
 #     must claim no more. Impls in std and other crates are not compiled
 #     here, so the entry vouches for them.
+#   - In-process memory is not an effect: allocation, atomics, locks,
+#     channels, threads and interior mutability are listed as `pure`, or
+#     `effects(may_panic)` where their docs say a caller can make them panic
+#     (`RefCell::borrow_mut`, an atomic `load` given a `Release` ordering, a
+#     `Mutex` locked again by the thread holding it). Reading the clock or
+#     sleeping is `clock`. The closure given to `thread::spawn` is checked
+#     where it is written, like any closure.
 #
 # Deliberately not listed, so calls to them stay unknown:
-#   - std::io (stdin/stdout/stderr, `print!`/`println!`/`eprintln!`/`dbg!`,
-#     `Read`/`Write`/`BufRead`): I/O whose target (file, socket, terminal)
-#     the effect vocabulary can't name from the call alone. Calls on a
-#     `std::fs::File` or `std::net::TcpStream` are covered by the `fs` and
-#     `network` entries below.
-#   - std::env (variables, args, current dir), std::process (spawning, exit,
-#     abort), std::thread (spawn, sleep), std::time clocks (`Instant::now`,
-#     `SystemTime::now`), std::sync locks and channels, std::cell
-#     (`RefCell::borrow` panics; interior mutability), randomness:
-#     each is an effect the M1 vocabulary has no name for.
+#   - `Read`/`Write`/`BufRead` in general: I/O whose target (file, socket,
+#     terminal) the effect vocabulary can't name from the call alone. Calls on
+#     a `std::fs::File`, a `std::net::TcpStream`, a child process's pipes or
+#     the standard streams are covered by the `fs`, `network`, `process` and
+#     `console` entries below.
 #   - `HashMap::new`/`with_capacity` and `HashSet::new`/`with_capacity`,
 #     `RandomState::new`: they seed the hasher from per-process randomness,
-#     so iteration order differs between runs. (Construction through
-#     `Default::default`, `collect` or `unwrap_or_default` resolves to those
-#     trait methods, whose entries vouch for std's impls, and is not caught.)
+#     so iteration order differs between runs. That is not `random` (no random
+#     value reaches the caller), but it is not `pure` either. (Construction
+#     through `Default::default`, `collect` or `unwrap_or_default` resolves to
+#     those trait methods, whose entries vouch for std's impls, and is not
+#     caught.)
+#   - Ambient reads the vocabulary has no name for:
+#     `std::thread::available_parallelism`, `std::io::Error::last_os_error`.
 
 [warrant_lint.claims]
 
@@ -110,7 +116,7 @@
 
 # --- Formatting to strings -----------------------------------------------------
 # `format!`, `write!` into a `String` or a `Formatter`, and what they expand to.
-# Printing goes through std::io and is not listed.
+# Printing is `console`, below.
 "std::fmt::*" = "pure"
 "core::fmt::rt::*" = "pure"
 "std::hint::must_use" = "pure"
@@ -859,7 +865,7 @@
 "std::path::PathBuf::set_extension" = "pure"
 "std::path::PathBuf::set_file_name" = "pure"
 
-# --- Time (durations only; clocks are not listed) --------------------------------
+# --- Time ------------------------------------------------------------------------
 # `Duration::new` and the float constructors and multipliers panic on
 # overflow or a negative or non-finite argument.
 "std::time::Duration::*" = "pure"
@@ -870,3 +876,209 @@
 "std::time::Duration::mul_f32" = "effects(may_panic)"
 "std::time::Duration::mul_f64" = "effects(may_panic)"
 "std::time::Duration::new" = "effects(may_panic)"
+
+# Reading a clock (`now`, `elapsed`) is `clock`; working with readings already
+# taken is `pure`. (`Instant + Duration` panics on overflow, out of scope as
+# for numbers.)
+"std::time::Instant::checked_add" = "pure"
+"std::time::Instant::checked_duration_since" = "pure"
+"std::time::Instant::checked_sub" = "pure"
+"std::time::Instant::duration_since" = "pure"
+"std::time::Instant::elapsed" = "effects(clock)"
+"std::time::Instant::now" = "effects(clock)"
+"std::time::Instant::saturating_duration_since" = "pure"
+"std::time::SystemTime::checked_add" = "pure"
+"std::time::SystemTime::checked_sub" = "pure"
+"std::time::SystemTime::duration_since" = "pure"
+"std::time::SystemTime::elapsed" = "effects(clock)"
+"std::time::SystemTime::now" = "effects(clock)"
+"std::time::SystemTimeError::duration" = "pure"
+
+# --- Ranges ----------------------------------------------------------------------
+# Accessors, and `contains`/`is_empty`, which compare through `PartialOrd`.
+"std::ops::Range::contains" = "pure"
+"std::ops::Range::is_empty" = "pure"
+"std::ops::RangeBounds::contains" = "pure"
+"std::ops::RangeBounds::end_bound" = "pure"
+"std::ops::RangeBounds::start_bound" = "pure"
+"std::ops::RangeFrom::contains" = "pure"
+"std::ops::RangeInclusive::contains" = "pure"
+"std::ops::RangeInclusive::end" = "pure"
+"std::ops::RangeInclusive::into_inner" = "pure"
+"std::ops::RangeInclusive::is_empty" = "pure"
+"std::ops::RangeInclusive::new" = "pure"
+"std::ops::RangeInclusive::start" = "pure"
+"std::ops::RangeTo::contains" = "pure"
+"std::ops::RangeToInclusive::contains" = "pure"
+
+# --- I/O values ------------------------------------------------------------------
+# Errors are plain values (except `last_os_error`; see the header). A
+# `BufReader` does no I/O until it is read, and reading one is unknown: the
+# `Read`/`BufRead` methods are not listed, so these are listed one by one.
+"std::io::Error::downcast" = "pure"
+"std::io::Error::from_raw_os_error" = "pure"
+"std::io::Error::get_mut" = "pure"
+"std::io::Error::get_ref" = "pure"
+"std::io::Error::into_inner" = "pure"
+"std::io::Error::kind" = "pure"
+"std::io::Error::new" = "pure"
+"std::io::Error::other" = "pure"
+"std::io::Error::raw_os_error" = "pure"
+"std::io::ErrorKind::*" = "pure"
+"std::io::BufReader::buffer" = "pure"
+"std::io::BufReader::capacity" = "pure"
+"std::io::BufReader::get_mut" = "pure"
+"std::io::BufReader::get_ref" = "pure"
+"std::io::BufReader::into_inner" = "pure"
+"std::io::BufReader::new" = "pure"
+"std::io::BufReader::with_capacity" = "pure"
+
+# --- Console ---------------------------------------------------------------------
+# `print!`/`println!` call `std::io::_print`; `eprint!`/`eprintln!`/`dbg!` call
+# `std::io::_eprint`. The standard streams and their locks are `console`,
+# including getting a handle, and so is any `Read`/`Write`/`BufRead` method
+# called on them (looked up under the type first).
+"std::io::_eprint" = "effects(console)"
+"std::io::_print" = "effects(console)"
+"std::io::stderr" = "effects(console)"
+"std::io::stdin" = "effects(console)"
+"std::io::stdout" = "effects(console)"
+"std::io::Stderr::*" = "effects(console)"
+"std::io::StderrLock::*" = "effects(console)"
+"std::io::Stdin::*" = "effects(console)"
+"std::io::StdinLock::*" = "effects(console)"
+"std::io::Stdout::*" = "effects(console)"
+"std::io::StdoutLock::*" = "effects(console)"
+
+# --- Environment -----------------------------------------------------------------
+# Variables, program arguments, the current directory, and what is derived
+# from them (`temp_dir`, `home_dir`, `current_exe`). `split_paths` and
+# `join_paths` only parse or build a string.
+"std::env::*" = "effects(env)"
+"std::env::join_paths" = "pure"
+"std::env::split_paths" = "pure"
+
+# --- Processes -------------------------------------------------------------------
+# Spawning, waiting on, signalling and talking to child processes, and exiting
+# or aborting this one. Building a `Command` and reading a status already
+# returned are plain values.
+"std::process::*" = "effects(process)"
+"std::process::Command::*" = "pure"
+"std::process::Command::output" = "effects(process)"
+"std::process::Command::spawn" = "effects(process)"
+"std::process::Command::status" = "effects(process)"
+"std::process::ExitCode::*" = "pure"
+"std::process::ExitStatus::*" = "pure"
+"std::process::Stdio::*" = "pure"
+
+# --- Randomness ------------------------------------------------------------------
+# Std's only explicit random source is the unstable `std::random` module.
+# Hasher seeding is not `random`; see the header.
+"std::random::*" = "effects(random)"
+
+# --- Threads ---------------------------------------------------------------------
+# Threads are in-process: spawning and joining one is `pure`, and the closure
+# it runs is checked where it is written. `spawn` panics only if the OS can't
+# create a thread, a resource failure like running out of memory. `join` and
+# `with` have documented panics a caller can trigger (joining the current
+# thread; using a thread-local while it is being destroyed). Sleeping and
+# timed parking wait on the clock.
+"std::thread::Builder::*" = "pure"
+"std::thread::JoinHandle::is_finished" = "pure"
+"std::thread::JoinHandle::join" = "effects(may_panic)"
+"std::thread::JoinHandle::thread" = "pure"
+"std::thread::LocalKey::try_with" = "pure"
+"std::thread::LocalKey::with" = "effects(may_panic)"
+"std::thread::Scope::spawn" = "pure"
+"std::thread::ScopedJoinHandle::is_finished" = "pure"
+"std::thread::ScopedJoinHandle::join" = "pure"
+"std::thread::ScopedJoinHandle::thread" = "pure"
+"std::thread::Thread::id" = "pure"
+"std::thread::Thread::name" = "pure"
+"std::thread::Thread::unpark" = "pure"
+"std::thread::current" = "pure"
+"std::thread::panicking" = "pure"
+"std::thread::park" = "pure"
+"std::thread::park_timeout" = "effects(clock)"
+"std::thread::park_timeout_ms" = "effects(clock)"
+"std::thread::scope" = "effects(may_panic)"
+"std::thread::sleep" = "effects(clock)"
+"std::thread::sleep_ms" = "effects(clock)"
+"std::thread::sleep_until" = "effects(clock)"
+"std::thread::spawn" = "pure"
+"std::thread::yield_now" = "pure"
+
+# --- Atomics, locks and channels -------------------------------------------------
+# Shared memory in the process is not an effect. The documented panics: an
+# atomic `load`, `store`, `compare_exchange` or `fetch_update` given an
+# ordering it can't use, a `fence` with `Relaxed`, a `Mutex` or `RwLock`
+# locked again by the thread holding it, a `Condvar` used with two mutexes,
+# a `OnceLock` initialised from inside its own initialiser.
+"std::sync::atomic::*" = "pure"
+"std::sync::atomic::Atomic::compare_exchange" = "effects(may_panic)"
+"std::sync::atomic::Atomic::compare_exchange_weak" = "effects(may_panic)"
+"std::sync::atomic::Atomic::fetch_update" = "effects(may_panic)"
+"std::sync::atomic::Atomic::load" = "effects(may_panic)"
+"std::sync::atomic::Atomic::store" = "effects(may_panic)"
+"std::sync::atomic::Atomic::try_update" = "effects(may_panic)"
+"std::sync::atomic::Atomic::update" = "effects(may_panic)"
+"std::sync::atomic::compiler_fence" = "effects(may_panic)"
+"std::sync::atomic::fence" = "effects(may_panic)"
+
+"std::sync::Condvar::new" = "pure"
+"std::sync::Condvar::notify_all" = "pure"
+"std::sync::Condvar::notify_one" = "pure"
+"std::sync::Condvar::wait" = "effects(may_panic)"
+"std::sync::Condvar::wait_timeout" = "effects(clock, may_panic)"
+"std::sync::Condvar::wait_timeout_while" = "effects(clock, may_panic)"
+"std::sync::Condvar::wait_while" = "effects(may_panic)"
+"std::sync::Mutex::clear_poison" = "pure"
+"std::sync::Mutex::get_mut" = "pure"
+"std::sync::Mutex::into_inner" = "pure"
+"std::sync::Mutex::is_poisoned" = "pure"
+"std::sync::Mutex::lock" = "effects(may_panic)"
+"std::sync::Mutex::new" = "pure"
+"std::sync::Mutex::try_lock" = "pure"
+"std::sync::OnceLock::get" = "pure"
+"std::sync::OnceLock::get_mut" = "pure"
+"std::sync::OnceLock::get_or_init" = "effects(may_panic)"
+"std::sync::OnceLock::into_inner" = "pure"
+"std::sync::OnceLock::new" = "pure"
+"std::sync::OnceLock::set" = "pure"
+"std::sync::OnceLock::take" = "pure"
+"std::sync::RwLock::clear_poison" = "pure"
+"std::sync::RwLock::get_mut" = "pure"
+"std::sync::RwLock::into_inner" = "pure"
+"std::sync::RwLock::is_poisoned" = "pure"
+"std::sync::RwLock::new" = "pure"
+"std::sync::RwLock::read" = "effects(may_panic)"
+"std::sync::RwLock::try_read" = "pure"
+"std::sync::RwLock::try_write" = "pure"
+"std::sync::RwLock::write" = "effects(may_panic)"
+
+# Channels: sending and receiving are in-process. A timed receive waits on the
+# clock.
+"std::sync::mpsc::*" = "pure"
+"std::sync::mpsc::Receiver::recv_deadline" = "effects(clock)"
+"std::sync::mpsc::Receiver::recv_timeout" = "effects(clock)"
+
+# --- Cells -----------------------------------------------------------------------
+# `RefCell` panics when borrowed against an outstanding borrow, `Cell::swap`
+# when the two cells partially overlap, `OnceCell::get_or_init` when it is
+# initialised from inside its own initialiser.
+"std::cell::Cell::*" = "pure"
+"std::cell::Cell::swap" = "effects(may_panic)"
+"std::cell::OnceCell::get" = "pure"
+"std::cell::OnceCell::get_mut" = "pure"
+"std::cell::OnceCell::get_or_init" = "effects(may_panic)"
+"std::cell::OnceCell::into_inner" = "pure"
+"std::cell::OnceCell::new" = "pure"
+"std::cell::OnceCell::set" = "pure"
+"std::cell::OnceCell::take" = "pure"
+"std::cell::RefCell::*" = "pure"
+"std::cell::RefCell::borrow" = "effects(may_panic)"
+"std::cell::RefCell::borrow_mut" = "effects(may_panic)"
+"std::cell::RefCell::replace" = "effects(may_panic)"
+"std::cell::RefCell::replace_with" = "effects(may_panic)"
+"std::cell::RefCell::swap" = "effects(may_panic)"
+"std::cell::RefCell::take" = "effects(may_panic)"

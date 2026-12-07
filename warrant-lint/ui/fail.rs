@@ -66,7 +66,7 @@ fn calls_undeclared(id: u32) -> u32 {
 }
 
 // `idempotent` callers may only call `pure` or `idempotent` functions, or ones
-// whose effects are all retry-safe (`db_read`, `may_panic`).
+// whose effects are all retry-safe (`Effect::is_retry_safe` in warrant-core).
 
 #[warrant(effects(network))]
 fn charge_card(id: u32) {
