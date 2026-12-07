@@ -96,12 +96,33 @@ fn lines_total(lines: &[(u32, u32)]) -> u32 {
         .fold(0, u32::saturating_add)
 }
 
+/// Totals order lines through `store`'s callback helper, with a closure
+/// that is checked here, where it is written.
+#[warrant(pure, deterministic)]
+fn lines_sum(lines: &[(u32, u32)]) -> u32 {
+    let mut total = 0;
+    pricing::each_line_price(lines, |price| total += price);
+    total
+}
+
+/// Logs each line's price.
+///
+/// VIOLATION (cross-crate callback): `store::pricing::each_line_price` is
+/// `pure`, but `audit::append`, passed to it by name, writes a file. The
+/// caller answers for what it passes.
+#[warrant(pure)]
+fn audit_lines(lines: &[(u32, u32)]) {
+    pricing::each_line_price(lines, audit::append);
+}
+
 fn main() {
     let _ = checkout(1);
     let _ = quote_and_log(1);
     replay(1);
     let _ = cart_total(1, 2);
     let _ = lines_total(&[(100, 2)]);
+    let _ = lines_sum(&[(100, 2)]);
+    audit_lines(&[(100, 2)]);
     reprice(1);
     publish_price(1);
     retry_checkout(1);

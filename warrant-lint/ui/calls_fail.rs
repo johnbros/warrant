@@ -11,26 +11,9 @@ fn save(id: u32) {
 
 // --- Calls through function values ---------------------------------------------
 
-#[warrant(pure)]
-fn calls_a_pointer(f: fn(u32), id: u32) {
-    f(id);
-}
-
-#[warrant(pure)]
-fn calls_a_generic<F: Fn(u32)>(f: F) {
-    f(1);
-}
-
-#[warrant(pure)]
-fn calls_impl_fn(f: impl FnOnce(u32)) {
-    f(1);
-}
-
-#[warrant(pure)]
-fn calls_dyn(f: &dyn Fn(u32)) {
-    f(1);
-}
-
+// A function value that is not one of the caller's own parameters (those are
+// callbacks, the caller's callers' to answer for: see `callbacks_*.rs`) is
+// unknown: one read from a struct field, or returned by another function.
 struct Hooks {
     on_save: Box<dyn Fn(u32)>,
 }
@@ -57,18 +40,6 @@ fn calls_a_returned_closure() {
 fn calls_a_named_function_through_a_local() {
     let f = save;
     f(1);
-}
-
-// A declared function that calls what it is given reports it in its own
-// body, so passing it `save` is caught there, not at each caller.
-#[warrant(pure)]
-fn apply(f: fn(u32), id: u32) {
-    f(id);
-}
-
-#[warrant(pure)]
-fn passes_save_to_apply() {
-    apply(save, 1);
 }
 
 // --- Closures passed as arguments -------------------------------------------------
@@ -159,8 +130,8 @@ async fn awaits_a_boxed(future: std::pin::Pin<Box<dyn std::future::Future<Output
 // Under `effects(...)` alone an unknown call leaves only the declared effects
 // unverified: a warning naming that claim, not an error.
 #[warrant(effects(db_write))]
-fn writer_calls_a_pointer(f: fn(u32), id: u32) {
-    f(id);
+fn writer_fires(hooks: &Hooks, id: u32) {
+    (hooks.on_save)(id);
 }
 
 #[warrant(effects(db_write))]
@@ -203,17 +174,12 @@ async fn unknown_in_async(id: u32) -> u32 {
 }
 
 fn main() {
-    calls_a_pointer(save, 1);
-    calls_a_generic(save);
-    calls_impl_fn(save);
-    calls_dyn(&save);
-    Hooks {
+    let hooks = Hooks {
         on_save: Box::new(save),
-    }
-    .fire(1);
+    };
+    hooks.fire(1);
     calls_a_returned_closure();
     calls_a_named_function_through_a_local();
-    passes_save_to_apply();
     saves_in_for_each(&[1]);
     let _ = saves_in_map(&[1]);
     saves_through_a_local_macro(1);
@@ -224,7 +190,7 @@ fn main() {
     let _ = awaits_a_writer();
     let _ = awaits_a_generic(save_later(1));
     let _ = awaits_a_boxed(Box::pin(save_later(1)));
-    writer_calls_a_pointer(save, 1);
+    writer_fires(&hooks, 1);
     let _ = writer_awaits_a_generic(save_later(1));
     let _ = unknown_in_a_closure(&[1]);
     let _ = unknown_through_a_local_macro(1);

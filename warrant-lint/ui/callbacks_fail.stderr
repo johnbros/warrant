@@ -1,0 +1,168 @@
+error: `counts_and_logs` is declared `pure` but calls `std::fs::write`, which has effect `fs`
+  --> $DIR/callbacks_fail.rs:76:17
+   |
+LL |         let _ = std::fs::write("log", "counted");
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::fs::write` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `passes_a_writer` is declared `pure` but calls `write_row`, which has effect `fs`
+  --> $DIR/callbacks_fail.rs:84:18
+   |
+LL |     call_pointer(write_row, x) + call_impl(write_row, x) + call_dyn(&write_row, x)
+   |                  ^^^^^^^^^
+   |
+note: `write_row` is declared here
+  --> $DIR/callbacks_fail.rs:14:1
+   |
+LL | fn write_row(x: u32) -> u32 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `write_row` is passed to `call_pointer`, which may call it
+
+error: `passes_a_writer` is declared `pure` but calls `write_row`, which has effect `fs`
+  --> $DIR/callbacks_fail.rs:84:44
+   |
+LL |     call_pointer(write_row, x) + call_impl(write_row, x) + call_dyn(&write_row, x)
+   |                                            ^^^^^^^^^
+   |
+note: `write_row` is declared here
+  --> $DIR/callbacks_fail.rs:14:1
+   |
+LL | fn write_row(x: u32) -> u32 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `write_row` is passed to `call_impl`, which may call it
+
+error: `passes_a_writer` is declared `pure` but calls `write_row`, which has effect `fs`
+  --> $DIR/callbacks_fail.rs:84:69
+   |
+LL |     call_pointer(write_row, x) + call_impl(write_row, x) + call_dyn(&write_row, x)
+   |                                                                     ^^^^^^^^^^
+   |
+note: `write_row` is declared here
+  --> $DIR/callbacks_fail.rs:14:1
+   |
+LL | fn write_row(x: u32) -> u32 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `write_row` is passed to `call_dyn`, which may call it
+
+error: `passes_undeclared` is declared `pure` but calls `undeclared`, which has no `#[warrant]` claim
+  --> $DIR/callbacks_fail.rs:90:18
+   |
+LL |     call_pointer(undeclared, x)
+   |                  ^^^^^^^^^^
+   |
+   = note: `undeclared` is passed to `call_pointer`, which may call it
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `undeclared`
+   = help: otherwise, if `passes_undeclared` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = note: `#[deny(warrant_unverified)]` on by default
+
+error: `writes_each_entity` is declared `pure` but calls `write_row`, which has effect `fs`
+  --> $DIR/callbacks_fail.rs:97:9
+   |
+LL |         write_row(entity);
+   |         ^^^^^^^^^^^^^^^^^
+   |
+note: `write_row` is declared here
+  --> $DIR/callbacks_fail.rs:14:1
+   |
+LL | fn write_row(x: u32) -> u32 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `replays_jitter` is declared `deterministic` but calls `jitter`, which is not
+  --> $DIR/callbacks_fail.rs:105:16
+   |
+LL |     apply_step(jitter, x)
+   |                ^^^^^^
+   |
+note: `jitter` is declared here
+  --> $DIR/callbacks_fail.rs:25:1
+   |
+LL | fn jitter(x: u32) -> u32 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `jitter` is passed to `apply_step`, which may call it
+   = note: `jitter` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `jitter` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `replays_jitter` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = note: `#[deny(warrant_deterministic)]` on by default
+
+error: `replays_jitter_in_a_closure` is declared `deterministic` but calls `jitter`, which is not
+  --> $DIR/callbacks_fail.rs:110:20
+   |
+LL |     apply_step(|y| jitter(y), x)
+   |                    ^^^^^^^^^
+   |
+note: `jitter` is declared here
+  --> $DIR/callbacks_fail.rs:25:1
+   |
+LL | fn jitter(x: u32) -> u32 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `jitter` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `jitter` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
+   = help: if `replays_jitter_in_a_closure` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `retries_a_writer` is declared `idempotent` but calls `write_row`, which is not
+  --> $DIR/callbacks_fail.rs:116:18
+   |
+LL |     call_pointer(write_row, x)
+   |                  ^^^^^^^^^
+   |
+note: `write_row` is declared here
+  --> $DIR/callbacks_fail.rs:14:1
+   |
+LL | fn write_row(x: u32) -> u32 {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `write_row` is passed to `call_pointer`, which may call it
+   = note: `write_row` has effect `fs` and is not declared `idempotent`, so a retry may repeat it
+   = help: if `retries_a_writer` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
+   = note: `#[deny(warrant_idempotent)]` on by default
+
+error: `passes_a_field` is declared `pure` but passes a function value to `call_pointer`, which may call it
+  --> $DIR/callbacks_fail.rs:128:18
+   |
+LL |     call_pointer(hooks.on_row, 1)
+   |                  ^^^^^^^^^^^^
+   |
+   = note: what the function value does is unknown, so this call cannot be checked; the claims on `call_pointer` don't cover what it is given
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: pass a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unverified` here
+   = help: otherwise, if `passes_a_field` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `calls_a_field` is declared `pure` but calls a function value of type `fn(u32) -> u32`, whose effects are unknown
+  --> $DIR/callbacks_fail.rs:133:5
+   |
+LL |     (hooks.on_row)(1)
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: only calls to a named function or method, to a closure written in the same function, or to one of the function's own parameters (a callback, which its callers answer for where they pass it) can be checked; a function value read from a field, returned by a call or bound by a pattern could be any function
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or take the function value as a parameter so that callers answer for it, or, once you have checked every function this can be, allow `warrant_unverified` here
+   = help: otherwise, if `calls_a_field` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `calls_a_closure_parameter` is declared `pure` but calls a function value of type `&fn(u32) -> u32`, whose effects are unknown
+  --> $DIR/callbacks_fail.rs:139:23
+   |
+LL |     fs.iter().map(|f| f(1)).sum()
+   |                       ^^^^
+   |
+   = note: only calls to a named function or method, to a closure written in the same function, or to one of the function's own parameters (a callback, which its callers answer for where they pass it) can be checked; a function value read from a field, returned by a call or bound by a pattern could be any function
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or take the function value as a parameter so that callers answer for it, or, once you have checked every function this can be, allow `warrant_unverified` here
+   = help: otherwise, if `calls_a_closure_parameter` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `calls_a_reassigned_parameter` is declared `pure` but calls a function value of type `fn(u32) -> u32`, whose effects are unknown
+  --> $DIR/callbacks_fail.rs:146:5
+   |
+LL |     f(1)
+   |     ^^^^
+   |
+   = note: only calls to a named function or method, to a closure written in the same function, or to one of the function's own parameters (a callback, which its callers answer for where they pass it) can be checked; a function value read from a field, returned by a call or bound by a pattern could be any function
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or take the function value as a parameter so that callers answer for it, or, once you have checked every function this can be, allow `warrant_unverified` here
+   = help: otherwise, if `calls_a_reassigned_parameter` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: aborting due to 13 previous errors
+

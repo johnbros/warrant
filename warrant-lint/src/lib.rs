@@ -10,8 +10,11 @@
 //! annotate (the standard library, other crates) gets claims from a table
 //! instead; see [`config`] and `std.toml`. A callee with neither is unknown.
 //! It is reported, not assumed pure. So is a call through a function value
-//! (a function pointer, `dyn Fn`, generic `F: Fn`), whose target can't be
-//! named. In a function declared `pure`, or `idempotent` or `deterministic`
+//! (a function pointer, `dyn Fn` or closure from a struct field or a call),
+//! whose target can't be named. A call through one of the function's own
+//! parameters is a callback: the function's claims describe what it does
+//! apart from its callbacks, and every function with claims that passes one
+//! answers for it where it passes it (#22, provisional). In a function declared `pure`, or `idempotent` or `deterministic`
 //! (not asserted), that is an error, `warrant_unverified`, since the claim
 //! can't be shown at all; elsewhere it is a warning, `warrant_unknown_callee`,
 //! naming the claim it leaves unchecked.
@@ -64,7 +67,10 @@ use rustc_errors::{Diag, DiagCtxtHandle, Diagnostic, Level};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_hir::{Expr, ExprKind, HirId, ImplItem, ImplItemKind, Node, OpaqueTyOrigin};
+use rustc_hir::{
+    BindingMode, Expr, ExprKind, HirId, ImplItem, ImplItemKind, Mutability, Node, OpaqueTyOrigin,
+    PatKind, UnOp,
+};
 use rustc_lint::{LateContext, LateLintPass, Lint, LintContext, LintStore};
 use rustc_middle::hir::nested_filter::OnlyBodies;
 use rustc_middle::traits::ImplSource;
@@ -120,8 +126,11 @@ declare_lint! {
     ///
     /// Reports calls from a function with a `#[warrant(...)]` claim to a
     /// function that has none, and calls whose target it can't name: through
-    /// a function pointer, `dyn Fn`, generic `F: Fn` or a closure made
-    /// elsewhere, or an `.await` on a future made elsewhere.
+    /// a function pointer, `dyn Fn` or closure read from a field or returned
+    /// by a call, or an `.await` on a future made elsewhere. A call through
+    /// one of the function's own parameters is not reported: it is a
+    /// callback, and the function's callers answer for it where they pass
+    /// it, by the same checks as any call.
     ///
     /// A function has claims if it carries a `#[warrant(...)]` attribute or,
     /// for code outside the crate being checked, if the claims table has an
@@ -483,8 +492,13 @@ impl Warrant {
     ) {
         let call = match call {
             CallKind::Direct(call) => call,
-            CallKind::Value(ty) => {
-                report_value_call(cx, site, ty);
+            CallKind::Value(ty, callee) => {
+                // A callback the function was handed: its claims mean "what
+                // I do apart from the callbacks I am given", and whoever
+                // passes one answers for it, where it is passed.
+                if !is_own_parameter(cx, callee, site.caller) {
+                    report_value_call(cx, site, ty);
+                }
                 return;
             }
         };
@@ -502,11 +516,15 @@ impl Warrant {
         let callee = self.resolve(cx, call.def_id, Some(call.args), call.self_type(cx));
         check_call(cx, site, &callee, None);
 
-        // A table entry vouches for the function it names, not for functions
-        // handed to it: `ids.iter().map(save_user)` calls `save_user`.
-        // Closures written inline are already covered, because the calls in
-        // their bodies count against the enclosing function.
-        if matches!(callee.claims, Some((_, Source::Table(_)))) {
+        // Claims, from a table entry or a `#[warrant]`, vouch for the
+        // function they name, not for functions handed to it:
+        // `ids.iter().map(save_user)` and `with_db(save_user)` call
+        // `save_user`, and the caller answers for it here. This does not
+        // depend on seeing which parameters the callee calls, so it is the
+        // same for a callee in another crate. Closures written inline are
+        // already covered, because the calls in their bodies count against
+        // the enclosing function.
+        if callee.claims.is_some() {
             for arg in &call.arg_exprs {
                 self.check_function_value(cx, site, &callee, arg);
             }
@@ -1296,8 +1314,15 @@ impl Warrant {
         );
     }
 
-    /// Checks an argument passed to a function whose claims come from the
-    /// table, in case the argument is a function the callee may call.
+    /// Checks an argument passed to a function with claims, in case the
+    /// argument is a function the callee may call: the callee's claims don't
+    /// cover what it is given, so the caller answers for it here.
+    ///
+    /// A named function is checked as if it were called here. A closure
+    /// written in the caller has had its body checked as part of it. One of
+    /// the caller's own parameters, handed on, is its own caller's to answer
+    /// for. Any other function value (a function pointer, `dyn Fn` or
+    /// closure from a struct field, or returned by a call) is unknown.
     fn check_function_value<'tcx>(
         &self,
         cx: &LateContext<'tcx>,
@@ -1306,8 +1331,19 @@ impl Warrant {
         arg: &'tcx Expr<'tcx>,
     ) {
         let tcx = cx.tcx;
+        if is_own_parameter(cx, arg, site.caller) {
+            return;
+        }
         let ty = cx.typeck_results().expr_ty(arg).peel_refs();
+        // A function behind a smart pointer (`Box<dyn Fn>`, `Rc<F>`) is
+        // called just the same. A named function in a `Box` was checked
+        // where it was boxed, as an argument to `Box::new`.
+        let (ty, behind_pointer) = match peel_smart_pointers(cx, ty) {
+            inner if inner == ty => (ty, false),
+            inner => (inner, true),
+        };
         let opaque = match *ty.kind() {
+            ty::FnDef(..) if behind_pointer => false,
             // A named function: check it as if it were called here.
             ty::FnDef(def_id, args) => {
                 if !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) {
@@ -2668,6 +2704,104 @@ fn is_derived(tcx: TyCtxt<'_>, impl_fn: DefId) -> bool {
     tcx.is_automatically_derived(tcx.parent(impl_fn))
 }
 
+/// Where a function value written as `expr` comes from, as far as the
+/// lint follows it in the body of `caller`.
+enum ValueOrigin {
+    /// One of `caller`'s own parameters, handed to it by its caller.
+    Parameter,
+    /// Anything else: a named function, a field, a call's result.
+    Other,
+}
+
+/// Follows `expr` back through borrows and dereferences (`&f`, `*f`) and
+/// locals bound once to a value (`let g = f;`) to where its value comes
+/// from. `None` for a local that may hold something else by the time it is
+/// used: one bound by a pattern other than a plain name or initialised
+/// later (`let g; g = f;`), or one declared `mut`, unless its type is a
+/// generic parameter (`mut f: F`, which `FnMut` needs), whose values can
+/// only come from the caller.
+fn value_origin<'tcx>(
+    cx: &LateContext<'tcx>,
+    mut expr: &'tcx Expr<'tcx>,
+    caller: DefId,
+) -> Option<ValueOrigin> {
+    /// How many borrows and locals to follow, so a long chain can't loop.
+    const STEPS: usize = 16;
+    let tcx = cx.tcx;
+    for _ in 0..STEPS {
+        match expr.kind {
+            ExprKind::AddrOf(_, _, inner)
+            | ExprKind::Unary(UnOp::Deref, inner)
+            | ExprKind::DropTemps(inner) => expr = inner,
+            ExprKind::Path(ref qpath) => {
+                let Res::Local(binding) = cx.qpath_res(qpath, expr.hir_id) else {
+                    return Some(ValueOrigin::Other);
+                };
+                let Node::Pat(pat) = tcx.hir_node(binding) else {
+                    return None;
+                };
+                let PatKind::Binding(BindingMode(_, mutability), _, _, None) = pat.kind else {
+                    return None;
+                };
+                let generic = cx
+                    .typeck_results()
+                    .node_type_opt(binding)
+                    .is_some_and(|ty| matches!(ty.peel_refs().kind(), ty::Param(_)));
+                if mutability == Mutability::Mut && !generic {
+                    return None;
+                }
+                match tcx.parent_hir_node(binding) {
+                    Node::Param(_) => {
+                        let own = caller.as_local().is_some_and(|caller| {
+                            tcx.hir_maybe_body_owned_by(caller).is_some_and(|body| {
+                                body.params.iter().any(|p| p.pat.hir_id == binding)
+                            })
+                        });
+                        return own.then_some(ValueOrigin::Parameter);
+                    }
+                    Node::LetStmt(local) if local.pat.hir_id == binding => expr = local.init?,
+                    _ => return None,
+                }
+            }
+            _ => return Some(ValueOrigin::Other),
+        }
+    }
+    None
+}
+
+/// Whether the function value `expr` is one of `caller`'s own parameters
+/// (directly, borrowed, or moved into a local with a plain `let`). A call
+/// through it is the callback rule's: `caller`'s claims describe what it
+/// does apart from the callbacks it is handed, and its callers answer for
+/// those where they pass them (see [`Warrant::check_function_value`]).
+/// Parameters of closures written in `caller` are not `caller`'s.
+fn is_own_parameter<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>, caller: DefId) -> bool {
+    matches!(value_origin(cx, expr, caller), Some(ValueOrigin::Parameter))
+}
+
+/// `ty` without references and the smart pointers a callback is commonly
+/// held in (`Box`, `Rc`, `Arc`), which are called just like what they hold.
+fn peel_smart_pointers<'tcx>(cx: &LateContext<'tcx>, mut ty: Ty<'tcx>) -> Ty<'tcx> {
+    loop {
+        ty = ty.peel_refs();
+        match *ty.kind() {
+            ty::Adt(adt, args)
+                if adt.is_box()
+                    || matches!(
+                        cx.tcx
+                            .get_diagnostic_name(adt.did())
+                            .as_ref()
+                            .map(|name| name.as_str()),
+                        Some("Rc" | "Arc")
+                    ) =>
+            {
+                ty = args.type_at(0);
+            }
+            _ => return ty,
+        }
+    }
+}
+
 /// Reports a call through a function value: a function pointer, a `dyn Fn`,
 /// a generic `F: Fn`, or a closure made somewhere else. Which function runs
 /// is decided at run time, so its effects are unknown.
@@ -2681,14 +2815,16 @@ fn report_value_call(cx: &LateContext<'_>, site: &Site<'_>, ty: Ty<'_>) {
         UnknownCall {
             what: format!("calls a function value of type `{ty}`, whose effects are unknown"),
             notes: vec![
-                "only calls to a named function or method, or to a closure written in the same \
-                 function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or \
-                 closure made elsewhere could be any function"
+                "only calls to a named function or method, to a closure written in the same \
+                 function, or to one of the function's own parameters (a callback, which its \
+                 callers answer for where they pass it) can be checked; a function value read \
+                 from a field, returned by a call or bound by a pattern could be any function"
                     .into(),
             ],
             help: format!(
-                "call a function with a `#[warrant(...)]` claim by name instead, or, once you \
-                 have checked every function this can be, allow `{lint}` here"
+                "call a function with a `#[warrant(...)]` claim by name instead, or take the \
+                 function value as a parameter so that callers answer for it, or, once you have \
+                 checked every function this can be, allow `{lint}` here"
             ),
         },
         None,
@@ -2902,8 +3038,9 @@ impl<'a> Diagnostic<'a> for ClaimDiag {
 enum CallKind<'tcx> {
     /// A function or method the lint can name.
     Direct(Call<'tcx>),
-    /// A function value of this type: which function runs is not known here.
-    Value(Ty<'tcx>),
+    /// A call through a function value of this type, written as this
+    /// callee expression: which function runs is not known from the type.
+    Value(Ty<'tcx>, &'tcx Expr<'tcx>),
 }
 
 /// A direct call: the function called, its generic arguments, and the
@@ -2969,7 +3106,7 @@ fn call_of<'tcx>(
                 {
                     None
                 }
-                _ => Some(CallKind::Value(ty)),
+                _ => Some(CallKind::Value(ty, callee)),
             }
         }
         ExprKind::MethodCall(_, receiver, args, _) => call(
@@ -3146,6 +3283,8 @@ mod tests {
             "traits_table_fail",
             "calls_pass",
             "calls_fail",
+            "callbacks_pass",
+            "callbacks_fail",
             "det_pass",
             "det_fail",
         ] {

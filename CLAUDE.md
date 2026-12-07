@@ -26,8 +26,9 @@ without being asked.
   plain calls (`pass`/`fail`), the standard library's claims table
   (`std_*`), traits and impl conformance (`traits_*`; traits whose claims come
   from the table in `traits_table_*`), indirect calls,
-  closures, macros, FFI and `async` (`calls_*`), and the `deterministic`
-  claim (`det_*`).
+  closures, macros, FFI and `async` (`calls_*`), callbacks: functions passed
+  to and called by functions with claims (`callbacks_*`), and the
+  `deterministic` claim (`det_*`).
 - `fixtures/shop/`: a two-crate workspace that `warrant-lint/tests/shop.rs`
   runs `cargo dylint` on, asserting the exact diagnostics. A denied lint in
   `store` stops `cargo` before it checks `app`, so violations go in `app`.

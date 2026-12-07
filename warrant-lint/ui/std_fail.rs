@@ -70,21 +70,28 @@ fn pure_but_passes_an_undeclared_function(ids: &[u32]) -> Vec<u32> {
     ids.iter().map(undeclared).collect()
 }
 
-// A function value the lint can't see into is unknown.
-#[warrant(pure)]
-fn passes_a_pointer(ids: &[u32], f: fn(&u32)) {
-    ids.iter().for_each(f);
+// A function value the lint can't see into is unknown: here, ones read from
+// a struct field. (A function handed to the caller as a parameter and passed
+// on is the caller's caller's to answer for: see `callbacks_pass.rs`.)
+struct Visit {
+    each: fn(&u32),
+    boxed: Box<dyn Fn(&u32)>,
 }
 
 #[warrant(pure)]
-fn passes_a_generic<F: Fn(&u32)>(ids: &[u32], f: F) {
-    ids.iter().for_each(f);
+fn passes_a_pointer(ids: &[u32], visit: &Visit) {
+    ids.iter().for_each(visit.each);
+}
+
+#[warrant(pure)]
+fn passes_a_boxed(ids: &[u32], visit: &Visit) {
+    ids.iter().for_each(&visit.boxed);
 }
 
 // Under `effects(...)` alone the same call is a warning naming that claim.
 #[warrant(effects(db_write))]
-fn writer_passes_a_pointer(ids: &[u32], f: fn(&u32)) {
-    ids.iter().for_each(f);
+fn writer_passes_a_pointer(ids: &[u32], visit: &Visit) {
+    ids.iter().for_each(visit.each);
 }
 
 // Ambient effects: the environment, the console and the clock each have a
@@ -239,9 +246,13 @@ fn main() {
     asserted_but_connects("x");
     pure_but_passes_a_writer(&[1]);
     let _ = pure_but_passes_an_undeclared_function(&[1]);
-    passes_a_pointer(&[1], |_| {});
-    passes_a_generic(&[1], |_| {});
-    writer_passes_a_pointer(&[1], |_| {});
+    let visit = Visit {
+        each: |_| {},
+        boxed: Box::new(|_| {}),
+    };
+    passes_a_pointer(&[1], &visit);
+    passes_a_boxed(&[1], &visit);
+    writer_passes_a_pointer(&[1], &visit);
     let _ = reads_the_environment();
     prints(1);
     writes_to_stderr_twice(1);

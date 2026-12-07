@@ -112,18 +112,18 @@ LL |     undeclared(x)
    = help: otherwise, if `step_unknown_twice` can't keep these claims, weaken them: write `assert(deterministic)` instead of `deterministic` if it is deterministic all the same (nothing will check it), or drop `deterministic`; and declare the `effects(...)` it has instead of `pure`
 
 error: `apply` is declared `deterministic` and `pure` but calls a function value of type `fn(i64) -> i64`, whose effects are unknown
-  --> $DIR/det_fail.rs:84:5
+  --> $DIR/det_fail.rs:89:5
    |
-LL |     f(x)
-   |     ^^^^
+LL |     (step.f)(x)
+   |     ^^^^^^^^^^^
    |
-   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
+   = note: only calls to a named function or method, to a closure written in the same function, or to one of the function's own parameters (a callback, which its callers answer for where they pass it) can be checked; a function value read from a field, returned by a call or bound by a pattern could be any function
    = note: `deterministic` and `pure` are checked against every call in the body, so a call with unknown claims leaves them unverified
-   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unverified` here
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or take the function value as a parameter so that callers answer for it, or, once you have checked every function this can be, allow `warrant_unverified` here
    = help: otherwise, if `apply` can't keep these claims, weaken them: write `assert(deterministic)` instead of `deterministic` if it is deterministic all the same (nothing will check it), or drop `deterministic`; and declare the `effects(...)` it has instead of `pure`
 
 error: `level_size` is declared `deterministic` but calls `load_level`, which has effect `fs`
-  --> $DIR/det_fail.rs:91:5
+  --> $DIR/det_fail.rs:96:5
    |
 LL |     load_level(name).len()
    |     ^^^^^^^^^^^^^^^^
@@ -137,7 +137,7 @@ LL | fn load_level(name: &str) -> Vec<u8> {
    = note: `#[deny(warrant_effects)]` on by default
 
 error: `halve_strictly` calls `checked_halve`, which has effect `may_panic` that `halve_strictly` does not declare
-  --> $DIR/det_fail.rs:98:5
+  --> $DIR/det_fail.rs:103:5
    |
 LL |     checked_halve(x)
    |     ^^^^^^^^^^^^^^^^
@@ -149,7 +149,7 @@ LL | fn checked_halve(x: i64) -> i64 {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `halve_strictly` is declared `deterministic` but calls `checked_halve`, which is not
-  --> $DIR/det_fail.rs:98:5
+  --> $DIR/det_fail.rs:103:5
    |
 LL |     checked_halve(x)
    |     ^^^^^^^^^^^^^^^^
@@ -164,7 +164,7 @@ LL | fn checked_halve(x: i64) -> i64 {
    = help: if `halve_strictly` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `parse_strictly` calls `std::result::Result::unwrap`, which has effect `may_panic` that `parse_strictly` does not declare
-  --> $DIR/det_fail.rs:104:5
+  --> $DIR/det_fail.rs:109:5
    |
 LL |     text.parse().unwrap()
    |     ^^^^^^^^^^^^^^^^^^^^^
@@ -172,7 +172,7 @@ LL |     text.parse().unwrap()
    = note: the claims on `std::result::Result::unwrap` come from the built-in table: `"std::result::Result::unwrap" = "deterministic, effects(may_panic)"`
 
 error: `wobble` is declared `deterministic` but calls `f64::sin`, which is not
-  --> $DIR/det_fail.rs:113:5
+  --> $DIR/det_fail.rs:118:5
    |
 LL |     (x * 2.0).sin()
    |     ^^^^^^^^^^^^^^^
@@ -186,7 +186,7 @@ LL |     (x * 2.0).sin()
    = help: if `wobble` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `float_family` is declared `deterministic` but calls `f64::max`, which is not
-  --> $DIR/det_fail.rs:120:5
+  --> $DIR/det_fail.rs:125:5
    |
 LL |     x.powi(2).to_degrees().max(0.0)
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -200,7 +200,7 @@ LL |     x.powi(2).to_degrees().max(0.0)
    = help: if `float_family` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `float_family` is declared `deterministic` but calls `f64::to_degrees`, which is not
-  --> $DIR/det_fail.rs:120:5
+  --> $DIR/det_fail.rs:125:5
    |
 LL |     x.powi(2).to_degrees().max(0.0)
    |     ^^^^^^^^^^^^^^^^^^^^^^
@@ -214,7 +214,7 @@ LL |     x.powi(2).to_degrees().max(0.0)
    = help: if `float_family` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `float_family` is declared `deterministic` but calls `f64::powi`, which is not
-  --> $DIR/det_fail.rs:120:5
+  --> $DIR/det_fail.rs:125:5
    |
 LL |     x.powi(2).to_degrees().max(0.0)
    |     ^^^^^^^^^
@@ -228,7 +228,7 @@ LL |     x.powi(2).to_degrees().max(0.0)
    = help: if `float_family` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `float_to_owned` is declared `deterministic` but calls `f64::to_owned`, which is not
-  --> $DIR/det_fail.rs:129:5
+  --> $DIR/det_fail.rs:134:5
    |
 LL |     x.to_owned()
    |     ^^^^^^^^^^^^
@@ -242,7 +242,7 @@ LL |     x.to_owned()
    = help: if `float_to_owned` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `prune` is declared `deterministic` but calls `std::collections::HashMap::retain`, which is not
-  --> $DIR/det_fail.rs:137:5
+  --> $DIR/det_fail.rs:142:5
    |
 LL |     scores.retain(|_, score| *score > 0);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -256,7 +256,7 @@ LL |     scores.retain(|_, score| *score > 0);
    = help: if `prune` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `prune` is declared `deterministic` but calls `std::collections::HashMap::drain`, which is not
-  --> $DIR/det_fail.rs:138:19
+  --> $DIR/det_fail.rs:143:19
    |
 LL |     let drained = scores.drain().count();
    |                   ^^^^^^^^^^^^^^
@@ -270,7 +270,7 @@ LL |     let drained = scores.drain().count();
    = help: if `prune` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `prune` is declared `deterministic` but calls `std::collections::HashSet::union`, which is not
-  --> $DIR/det_fail.rs:139:15
+  --> $DIR/det_fail.rs:144:15
    |
 LL |     drained + a.union(b).count()
    |               ^^^^^^^^^^
@@ -284,7 +284,7 @@ LL |     drained + a.union(b).count()
    = help: if `prune` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `sharing` is declared `deterministic` but calls `std::sync::Arc::strong_count`, which is not
-  --> $DIR/det_fail.rs:145:5
+  --> $DIR/det_fail.rs:150:5
    |
 LL |     Arc::strong_count(shared) + cell.as_ptr() as usize
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -298,7 +298,7 @@ LL |     Arc::strong_count(shared) + cell.as_ptr() as usize
    = help: if `sharing` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `sharing` is declared `deterministic` but calls `std::cell::Cell::as_ptr`, which is not
-  --> $DIR/det_fail.rs:145:33
+  --> $DIR/det_fail.rs:150:33
    |
 LL |     Arc::strong_count(shared) + cell.as_ptr() as usize
    |                                 ^^^^^^^^^^^^^
@@ -312,7 +312,7 @@ LL |     Arc::strong_count(shared) + cell.as_ptr() as usize
    = help: if `sharing` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `std::fmt::format`, which is not
-  --> $DIR/det_fail.rs:153:16
+  --> $DIR/det_fail.rs:158:16
    |
 LL |     let name = format!("{id}");
    |                ^^^^^^^^^^^^^^^
@@ -327,7 +327,7 @@ LL |     let name = format!("{id}");
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `std::path::Path::join`, which is not
-  --> $DIR/det_fail.rs:154:16
+  --> $DIR/det_fail.rs:159:16
    |
 LL |     let full = dir.join(&name);
    |                ^^^^^^^^^^^^^^^
@@ -341,7 +341,7 @@ LL |     let full = dir.join(&name);
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `std::path::Path::components`, which is not
-  --> $DIR/det_fail.rs:157:9
+  --> $DIR/det_fail.rs:162:9
    |
 LL |         full.components().count() + std::mem::size_of::<usize>(),
    |         ^^^^^^^^^^^^^^^^^
@@ -355,7 +355,7 @@ LL |         full.components().count() + std::mem::size_of::<usize>(),
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `std::mem::size_of`, which is not
-  --> $DIR/det_fail.rs:157:37
+  --> $DIR/det_fail.rs:162:37
    |
 LL |         full.components().count() + std::mem::size_of::<usize>(),
    |                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -369,7 +369,7 @@ LL |         full.components().count() + std::mem::size_of::<usize>(),
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 warning: `sorted_scores` calls `undeclared`, which has no `#[warrant]` claim, so the claim `assert(deterministic)` on `sorted_scores` is not fully checked
-  --> $DIR/det_fail.rs:167:13
+  --> $DIR/det_fail.rs:172:13
    |
 LL |     let _ = undeclared(values[0]);
    |             ^^^^^^^^^^^^^^^^^^^^^
@@ -378,7 +378,7 @@ LL |     let _ = undeclared(values[0]);
    = note: `#[warn(warrant_unknown_callee)]` on by default
 
 error: `sorted_scores` calls `std::option::Option::unwrap`, which has effect `may_panic` that `sorted_scores` does not declare
-  --> $DIR/det_fail.rs:168:5
+  --> $DIR/det_fail.rs:173:5
    |
 LL |     values.first().copied().unwrap();
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -386,7 +386,7 @@ LL |     values.first().copied().unwrap();
    = note: the claims on `std::option::Option::unwrap` come from the built-in table: `"std::option::Option::unwrap" = "deterministic, effects(may_panic)"`
 
 error: `sorted_unknown` is declared `pure` but calls `undeclared`, which has no `#[warrant]` claim
-  --> $DIR/det_fail.rs:175:5
+  --> $DIR/det_fail.rs:180:5
    |
 LL |     undeclared(x)
    |     ^^^^^^^^^^^^^
@@ -396,13 +396,13 @@ LL |     undeclared(x)
    = help: otherwise, if `sorted_unknown` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `<Halve as Rule>::apply` implements `Rule::apply`, which is `deterministic`, but is not declared `deterministic` itself
-  --> $DIR/det_fail.rs:190:5
+  --> $DIR/det_fail.rs:195:5
    |
 LL |     fn apply(&self, x: i64) -> i64 {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `Rule::apply` is declared here
-  --> $DIR/det_fail.rs:180:5
+  --> $DIR/det_fail.rs:185:5
    |
 LL |     fn apply(&self, x: i64) -> i64;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -412,13 +412,13 @@ LL |     fn apply(&self, x: i64) -> i64;
    = help: if `<Halve as Rule>::apply` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it); otherwise it breaks the promise callers of `Rule::apply` rely on
 
 error: `<Unannotated as Rule>::apply` implements `Rule::apply`, which is `deterministic`, but calls `halve`, which is not
-  --> $DIR/det_fail.rs:198:9
+  --> $DIR/det_fail.rs:203:9
    |
 LL |         halve(x)
    |         ^^^^^^^^
    |
 note: `<Unannotated as Rule>::apply` has no `#[warrant]` of its own, so it is held to the claims on `Rule::apply`, the trait method it implements: calls through the trait were checked against them
-  --> $DIR/det_fail.rs:180:5
+  --> $DIR/det_fail.rs:185:5
    |
 LL |     fn apply(&self, x: i64) -> i64;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -433,13 +433,13 @@ LL | fn halve(x: i64) -> i64 {
    = help: if `<Unannotated as Rule>::apply` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
 
 error: `<Loader as Rule>::apply` declares effect `fs`, but implements `Rule::apply`, which is `deterministic`
-  --> $DIR/det_fail.rs:205:5
+  --> $DIR/det_fail.rs:210:5
    |
 LL |     fn apply(&self, x: i64) -> i64 {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `Rule::apply` is declared here
-  --> $DIR/det_fail.rs:180:5
+  --> $DIR/det_fail.rs:185:5
    |
 LL |     fn apply(&self, x: i64) -> i64;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -448,13 +448,13 @@ LL |     fn apply(&self, x: i64) -> i64;
    = help: move the effect out of this implementation (an inherent method can have a claim of its own), or widen the claim on `Rule::apply`; every caller through the trait must then declare it
 
 warning: `<Score as std::clone::Clone>::clone` has no `#[warrant]` claim, and does more than the claims the table gives `std::clone::Clone::clone`
-  --> $DIR/det_fail.rs:218:5
+  --> $DIR/det_fail.rs:223:5
    |
 LL |     fn clone(&self) -> Self {
    |     ^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `halve`, which is not `deterministic`
-  --> $DIR/det_fail.rs:219:15
+  --> $DIR/det_fail.rs:224:15
    |
 LL |         Score(halve(self.0) * 2)
    |               ^^^^^^^^^^^^^
@@ -464,13 +464,13 @@ LL |         Score(halve(self.0) * 2)
    = note: `#[warn(warrant_impl_exceeds_default)]` on by default
 
 warning: `<Meters as std::ops::Add>::add` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Add::add`
-  --> $DIR/det_fail.rs:231:5
+  --> $DIR/det_fail.rs:236:5
    |
 LL |     fn add(self, other: Meters) -> Meters {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `halve`, which is not `deterministic`
-  --> $DIR/det_fail.rs:232:16
+  --> $DIR/det_fail.rs:237:16
    |
 LL |         Meters(halve(self.0) + other.0)
    |                ^^^^^^^^^^^^^
@@ -479,7 +479,7 @@ LL |         Meters(halve(self.0) + other.0)
    = help: declare what `<Meters as std::ops::Add>::add` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 warning: `<Config as std::clone::Clone>::clone` has no `#[warrant]` claim, and does more than the claims the table gives `std::clone::Clone::clone`
-  --> $DIR/det_fail.rs:240:10
+  --> $DIR/det_fail.rs:245:10
    |
 LL | #[derive(Clone)]
    |          ^^^^^
@@ -490,18 +490,18 @@ LL | #[derive(Clone)]
    = help: `<Config as std::clone::Clone>::clone` is derived, so it can't carry a claim; implement the trait by hand with a `#[warrant(...)]` claim to give it one
 
 warning: `<Config as std::default::Default>::default` has no `#[warrant]` claim, and does more than the claims the table gives `std::default::Default::default`
-  --> $DIR/det_fail.rs:246:5
+  --> $DIR/det_fail.rs:251:5
    |
 LL |     fn default() -> Config {
    |     ^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `std::sync::OnceLock::set`, which is not `deterministic`
-  --> $DIR/det_fail.rs:248:17
+  --> $DIR/det_fail.rs:253:17
    |
 LL |         let _ = cached.set(halve(4) as u32);
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note: here it calls `halve`, which is not `deterministic`
-  --> $DIR/det_fail.rs:248:28
+  --> $DIR/det_fail.rs:253:28
    |
 LL |         let _ = cached.set(halve(4) as u32);
    |                            ^^^^^^^^
@@ -510,7 +510,7 @@ LL |         let _ = cached.set(halve(4) as u32);
    = help: declare what `<Config as std::default::Default>::default` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 error: `rescore` is declared `deterministic` but calls `<Score as std::clone::Clone>::clone`, which is not
-  --> $DIR/det_fail.rs:256:6
+  --> $DIR/det_fail.rs:261:6
    |
 LL |     (score.clone(), a + b, config.clone())
    |      ^^^^^^^^^^^^^
@@ -523,7 +523,7 @@ LL |     (score.clone(), a + b, config.clone())
    = help: if `rescore` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `rescore` is declared `deterministic` but calls `<Meters as std::ops::Add>::add`, which is not
-  --> $DIR/det_fail.rs:256:21
+  --> $DIR/det_fail.rs:261:21
    |
 LL |     (score.clone(), a + b, config.clone())
    |                     ^^^^^
@@ -536,7 +536,7 @@ LL |     (score.clone(), a + b, config.clone())
    = help: if `rescore` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `rescore` is declared `deterministic` but calls `<Config as std::clone::Clone>::clone`, which is not
-  --> $DIR/det_fail.rs:256:28
+  --> $DIR/det_fail.rs:261:28
    |
 LL |     (score.clone(), a + b, config.clone())
    |                            ^^^^^^^^^^^^^^
@@ -549,7 +549,7 @@ LL |     (score.clone(), a + b, config.clone())
    = help: if `rescore` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `fresh_config` is declared `deterministic` but calls `<Config as std::default::Default>::default`, which is not
-  --> $DIR/det_fail.rs:261:5
+  --> $DIR/det_fail.rs:266:5
    |
 LL |     Config::default()
    |     ^^^^^^^^^^^^^^^^^

@@ -1,61 +1,17 @@
-error: `calls_a_pointer` is declared `pure` but calls a function value of type `fn(u32)`, whose effects are unknown
-  --> $DIR/calls_fail.rs:16:5
-   |
-LL |     f(id);
-   |     ^^^^^
-   |
-   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unverified` here
-   = help: otherwise, if `calls_a_pointer` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
-   = note: `#[deny(warrant_unverified)]` on by default
-
-error: `calls_a_generic` is declared `pure` but calls a function value of type `F`, whose effects are unknown
-  --> $DIR/calls_fail.rs:21:5
-   |
-LL |     f(1);
-   |     ^^^^
-   |
-   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unverified` here
-   = help: otherwise, if `calls_a_generic` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
-
-error: `calls_impl_fn` is declared `pure` but calls a function value of type `impl FnOnce(u32)`, whose effects are unknown
-  --> $DIR/calls_fail.rs:26:5
-   |
-LL |     f(1);
-   |     ^^^^
-   |
-   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unverified` here
-   = help: otherwise, if `calls_impl_fn` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
-
-error: `calls_dyn` is declared `pure` but calls a function value of type `&dyn std::ops::Fn(u32)`, whose effects are unknown
-  --> $DIR/calls_fail.rs:31:5
-   |
-LL |     f(1);
-   |     ^^^^
-   |
-   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unverified` here
-   = help: otherwise, if `calls_dyn` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
-
 error: `Hooks::fire` is declared `pure` but calls a function value of type `std::boxed::Box<dyn std::ops::Fn(u32)>`, whose effects are unknown
-  --> $DIR/calls_fail.rs:41:9
+  --> $DIR/calls_fail.rs:24:9
    |
 LL |         (self.on_save)(id);
    |         ^^^^^^^^^^^^^^^^^^
    |
-   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
+   = note: only calls to a named function or method, to a closure written in the same function, or to one of the function's own parameters (a callback, which its callers answer for where they pass it) can be checked; a function value read from a field, returned by a call or bound by a pattern could be any function
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unverified` here
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or take the function value as a parameter so that callers answer for it, or, once you have checked every function this can be, allow `warrant_unverified` here
    = help: otherwise, if `Hooks::fire` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = note: `#[deny(warrant_unverified)]` on by default
 
 error: `calls_a_returned_closure` is declared `pure` but calls `make_saver`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:51:13
+  --> $DIR/calls_fail.rs:34:13
    |
 LL |     let f = make_saver();
    |             ^^^^^^^^^^^^
@@ -65,18 +21,18 @@ LL |     let f = make_saver();
    = help: otherwise, if `calls_a_returned_closure` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `calls_a_returned_closure` is declared `pure` but calls a function value of type `impl Fn(u32)`, whose effects are unknown
-  --> $DIR/calls_fail.rs:52:5
+  --> $DIR/calls_fail.rs:35:5
    |
 LL |     f(1);
    |     ^^^^
    |
-   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
+   = note: only calls to a named function or method, to a closure written in the same function, or to one of the function's own parameters (a callback, which its callers answer for where they pass it) can be checked; a function value read from a field, returned by a call or bound by a pattern could be any function
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unverified` here
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or take the function value as a parameter so that callers answer for it, or, once you have checked every function this can be, allow `warrant_unverified` here
    = help: otherwise, if `calls_a_returned_closure` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `calls_a_named_function_through_a_local` is declared `pure` but calls `save`, which has effect `db_write`
-  --> $DIR/calls_fail.rs:59:5
+  --> $DIR/calls_fail.rs:42:5
    |
 LL |     f(1);
    |     ^^^^
@@ -88,19 +44,8 @@ LL | fn save(id: u32) {
    | ^^^^^^^^^^^^^^^^
    = note: `#[deny(warrant_effects)]` on by default
 
-error: `apply` is declared `pure` but calls a function value of type `fn(u32)`, whose effects are unknown
-  --> $DIR/calls_fail.rs:66:5
-   |
-LL |     f(id);
-   |     ^^^^^
-   |
-   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unverified` here
-   = help: otherwise, if `apply` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
-
 error: `saves_in_for_each` is declared `pure` but calls `save`, which has effect `db_write`
-  --> $DIR/calls_fail.rs:78:30
+  --> $DIR/calls_fail.rs:49:30
    |
 LL |     ids.iter().for_each(|id| save(*id));
    |                              ^^^^^^^^^
@@ -112,7 +57,7 @@ LL | fn save(id: u32) {
    | ^^^^^^^^^^^^^^^^
 
 error: `saves_in_map` is declared `pure` but calls `save`, which has effect `db_write`
-  --> $DIR/calls_fail.rs:83:25
+  --> $DIR/calls_fail.rs:54:25
    |
 LL |     ids.iter().map(|id| save(*id)).collect()
    |                         ^^^^^^^^^
@@ -124,7 +69,7 @@ LL | fn save(id: u32) {
    | ^^^^^^^^^^^^^^^^
 
 error: `saves_through_a_local_macro` is declared `pure` but calls `save`, which has effect `db_write`
-  --> $DIR/calls_fail.rs:92:9
+  --> $DIR/calls_fail.rs:63:9
    |
 LL | macro_rules! persist {
 LL |     ($id:expr) => {
@@ -141,7 +86,7 @@ LL | fn save(id: u32) {
    | ^^^^^^^^^^^^^^^^
 
 error: `saves_inside_vec` is declared `pure` but calls `save`, which has effect `db_write`
-  --> $DIR/calls_fail.rs:105:10
+  --> $DIR/calls_fail.rs:76:10
    |
 LL |     vec![save(id)]
    |          ^^^^^^^^
@@ -153,7 +98,7 @@ LL | fn save(id: u32) {
    | ^^^^^^^^^^^^^^^^
 
 error: `saves_twice_inside_vec` is declared `pure` but calls `save`, which has effect `db_write`
-  --> $DIR/calls_fail.rs:112:5
+  --> $DIR/calls_fail.rs:83:5
    |
 LL |     vec![save(id), save(id + 1)]
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -166,7 +111,7 @@ LL | fn save(id: u32) {
    = note: this macro call also calls `save`, which has effect `db_write` too
 
 error: `calls_ffi` is declared `pure` but calls `abs`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:123:14
+  --> $DIR/calls_fail.rs:94:14
    |
 LL |     unsafe { abs(x) }
    |              ^^^^^^
@@ -176,7 +121,7 @@ LL |     unsafe { abs(x) }
    = help: otherwise, if `calls_ffi` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `saves_async` is declared `pure` but calls `save`, which has effect `db_write`
-  --> $DIR/calls_fail.rs:132:5
+  --> $DIR/calls_fail.rs:103:5
    |
 LL |     save(id);
    |     ^^^^^^^^
@@ -188,19 +133,19 @@ LL | fn save(id: u32) {
    | ^^^^^^^^^^^^^^^^
 
 error: `awaits_a_writer` is declared `pure` but calls `save_later`, which has effect `db_write`
-  --> $DIR/calls_fail.rs:143:5
+  --> $DIR/calls_fail.rs:114:5
    |
 LL |     save_later(1).await;
    |     ^^^^^^^^^^^^^
    |
 note: `save_later` is declared here
-  --> $DIR/calls_fail.rs:137:1
+  --> $DIR/calls_fail.rs:108:1
    |
 LL | async fn save_later(id: u32) {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `awaits_a_generic` is declared `pure` but awaits a future of type `F`, whose effects are unknown
-  --> $DIR/calls_fail.rs:149:12
+  --> $DIR/calls_fail.rs:120:12
    |
 LL |     future.await;
    |            ^^^^^
@@ -211,7 +156,7 @@ LL |     future.await;
    = help: otherwise, if `awaits_a_generic` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `awaits_a_boxed` is declared `pure` but awaits a future of type `std::pin::Pin<std::boxed::Box<dyn std::future::Future<Output = ()>>>`, whose effects are unknown
-  --> $DIR/calls_fail.rs:154:12
+  --> $DIR/calls_fail.rs:125:12
    |
 LL |     future.await;
    |            ^^^^^
@@ -221,18 +166,18 @@ LL |     future.await;
    = help: await the call that makes the future in this function, or, once you have checked every future this can be, allow `warrant_unverified` here
    = help: otherwise, if `awaits_a_boxed` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
-warning: `writer_calls_a_pointer` calls a function value of type `fn(u32)`, whose effects are unknown, so the claim `effects(db_write)` on `writer_calls_a_pointer` is not fully checked
-  --> $DIR/calls_fail.rs:163:5
+warning: `writer_fires` calls a function value of type `std::boxed::Box<dyn std::ops::Fn(u32)>`, whose effects are unknown, so the claim `effects(db_write)` on `writer_fires` is not fully checked
+  --> $DIR/calls_fail.rs:134:5
    |
-LL |     f(id);
-   |     ^^^^^
+LL |     (hooks.on_save)(id);
+   |     ^^^^^^^^^^^^^^^^^^^
    |
-   = note: only calls to a named function or method, or to a closure written in the same function, can be checked; a function pointer, `dyn Fn`, generic `F: Fn` or closure made elsewhere could be any function
-   = help: call a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unknown_callee` here
+   = note: only calls to a named function or method, to a closure written in the same function, or to one of the function's own parameters (a callback, which its callers answer for where they pass it) can be checked; a function value read from a field, returned by a call or bound by a pattern could be any function
+   = help: call a function with a `#[warrant(...)]` claim by name instead, or take the function value as a parameter so that callers answer for it, or, once you have checked every function this can be, allow `warrant_unknown_callee` here
    = note: `#[warn(warrant_unknown_callee)]` on by default
 
 warning: `writer_awaits_a_generic` awaits a future of type `F`, whose effects are unknown, so the claim `effects(db_write)` on `writer_awaits_a_generic` is not fully checked
-  --> $DIR/calls_fail.rs:168:12
+  --> $DIR/calls_fail.rs:139:12
    |
 LL |     future.await;
    |            ^^^^^
@@ -241,7 +186,7 @@ LL |     future.await;
    = help: await the call that makes the future in this function, or, once you have checked every future this can be, allow `warrant_unknown_callee` here
 
 error: `unknown_in_a_closure` is declared `pure` but calls `unannotated`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:187:25
+  --> $DIR/calls_fail.rs:158:25
    |
 LL |     ids.iter().map(|id| unannotated(*id)).collect()
    |                         ^^^^^^^^^^^^^^^^
@@ -251,7 +196,7 @@ LL |     ids.iter().map(|id| unannotated(*id)).collect()
    = help: otherwise, if `unknown_in_a_closure` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `unknown_through_a_local_macro` is declared `pure` but calls `unannotated`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:181:9
+  --> $DIR/calls_fail.rs:152:9
    |
 LL | macro_rules! look_up {
 LL |     ($id:expr) => {
@@ -266,7 +211,7 @@ LL |     look_up!(id)
    = help: otherwise, if `unknown_through_a_local_macro` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `unknown_inside_vec` is declared `pure` but calls `unannotated`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:197:10
+  --> $DIR/calls_fail.rs:168:10
    |
 LL |     vec![unannotated(id)]
    |          ^^^^^^^^^^^^^^^
@@ -276,7 +221,7 @@ LL |     vec![unannotated(id)]
    = help: otherwise, if `unknown_inside_vec` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `unknown_in_async` is declared `pure` but calls `unannotated`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:202:13
+  --> $DIR/calls_fail.rs:173:13
    |
 LL |     async { unannotated(id) }.await
    |             ^^^^^^^^^^^^^^^
@@ -285,5 +230,5 @@ LL |     async { unannotated(id) }.await
    = help: add a `#[warrant(...)]` claim to `unannotated`
    = help: otherwise, if `unknown_in_async` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
-error: aborting due to 23 previous errors; 2 warnings emitted
+error: aborting due to 18 previous errors; 2 warnings emitted
 

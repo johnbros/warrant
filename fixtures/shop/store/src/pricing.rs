@@ -35,3 +35,12 @@ pub fn format_price(cents: u32) -> String {
 pub fn sales_tax(cents: u32) -> u32 {
     cents / 20
 }
+
+/// Calls `f` with the price of each order line. Its claim covers what it
+/// does apart from `f`: whoever passes `f` answers for it (#22).
+#[warrant(pure, deterministic)]
+pub fn each_line_price<F: FnMut(u32)>(lines: &[(u32, u32)], mut f: F) {
+    for &(cents, quantity) in lines {
+        f(line_price(cents, quantity));
+    }
+}

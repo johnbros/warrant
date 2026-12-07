@@ -78,10 +78,15 @@ fn step_unknown_twice(x: i64) -> i64 {
     undeclared(x)
 }
 
-// So does a call through a function value.
+// So does a call through a function value the lint can't name (one read
+// from a field; a parameter would be a callback, see `callbacks_*.rs`).
+struct Step {
+    f: fn(i64) -> i64,
+}
+
 #[warrant(pure, deterministic)]
-fn apply(f: fn(i64) -> i64, x: i64) -> i64 {
-    f(x)
+fn apply(step: &Step, x: i64) -> i64 {
+    (step.f)(x)
 }
 
 // An effect a `deterministic` function can't have is reported once, as an
@@ -271,7 +276,7 @@ fn main() {
     let _ = step_all(&[1, 2]);
     let _ = step_unknown(1);
     let _ = step_unknown_twice(1);
-    let _ = apply(halve, 1);
+    let _ = apply(&Step { f: halve }, 1);
     let _ = level_size("a");
     let _ = halve_strictly(2);
     let _ = parse_strictly("2");

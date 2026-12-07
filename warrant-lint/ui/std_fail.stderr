@@ -100,39 +100,39 @@ LL |     ids.iter().map(undeclared).collect()
    = note: `#[deny(warrant_unverified)]` on by default
 
 error: `passes_a_pointer` is declared `pure` but passes a function value to `std::iter::Iterator::for_each`, which may call it
-  --> $DIR/std_fail.rs:76:25
+  --> $DIR/std_fail.rs:83:25
    |
-LL |     ids.iter().for_each(f);
-   |                         ^
+LL |     ids.iter().for_each(visit.each);
+   |                         ^^^^^^^^^^
    |
    = note: what the function value does is unknown, so this call cannot be checked; the claims on `std::iter::Iterator::for_each` don't cover what it is given
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
    = help: pass a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unverified` here
    = help: otherwise, if `passes_a_pointer` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
-error: `passes_a_generic` is declared `pure` but passes a function value to `std::iter::Iterator::for_each`, which may call it
-  --> $DIR/std_fail.rs:81:25
+error: `passes_a_boxed` is declared `pure` but passes a function value to `std::iter::Iterator::for_each`, which may call it
+  --> $DIR/std_fail.rs:88:25
    |
-LL |     ids.iter().for_each(f);
-   |                         ^
+LL |     ids.iter().for_each(&visit.boxed);
+   |                         ^^^^^^^^^^^^
    |
    = note: what the function value does is unknown, so this call cannot be checked; the claims on `std::iter::Iterator::for_each` don't cover what it is given
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
    = help: pass a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unverified` here
-   = help: otherwise, if `passes_a_generic` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = help: otherwise, if `passes_a_boxed` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 warning: `writer_passes_a_pointer` passes a function value to `std::iter::Iterator::for_each`, which may call it, so the claim `effects(db_write)` on `writer_passes_a_pointer` is not fully checked
-  --> $DIR/std_fail.rs:87:25
+  --> $DIR/std_fail.rs:94:25
    |
-LL |     ids.iter().for_each(f);
-   |                         ^
+LL |     ids.iter().for_each(visit.each);
+   |                         ^^^^^^^^^^
    |
    = note: what the function value does is unknown, so this call cannot be checked; the claims on `std::iter::Iterator::for_each` don't cover what it is given
    = help: pass a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unknown_callee` here
    = note: `#[warn(warrant_unknown_callee)]` on by default
 
 error: `reads_the_environment` is declared `pure` but calls `std::env::var`, which has effect `env`
-  --> $DIR/std_fail.rs:94:5
+  --> $DIR/std_fail.rs:101:5
    |
 LL |     std::env::var("HOME").ok()
    |     ^^^^^^^^^^^^^^^^^^^^^
@@ -140,7 +140,7 @@ LL |     std::env::var("HOME").ok()
    = note: the claims on `std::env::var` come from the built-in table: `"std::env::*" = "effects(env)"`
 
 error: `prints` is declared `pure` but calls `std::io::_print`, which has effect `console`
-  --> $DIR/std_fail.rs:99:5
+  --> $DIR/std_fail.rs:106:5
    |
 LL |     println!("{n}");
    |     ^^^^^^^^^^^^^^^
@@ -148,7 +148,7 @@ LL |     println!("{n}");
    = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
 
 error: `writes_to_stderr_twice` is declared `pure` but calls `std::io::Stderr::write_fmt`, which has effect `console`
-  --> $DIR/std_fail.rs:107:13
+  --> $DIR/std_fail.rs:114:13
    |
 LL |     let _ = writeln!(std::io::stderr(), "{n}");
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -157,7 +157,7 @@ LL |     let _ = writeln!(std::io::stderr(), "{n}");
    = note: this macro call also calls `std::io::stderr`, which has effect `console` too
 
 error: `writes_to_stderr_twice` is declared `pure` but calls `std::io::Stderr::write_fmt`, which has effect `console`
-  --> $DIR/std_fail.rs:108:13
+  --> $DIR/std_fail.rs:115:13
    |
 LL |     let _ = writeln!(std::io::stderr(), "{}", n + 1);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -166,7 +166,7 @@ LL |     let _ = writeln!(std::io::stderr(), "{}", n + 1);
    = note: this macro call also calls `std::io::stderr`, which has effect `console` too
 
 error: `flushes` is declared `pure` but calls `std::io::Stdout::flush`, which has effect `console`
-  --> $DIR/std_fail.rs:113:13
+  --> $DIR/std_fail.rs:120:13
    |
 LL |     let _ = out.flush();
    |             ^^^^^^^^^^^
@@ -174,7 +174,7 @@ LL |     let _ = out.flush();
    = note: the claims on `std::io::Stdout::flush` come from the built-in table: `"std::io::Stdout::*" = "effects(console)"`
 
 error: `reads_the_clock` is declared `pure` but calls `std::time::Instant::now`, which has effect `clock`
-  --> $DIR/std_fail.rs:118:5
+  --> $DIR/std_fail.rs:125:5
    |
 LL |     std::time::Instant::now()
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -182,7 +182,7 @@ LL |     std::time::Instant::now()
    = note: the claims on `std::time::Instant::now` come from the built-in table: `"std::time::Instant::now" = "effects(clock)"`
 
 error: `prints_from_a_thread` is declared `pure` but calls `std::io::_print`, which has effect `console`
-  --> $DIR/std_fail.rs:124:40
+  --> $DIR/std_fail.rs:131:40
    |
 LL |     let _ = std::thread::spawn(move || println!("{n}"));
    |                                        ^^^^^^^^^^^^^^^
@@ -190,7 +190,7 @@ LL |     let _ = std::thread::spawn(move || println!("{n}"));
    = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
 
 error: `idempotent_but_spawns` is declared `idempotent` but calls `std::process::Command::status`, which is not
-  --> $DIR/std_fail.rs:130:5
+  --> $DIR/std_fail.rs:137:5
    |
 LL | /     std::process::Command::new(program)
 LL | |         .status()
@@ -201,7 +201,7 @@ LL | |         .status()
    = help: if `idempotent_but_spawns` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
 error: `pure_but_locks` is declared `pure` but calls `std::sync::Mutex::lock`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:142:26
+  --> $DIR/std_fail.rs:149:26
    |
 LL |     if let Ok(mut ids) = ids.lock() {
    |                          ^^^^^^^^^^
@@ -209,7 +209,7 @@ LL |     if let Ok(mut ids) = ids.lock() {
    = note: the claims on `std::sync::Mutex::lock` come from the built-in table: `"std::sync::Mutex::lock" = "effects(may_panic)"`
 
 error: `pure_but_locks` is declared `pure` but calls `std::cell::RefCell::borrow_mut`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:143:19
+  --> $DIR/std_fail.rs:150:19
    |
 LL |         ids.push(*cache.borrow_mut());
    |                   ^^^^^^^^^^^^^^^^^^
@@ -217,7 +217,7 @@ LL |         ids.push(*cache.borrow_mut());
    = note: the claims on `std::cell::RefCell::borrow_mut` come from the built-in table: `"std::cell::RefCell::borrow_mut" = "deterministic, effects(may_panic)"`
 
 error: `builds_a_hash_map` is declared `pure` but calls `std::collections::HashMap::new`, which has no `#[warrant]` claim or table entry
-  --> $DIR/std_fail.rs:153:5
+  --> $DIR/std_fail.rs:160:5
    |
 LL |     std::collections::HashMap::new()
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -229,7 +229,7 @@ LL |     std::collections::HashMap::new()
    = help: otherwise, if `builds_a_hash_map` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `hashes` is declared `deterministic` and `pure` but calls `std::hash::DefaultHasher::new`, which has no `#[warrant]` claim or table entry
-  --> $DIR/std_fail.rs:162:22
+  --> $DIR/std_fail.rs:169:22
    |
 LL |     let mut hasher = std::hash::DefaultHasher::new();
    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -244,7 +244,7 @@ LL |     let mut hasher = std::hash::DefaultHasher::new();
    = help: otherwise, if `hashes` can't keep these claims, weaken them: write `assert(deterministic)` instead of `deterministic` if it is deterministic all the same (nothing will check it), or drop `deterministic`; and declare the `effects(...)` it has instead of `pure`
 
 error: `hashes` is declared `deterministic` and `pure` but calls `std::hash::Hasher::write`, which has no `#[warrant]` claim or table entry
-  --> $DIR/std_fail.rs:163:5
+  --> $DIR/std_fail.rs:170:5
    |
 LL |     hasher.write(a);
    |     ^^^^^^^^^^^^^^^
@@ -258,7 +258,7 @@ LL |     hasher.write(a);
    = help: otherwise, if `hashes` can't keep these claims, weaken them: write `assert(deterministic)` instead of `deterministic` if it is deterministic all the same (nothing will check it), or drop `deterministic`; and declare the `effects(...)` it has instead of `pure`
 
 error: `hashes` is declared `deterministic` and `pure` but calls `std::hash::Hasher::write`, which has no `#[warrant]` claim or table entry
-  --> $DIR/std_fail.rs:164:5
+  --> $DIR/std_fail.rs:171:5
    |
 LL |     hasher.write(b);
    |     ^^^^^^^^^^^^^^^
@@ -266,7 +266,7 @@ LL |     hasher.write(b);
    = note: see the first report of `std::hash::Hasher::write` in `hashes` for how to declare it
 
 error: `hashes` is declared `deterministic` and `pure` but calls `std::hash::Hasher::finish`, which has no `#[warrant]` claim or table entry
-  --> $DIR/std_fail.rs:165:5
+  --> $DIR/std_fail.rs:172:5
    |
 LL |     hasher.finish()
    |     ^^^^^^^^^^^^^^^
@@ -280,7 +280,7 @@ LL |     hasher.finish()
    = help: otherwise, if `hashes` can't keep these claims, weaken them: write `assert(deterministic)` instead of `deterministic` if it is deterministic all the same (nothing will check it), or drop `deterministic`; and declare the `effects(...)` it has instead of `pure`
 
 error: `reads_a_line` is declared `pure` but calls `std::io::BufRead::read_line`, which has no `#[warrant]` claim or table entry
-  --> $DIR/std_fail.rs:171:13
+  --> $DIR/std_fail.rs:178:13
    |
 LL |     let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(file), &mut line);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -294,7 +294,7 @@ LL |     let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(file),
    = help: otherwise, if `reads_a_line` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 warning: `reads_a_line_from_a_file` calls `std::io::BufRead::read_line`, which has no `#[warrant]` claim or table entry, so the claim `effects(fs)` on `reads_a_line_from_a_file` is not fully checked
-  --> $DIR/std_fail.rs:180:13
+  --> $DIR/std_fail.rs:187:13
    |
 LL |     let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(file), &mut line);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -306,7 +306,7 @@ LL |     let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(file),
            (the first line covers every type; the second only this one)
 
 error: `save_snapshot_unasserted` is declared `idempotent` but calls `std::fs::write`, which is not
-  --> $DIR/std_fail.rs:188:13
+  --> $DIR/std_fail.rs:195:13
    |
 LL |     let _ = std::fs::write(path, text);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -316,7 +316,7 @@ LL |     let _ = std::fs::write(path, text);
    = help: if `save_snapshot_unasserted` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
 error: `asserted_but_connects` calls `std::net::TcpStream::connect`, which has effect `network` that `asserted_but_connects` does not declare
-  --> $DIR/std_fail.rs:196:13
+  --> $DIR/std_fail.rs:203:13
    |
 LL |     let _ = std::net::TcpStream::connect("127.0.0.1:9");
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -324,7 +324,7 @@ LL |     let _ = std::net::TcpStream::connect("127.0.0.1:9");
    = note: the claims on `std::net::TcpStream::connect` come from the built-in table: `"std::net::*" = "effects(network)"`
 
 error: `clamp_method` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:206:5
+  --> $DIR/std_fail.rs:213:5
    |
 LL |     x.clamp(lo, hi)
    |     ^^^^^^^^^^^^^^^
@@ -332,7 +332,7 @@ LL |     x.clamp(lo, hi)
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `clamp_trait` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:211:5
+  --> $DIR/std_fail.rs:218:5
    |
 LL |     Ord::clamp(x, lo, hi)
    |     ^^^^^^^^^^^^^^^^^^^^^
@@ -340,7 +340,7 @@ LL |     Ord::clamp(x, lo, hi)
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `isqrt_method` is declared `pure` but calls `i64::isqrt`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:217:5
+  --> $DIR/std_fail.rs:224:5
    |
 LL |     x.isqrt()
    |     ^^^^^^^^^
@@ -348,7 +348,7 @@ LL |     x.isqrt()
    = note: the claims on `i64::isqrt` come from the built-in table: `"i64::isqrt" = "deterministic, effects(may_panic)"`
 
 error: `every_other_argument` calls `std::env::Args::step_by`, which has effect `may_panic` that `every_other_argument` does not declare
-  --> $DIR/std_fail.rs:225:5
+  --> $DIR/std_fail.rs:232:5
    |
 LL |     std::env::args().step_by(step).collect()
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

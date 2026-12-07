@@ -53,6 +53,14 @@ name = "calls_fail"
 path = "ui/calls_fail.rs"
 
 [[example]]
+name = "callbacks_pass"
+path = "ui/callbacks_pass.rs"
+
+[[example]]
+name = "callbacks_fail"
+path = "ui/callbacks_fail.rs"
+
+[[example]]
 name = "det_pass"
 path = "ui/det_pass.rs"
 

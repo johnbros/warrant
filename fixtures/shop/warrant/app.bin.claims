@@ -1,10 +1,12 @@
 # warrant claims v2: crate `app` (bin). Written by warrant-lint; do not edit.
 audit::append = effects(fs)
+audit_lines = pure
 cart_total = pure
 checkout = effects(db_read, db_write)
 history::entry_count = pure
 history::log_size = effects(fs)
 history::longest_entry = pure
+lines_sum = deterministic, pure
 lines_total = deterministic, pure
 publish_price = idempotent, effects(db_read, fs)
 quote_and_log = effects(db_read, fs)

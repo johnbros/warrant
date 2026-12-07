@@ -8,7 +8,8 @@
 //! resolves to the impl and where std's generic code is given the type),
 //! claims from the workspace's own `dylint.toml`, `#[allow]` at one call
 //! site, an unknown callee from another crate (an error under `pure`, a
-//! warning under `effects(...)`), and whether two runs print exactly the
+//! warning under `effects(...)`), a function passed to another crate's
+//! higher-order function (charged to the caller), and whether two runs print exactly the
 //! same diagnostics.
 //!
 //! It also checks the claims snapshot (#13): the fixture's `dylint.toml`
@@ -90,6 +91,14 @@ const EXPECTED: &[&str] = &[
     "error [warrant_idempotent] app/src/main.rs:86:5: \
      `retry_checkout` is declared `idempotent` but calls `store::db::save_order`, \
      which is not",
+    // Cross-crate callback (#22): `store::pricing::each_line_price` calls the
+    // function it is given, and its `pure, deterministic` claim covers what
+    // it does apart from that (`store` builds clean). The caller answers for
+    // what it passes: a closure is checked where it is written
+    // (`lines_sum` passes), a named function as if called where it is
+    // passed. This does not depend on seeing `each_line_price`'s body.
+    "error [warrant_effects] app/src/main.rs:115:37: \
+     `audit_lines` is declared `pure` but calls `audit::append`, which has effect `fs`",
 ];
 
 /// The snapshot directory set in `fixtures/shop/dylint.toml`, and the files
