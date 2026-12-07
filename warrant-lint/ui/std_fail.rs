@@ -152,9 +152,7 @@ fn pure_but_locks(
     let _ = counter.load(std::sync::atomic::Ordering::Relaxed);
 }
 
-// Still unknown: a hasher seeded from per-process randomness, and reading
-// through a `BufReader` (making one is `pure`; what it reads from is not
-// known from the call).
+// Still unknown: a hasher seeded from per-process randomness.
 #[warrant(pure)]
 fn builds_a_hash_map() -> std::collections::HashMap<u32, u32> {
     std::collections::HashMap::new()
@@ -172,17 +170,10 @@ fn hashes(a: &[u8], b: &[u8]) -> u64 {
     hasher.finish()
 }
 
+// Reading a line through a `BufReader` reads its inner stream, a file
+// (#22 follow-up; see `io_fail.rs`). Declaring `effects(fs)` would pass.
 #[warrant(pure)]
 fn reads_a_line(file: std::fs::File) -> String {
-    let mut line = String::new();
-    let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(file), &mut line);
-    line
-}
-
-// Declaring the effect does not help: `BufRead::read_line` is still unknown,
-// so `effects(fs)` is not fully checked. A warning, with the same help.
-#[warrant(effects(fs))]
-fn reads_a_line_from_a_file(file: std::fs::File) -> String {
     let mut line = String::new();
     let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(file), &mut line);
     line
@@ -272,8 +263,5 @@ fn main() {
     }
     if let Ok(file) = std::fs::File::open("x") {
         let _ = reads_a_line(file);
-    }
-    if let Ok(file) = std::fs::File::open("x") {
-        let _ = reads_a_line_from_a_file(file);
     }
 }

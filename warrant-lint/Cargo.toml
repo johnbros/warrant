@@ -68,6 +68,14 @@ path = "ui/det_pass.rs"
 name = "det_fail"
 path = "ui/det_fail.rs"
 
+[[example]]
+name = "io_pass"
+path = "ui/io_pass.rs"
+
+[[example]]
+name = "io_fail"
+path = "ui/io_fail.rs"
+
 # Run with `ui/config.dylint.toml` as the workspace's `dylint.toml`.
 [[example]]
 name = "config"

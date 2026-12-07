@@ -1,0 +1,201 @@
+// I/O that breaks a claim (#22 follow-up): a stream handed to code with a
+// claim brings what its type does, wherever the type is known: passed to a
+// generic or `impl Trait` parameter, converted to `dyn`, wrapped, or read
+// in a `for` loop. A stream type that reads or writes by itself and has no
+// table entry is unknown.
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+
+use warrant_macros::warrant;
+
+#[warrant(pure, deterministic)]
+fn dump<W: Write>(w: &mut W, xs: &[u8]) -> io::Result<()> {
+    w.write_all(xs)
+}
+
+#[warrant(pure, deterministic)]
+fn slurp(mut r: impl Read) -> String {
+    let mut text = String::new();
+    let _ = r.read_to_string(&mut text);
+    text
+}
+
+#[warrant(pure, deterministic)]
+fn log_to(w: &mut dyn Write, line: &[u8]) {
+    let _ = w.write_all(line);
+}
+
+#[warrant(pure, deterministic)]
+fn forward<W: Write>(w: &mut W) -> io::Result<()> {
+    dump(w, b"forwarded")
+}
+
+// Each way of handing a file on to code that claims less.
+#[warrant(pure)]
+fn file_to_generic(file: &mut std::fs::File) {
+    let _ = dump(file, b"x");
+}
+
+#[warrant(pure)]
+fn file_to_impl_trait(file: std::fs::File) -> String {
+    slurp(file)
+}
+
+#[warrant(pure)]
+fn file_to_dyn(file: &mut std::fs::File) {
+    log_to(file, b"x");
+}
+
+#[warrant(pure)]
+fn file_to_box(file: std::fs::File) -> Box<dyn Read> {
+    Box::new(file)
+}
+
+#[warrant(effects(fs))]
+fn stdout_forwarded(out: &mut io::Stdout) {
+    let _ = forward(out);
+}
+
+// Wrapped, and read line by line: one report, at the loop.
+#[warrant(pure)]
+fn file_lines(file: std::fs::File) -> usize {
+    let mut n = 0;
+    for line in BufReader::new(file).lines() {
+        n += line.map_or(0, |l| l.len());
+    }
+    n
+}
+
+// `Arc<File>` reads through `Arc<R>`'s impl, a wrapper.
+#[warrant(pure)]
+fn reads_shared(file: &mut std::sync::Arc<std::fs::File>) -> usize {
+    file.read(&mut [0u8; 4]).unwrap_or(0)
+}
+
+#[warrant(pure)]
+fn copies(file: &mut std::fs::File) -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = io::copy(file, &mut out);
+    out
+}
+
+// A generic field's stream, charged through the impl's bound.
+struct Writer<W> {
+    inner: W,
+}
+
+impl<W: Write> Writer<W> {
+    #[warrant(pure, deterministic)]
+    fn emit(&mut self, xs: &[u8]) {
+        let _ = self.inner.write_all(xs);
+    }
+}
+
+#[warrant(pure)]
+fn emit_to_file(file: std::fs::File) {
+    let mut writer = Writer { inner: file };
+    writer.emit(b"x");
+}
+
+// A `Box<dyn Write>` field: converting a file into it is charged where it
+// is done.
+struct Out {
+    out: Box<dyn Write>,
+}
+
+#[warrant(pure)]
+fn out_to_file(file: std::fs::File) -> Out {
+    Out {
+        out: Box::new(file),
+    }
+}
+
+// The project's own stream, declared `effects(fs)`.
+struct Logger {
+    file: std::fs::File,
+}
+
+impl Write for Logger {
+    #[warrant(effects(fs))]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file.write(buf)
+    }
+
+    #[warrant(effects(fs))]
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+#[warrant(pure)]
+fn log(logger: &mut Logger) {
+    let _ = logger.write_all(b"x");
+    let _ = dump(logger, b"y");
+}
+
+// One with no claim that writes to a file: a warning on the impl, and calls
+// that reach it are unknown.
+struct Unclaimed {
+    file: std::fs::File,
+}
+
+impl Write for Unclaimed {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[warrant(effects(fs))]
+fn log_unclaimed(sink: &mut Unclaimed) {
+    let _ = sink.write(b"x");
+}
+
+// A stream type that reads by itself, with no table entry: unknown, called
+// directly or handed to generic code.
+#[warrant(pure)]
+fn reads_a_pipe(pipe: &mut io::PipeReader) -> String {
+    let mut text = String::new();
+    let _ = pipe.read_to_string(&mut text);
+    text + &slurp(pipe)
+}
+
+// A stream behind an `impl Write` a function returns is looked up as the
+// type it hides.
+#[warrant(pure)]
+fn hide(file: std::fs::File) -> impl Write {
+    file
+}
+
+#[warrant(pure)]
+fn writes_hidden(file: std::fs::File) {
+    let _ = hide(file).write(b"x");
+}
+
+// `write!` formats, which is not `deterministic`.
+#[warrant(pure, deterministic)]
+fn render<W: Write>(w: &mut W, n: u32) -> io::Result<()> {
+    write!(w, "{n}")
+}
+
+// `BufReader::stream_position` panics if the inner reader was moved.
+#[warrant(pure, deterministic)]
+fn position(reader: &mut BufReader<io::Cursor<Vec<u8>>>) -> u64 {
+    use std::io::Seek;
+    reader.stream_position().unwrap_or(0)
+}
+
+fn main() {
+    let _ = render(&mut Vec::new(), 1);
+    let _ = position(&mut BufReader::new(io::Cursor::new(Vec::new())));
+    if let Ok(mut file) = std::fs::File::open("x") {
+        file_to_generic(&mut file);
+        file_to_dyn(&mut file);
+        let _ = copies(&mut file);
+        stdout_forwarded(&mut io::stdout());
+        let _ = file_to_box(file);
+    }
+}

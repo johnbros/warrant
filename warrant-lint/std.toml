@@ -82,14 +82,11 @@
 #     deterministic, the type has an exact entry of its own that says so
 #     (`std::sync::OnceLock::clone`), which decides alone.
 #
+# `Read`/`Write`/`BufRead`/`Seek` are listed apart from the stream they are
+# called on, and what the stream does comes from its type (see I/O traits
+# below; #22 follow-up). Until then they were unlisted.
+#
 # Deliberately not listed, so calls to them stay unknown:
-#   - `Read`/`Write`/`BufRead` in general: I/O whose target (file, socket,
-#     terminal) the effect vocabulary can't name from the call alone. Calls on
-#     a `std::fs::File`, a `std::net::TcpStream`, a child process's pipes or
-#     the standard streams are covered by the `fs`, `network`, `process` and
-#     `console` entries below, and calls on in-memory targets (`Vec<u8>`,
-#     `&[u8]`, `&mut [u8]`, `Cursor`) are listed by type, method by method,
-#     with exact keys, which decide alone (#22).
 #   - `HashMap::new`/`with_capacity` and `HashSet::new`/`with_capacity`,
 #     `RandomState::new`: they seed the hasher from per-process randomness,
 #     so iteration order differs between runs. That is not `random` (no random
@@ -465,11 +462,13 @@
 # --- Iterators -------------------------------------------------------------------
 # `Extend`, `FromIterator`, `Sum` and `Product` are `deterministic` (#15):
 # `collect`, `sum` and `product` call them, and the project's own impls are
-# held to it. A `HashMap` or `HashSet` handed to a function that takes
-# `impl IntoIterator` (`vec.extend(&map)`, `Vec::from_iter(map)`, `zip`,
-# `chain`, `flatten`) is iterated inside std with no call the lint sees; that
-# is a known hole. Iterating one with a visible call (`map.iter()`,
-# `for x in &map`) is caught.
+# held to it. A `HashMap` or `HashSet` handed itself, or by reference, to a
+# function that takes `impl IntoIterator` (`vec.extend(&map)`,
+# `Vec::from_iter(map)`, `zip`, `chain`, `flatten`) is charged through its
+# `IntoIterator` impl, whose exact entry is not `deterministic` (#22
+# follow-up); one iterated inside std some other way is a known hole.
+# Iterating one with a visible call (`map.iter()`, `for x in &map`) is
+# caught.
 "std::iter::DoubleEndedIterator::next_back" = "pure, deterministic"
 "std::iter::DoubleEndedIterator::nth_back" = "pure, deterministic"
 "std::iter::DoubleEndedIterator::rfind" = "pure, deterministic"
@@ -1336,12 +1335,81 @@
 "std::ops::RangeTo::contains" = "pure, deterministic"
 "std::ops::RangeToInclusive::contains" = "pure, deterministic"
 
+# --- I/O traits (#22 follow-up) ----------------------------------------------------
+# `Read`, `Write`, `BufRead` and `Seek` describe each method apart from the
+# stream it is called on, as a higher-order function's claims describe it
+# apart from its callbacks: no effects of their own, and `deterministic`,
+# since std's default methods (`read_to_end`, `read_line`, `write_all`,
+# `lines`, `rewind`, ...) compute their result from what the stream gives
+# them and nothing else. None of them documents a panic. What the stream
+# does comes from its type:
+#   - a call on a concrete type combines with the type's entries (`std::fs::*`
+#     makes `file.read_to_string(..)` `fs`), and an exact type-qualified entry
+#     decides alone (in-memory streams below);
+#   - a wrapper (`BufReader<R>`, `BufWriter<W>`, `LineWriter<W>`, `Take<R>`,
+#     `Chain<A, B>`, `Box<R>`, `&mut R`) is charged with what its inner stream
+#     does, through the impl's `R: Read` bound (#16's rule 4), where the type
+#     is known;
+#   - a generic `R: Read`, `impl Read` or `dyn Read` in a function's own
+#     parameters is that function's caller's to answer for, where it supplies
+#     the type or converts it to `dyn`;
+#   - a concrete type from another crate that wraps no stream (it reads or
+#     writes something itself) and has no entry is unknown, not vouched for.
+# `write_fmt` formats its arguments, and formatting is not `deterministic`.
+"std::io::BufRead::consume" = "pure, deterministic"
+"std::io::BufRead::fill_buf" = "pure, deterministic"
+"std::io::BufRead::lines" = "pure, deterministic"
+"std::io::BufRead::read_line" = "pure, deterministic"
+"std::io::BufRead::read_until" = "pure, deterministic"
+"std::io::BufRead::skip_until" = "pure, deterministic"
+"std::io::BufRead::split" = "pure, deterministic"
+"std::io::Read::by_ref" = "pure, deterministic"
+"std::io::Read::bytes" = "pure, deterministic"
+"std::io::Read::chain" = "pure, deterministic"
+"std::io::Read::read" = "pure, deterministic"
+"std::io::Read::read_exact" = "pure, deterministic"
+"std::io::Read::read_to_end" = "pure, deterministic"
+"std::io::Read::read_to_string" = "pure, deterministic"
+"std::io::Read::read_vectored" = "pure, deterministic"
+"std::io::Read::take" = "pure, deterministic"
+"std::io::Seek::rewind" = "pure, deterministic"
+"std::io::Seek::seek" = "pure, deterministic"
+"std::io::Seek::seek_relative" = "pure, deterministic"
+"std::io::Seek::stream_position" = "pure, deterministic"
+"std::io::Write::by_ref" = "pure, deterministic"
+"std::io::Write::flush" = "pure, deterministic"
+"std::io::Write::write" = "pure, deterministic"
+"std::io::Write::write_all" = "pure, deterministic"
+"std::io::Write::write_fmt" = "pure"
+"std::io::Write::write_vectored" = "pure, deterministic"
+# Generic over their streams, like the methods above.
+"std::io::copy" = "pure, deterministic"
+"std::io::read_to_string" = "pure, deterministic"
+
+# Wrappers: what they read or write is their inner stream's, charged
+# through their bounds. Their own buffering is in memory, and with the same
+# inner stream gives the same results (`capacity` is 8 KiB on every target
+# but `espidf`, which is 32-bit). `BufReader::stream_position` panics if the
+# inner reader was moved behind its back (`get_mut().seek(..)`).
+"std::io::BufReader::*" = "pure, deterministic"
+"std::io::BufReader::stream_position" = "deterministic, effects(may_panic)"
+"std::io::BufWriter::*" = "pure, deterministic"
+"std::io::Chain::*" = "pure, deterministic"
+"std::io::IntoInnerError::*" = "pure, deterministic"
+"std::io::LineWriter::*" = "pure, deterministic"
+"std::io::Take::*" = "pure, deterministic"
+# Streams of nothing, of one repeated byte, and to nowhere.
+"std::io::Empty::*" = "pure, deterministic"
+"std::io::Repeat::*" = "pure, deterministic"
+"std::io::Sink::*" = "pure, deterministic"
+"std::io::empty" = "pure, deterministic"
+"std::io::repeat" = "pure, deterministic"
+"std::io::sink" = "pure, deterministic"
+
 # --- I/O values ------------------------------------------------------------------
 # Errors are plain values (except `last_os_error`; see the header), and
 # `deterministic`, except that an OS error's message comes from the OS, so
-# `to_string` on an `io::Error` is not (formatting is not, either). A
-# `BufReader` does no I/O until it is read, and reading one is unknown: the
-# `Read`/`BufRead` methods are not listed, so these are listed one by one.
+# `to_string` on an `io::Error` is not (formatting is not, either).
 "std::io::Error::downcast" = "pure, deterministic"
 "std::io::Error::from_raw_os_error" = "pure, deterministic"
 "std::io::Error::get_mut" = "pure, deterministic"
@@ -1353,24 +1421,55 @@
 "std::io::Error::raw_os_error" = "pure, deterministic"
 "std::io::Error::to_string" = "pure"
 "std::io::ErrorKind::*" = "pure, deterministic"
-"std::io::BufReader::buffer" = "pure"
-"std::io::BufReader::capacity" = "pure"
-"std::io::BufReader::get_mut" = "pure"
-"std::io::BufReader::get_ref" = "pure"
-"std::io::BufReader::into_inner" = "pure"
-"std::io::BufReader::new" = "pure"
-"std::io::BufReader::with_capacity" = "pure"
 
-# In-memory I/O (#22): `Read`/`BufRead` on `&[u8]` and `Cursor`, `Write` on
-# `Vec<u8>`, `&mut [u8]` and `Cursor`, keyed by the type (`slice::` for both
-# slices, since the key drops references), exactly, so each decides alone.
-# Checked against std's impls: they copy bytes between memory and memory and
-# touch nothing else, and the result follows from the bytes and positions
-# alone. A full slice or a short read is an `Err` or a short count, not a
-# panic. `consume` on a slice indexes `&self[amt..]`, so an `amt` past the
-# end, which `BufRead` calls a logic error, panics. `write_fmt` formats, and
-# formatting is not `deterministic` (see Formatting above), as for
-# `std::vec::Vec::write_fmt`. Unstable methods are left out.
+# In-memory I/O (#22): `Read`/`BufRead` on `&[u8]`, `Cursor` and
+# `VecDeque<u8>`, `Write` on `Vec<u8>`, `&mut [u8]`, `Cursor` and
+# `VecDeque<u8>`, keyed by the type (`slice::` for both slices, since the
+# key drops references), exactly, so each decides alone. Checked against
+# std's impls: they copy bytes between memory and memory and touch nothing
+# else, and the result follows from the bytes and positions alone. A full
+# slice or a short read is an `Err` or a short count, not a panic. `consume`
+# on a slice indexes `&self[amt..]`, and on a `VecDeque` drains `..amt`, so
+# an `amt` past the end, which `BufRead` calls a logic error, panics.
+# `write_fmt` formats, and formatting is not `deterministic` (see Formatting
+# above), as for `std::vec::Vec::write_fmt`. The adapters the traits provide
+# (`by_ref`, `bytes`, `chain`, `take`, `lines`, `split`) are listed too: a
+# type that reads or writes by itself needs an entry for every method called
+# on it (see I/O traits above). Unstable methods are left out.
+"slice::by_ref" = "pure, deterministic"
+"slice::bytes" = "pure, deterministic"
+"slice::chain" = "pure, deterministic"
+"slice::lines" = "pure, deterministic"
+"slice::take" = "pure, deterministic"
+"std::collections::VecDeque::by_ref" = "pure, deterministic"
+"std::collections::VecDeque::bytes" = "pure, deterministic"
+"std::collections::VecDeque::chain" = "pure, deterministic"
+"std::collections::VecDeque::consume" = "deterministic, effects(may_panic)"
+"std::collections::VecDeque::fill_buf" = "pure, deterministic"
+"std::collections::VecDeque::flush" = "pure, deterministic"
+"std::collections::VecDeque::lines" = "pure, deterministic"
+"std::collections::VecDeque::read" = "pure, deterministic"
+"std::collections::VecDeque::read_exact" = "pure, deterministic"
+"std::collections::VecDeque::read_line" = "pure, deterministic"
+"std::collections::VecDeque::read_to_end" = "pure, deterministic"
+"std::collections::VecDeque::read_to_string" = "pure, deterministic"
+"std::collections::VecDeque::read_until" = "pure, deterministic"
+"std::collections::VecDeque::read_vectored" = "pure, deterministic"
+"std::collections::VecDeque::skip_until" = "pure, deterministic"
+"std::collections::VecDeque::split" = "pure, deterministic"
+"std::collections::VecDeque::take" = "pure, deterministic"
+"std::collections::VecDeque::write" = "pure, deterministic"
+"std::collections::VecDeque::write_all" = "pure, deterministic"
+"std::collections::VecDeque::write_fmt" = "pure"
+"std::collections::VecDeque::write_vectored" = "pure, deterministic"
+"std::io::Cursor::by_ref" = "pure, deterministic"
+"std::io::Cursor::bytes" = "pure, deterministic"
+"std::io::Cursor::chain" = "pure, deterministic"
+"std::io::Cursor::lines" = "pure, deterministic"
+"std::io::Cursor::seek_relative" = "pure, deterministic"
+"std::io::Cursor::split" = "pure, deterministic"
+"std::io::Cursor::take" = "pure, deterministic"
+"std::vec::Vec::by_ref" = "pure, deterministic"
 "slice::read" = "pure, deterministic"
 "slice::read_exact" = "pure, deterministic"
 "slice::read_to_end" = "pure, deterministic"

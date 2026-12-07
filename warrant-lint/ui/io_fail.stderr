@@ -1,0 +1,225 @@
+error: `file_to_generic` is declared `pure` but calls `dump`, which may call `<std::fs::File as std::io::Write>::write`, which has effect `fs`
+  --> $DIR/io_fail.rs:36:13
+   |
+LL |     let _ = dump(file, b"x");
+   |             ^^^^^^^^^^^^^^^^
+   |
+   = note: `std::fs::File` is passed to `dump`, whose claims hold for implementations of `std::io::Write::write` that keep to the table's; `<std::fs::File as std::io::Write>::write` has `effects(fs)` from the table, under `std::fs::File::write`
+   = note: the claims on `std::fs::File::write` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Write::write" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `file_to_impl_trait` is declared `pure` but calls `slurp`, which may call `<std::fs::File as std::io::Read>::read`, which has effect `fs`
+  --> $DIR/io_fail.rs:41:5
+   |
+LL |     slurp(file)
+   |     ^^^^^^^^^^^
+   |
+   = note: `std::fs::File` is passed to `slurp`, whose claims hold for implementations of `std::io::Read::read` that keep to the table's; `<std::fs::File as std::io::Read>::read` has `effects(fs)` from the table, under `std::fs::File::read`
+   = note: the claims on `std::fs::File::read` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Read::read" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `file_to_dyn` is declared `pure` but converts `std::fs::File` to `dyn std::io::Write`, so calls through it may run `<std::fs::File as std::io::Write>::write`, which has effect `fs`
+  --> $DIR/io_fail.rs:46:12
+   |
+LL |     log_to(file, b"x");
+   |            ^^^^
+   |
+   = note: calls through `dyn std::io::Write` are checked against the table's claims for `std::io::Write::write`; `<std::fs::File as std::io::Write>::write` has `effects(fs)` from the table, under `std::fs::File::write`
+   = note: the claims on `std::fs::File::write` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Write::write" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `file_to_box` is declared `pure` but converts `std::fs::File` to `dyn std::io::Read`, so calls through it may run `<std::fs::File as std::io::Read>::read`, which has effect `fs`
+  --> $DIR/io_fail.rs:51:5
+   |
+LL |     Box::new(file)
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: calls through `dyn std::io::Read` are checked against the table's claims for `std::io::Read::read`; `<std::fs::File as std::io::Read>::read` has `effects(fs)` from the table, under `std::fs::File::read`
+   = note: the claims on `std::fs::File::read` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Read::read" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `stdout_forwarded` calls `forward`, which may call `<std::io::Stdout as std::io::Write>::write`, which has effect `console` that `stdout_forwarded` does not declare
+  --> $DIR/io_fail.rs:56:13
+   |
+LL |     let _ = forward(out);
+   |             ^^^^^^^^^^^^
+   |
+   = note: `std::io::Stdout` is passed to `forward`, whose claims hold for implementations of `std::io::Write::write` that keep to the table's; `<std::io::Stdout as std::io::Write>::write` has `effects(console)` from the table, under `std::io::Stdout::write`
+   = note: the claims on `std::io::Stdout::write` combine two entries in the built-in table, `"std::io::Stdout::*" = "effects(console)"` for its type and `"std::io::Write::write" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `file_lines` is declared `pure` but calls `std::iter::Iterator::next`, which may call `<std::fs::File as std::io::Read>::read`, which has effect `fs`
+  --> $DIR/io_fail.rs:63:17
+   |
+LL |     for line in BufReader::new(file).lines() {
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `std::fs::File` is passed to `std::iter::Iterator::next`, whose claims hold for implementations of `std::io::Read::read` that keep to the table's; `<std::fs::File as std::io::Read>::read` has `effects(fs)` from the table, under `std::fs::File::read`
+   = note: the claims on `std::fs::File::read` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Read::read" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `reads_shared` is declared `pure` but calls `std::io::Read::read`, which may call `<std::fs::File as std::io::Read>::read`, which has effect `fs`
+  --> $DIR/io_fail.rs:72:5
+   |
+LL |     file.read(&mut [0u8; 4]).unwrap_or(0)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `std::fs::File` is passed to `std::io::Read::read`, whose claims hold for implementations of `std::io::Read::read` that keep to the table's; `<std::fs::File as std::io::Read>::read` has `effects(fs)` from the table, under `std::fs::File::read`
+   = note: the claims on `std::fs::File::read` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Read::read" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `copies` is declared `pure` but calls `std::io::copy`, which may call `<std::fs::File as std::io::Read>::read`, which has effect `fs`
+  --> $DIR/io_fail.rs:78:13
+   |
+LL |     let _ = io::copy(file, &mut out);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `std::fs::File` is passed to `std::io::copy`, whose claims hold for implementations of `std::io::Read::read` that keep to the table's; `<std::fs::File as std::io::Read>::read` has `effects(fs)` from the table, under `std::fs::File::read`
+   = note: the claims on `std::fs::File::read` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Read::read" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `emit_to_file` is declared `pure` but calls `Writer::<W>::emit`, which may call `<std::fs::File as std::io::Write>::write`, which has effect `fs`
+  --> $DIR/io_fail.rs:97:5
+   |
+LL |     writer.emit(b"x");
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `std::fs::File` is passed to `Writer::<W>::emit`, whose claims hold for implementations of `std::io::Write::write` that keep to the table's; `<std::fs::File as std::io::Write>::write` has `effects(fs)` from the table, under `std::fs::File::write`
+   = note: the claims on `std::fs::File::write` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Write::write" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `out_to_file` is declared `pure` but converts `std::fs::File` to `dyn std::io::Write`, so calls through it may run `<std::fs::File as std::io::Write>::write`, which has effect `fs`
+  --> $DIR/io_fail.rs:109:14
+   |
+LL |         out: Box::new(file),
+   |              ^^^^^^^^^^^^^^
+   |
+   = note: calls through `dyn std::io::Write` are checked against the table's claims for `std::io::Write::write`; `<std::fs::File as std::io::Write>::write` has `effects(fs)` from the table, under `std::fs::File::write`
+   = note: the claims on `std::fs::File::write` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Write::write" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `log` is declared `pure` but calls `std::io::Write::write_all`, which may call `<Logger as std::io::Write>::write` and `<Logger as std::io::Write>::flush`, which have effect `fs`
+  --> $DIR/io_fail.rs:132:13
+   |
+LL |     let _ = logger.write_all(b"x");
+   |             ^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Logger as std::io::Write>::write` is declared here
+  --> $DIR/io_fail.rs:120:5
+   |
+LL |     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: `<Logger as std::io::Write>::flush` is declared here
+  --> $DIR/io_fail.rs:125:5
+   |
+LL |     fn flush(&mut self) -> io::Result<()> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Logger` is passed to `std::io::Write::write_all`, whose claims hold for implementations of `std::io::Write::write` that keep to the table's; `<Logger as std::io::Write>::write` declares `effects(fs)`
+   = note: the claims on `std::io::Write::write` come from the built-in table: `"std::io::Write::write" = "pure, deterministic"`
+   = note: `Logger` is passed to `std::io::Write::write_all`, whose claims hold for implementations of `std::io::Write::flush` that keep to the table's; `<Logger as std::io::Write>::flush` declares `effects(fs)`
+   = note: the claims on `std::io::Write::flush` come from the built-in table: `"std::io::Write::flush" = "pure, deterministic"`
+
+error: `log` is declared `pure` but calls `dump`, which may call `<Logger as std::io::Write>::write` and `<Logger as std::io::Write>::flush`, which have effect `fs`
+  --> $DIR/io_fail.rs:133:13
+   |
+LL |     let _ = dump(logger, b"y");
+   |             ^^^^^^^^^^^^^^^^^^
+   |
+note: `<Logger as std::io::Write>::write` is declared here
+  --> $DIR/io_fail.rs:120:5
+   |
+LL |     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: `<Logger as std::io::Write>::flush` is declared here
+  --> $DIR/io_fail.rs:125:5
+   |
+LL |     fn flush(&mut self) -> io::Result<()> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Logger` is passed to `dump`, whose claims hold for implementations of `std::io::Write::write` that keep to the table's; `<Logger as std::io::Write>::write` declares `effects(fs)`
+   = note: the claims on `std::io::Write::write` come from the built-in table: `"std::io::Write::write" = "pure, deterministic"`
+   = note: `Logger` is passed to `dump`, whose claims hold for implementations of `std::io::Write::flush` that keep to the table's; `<Logger as std::io::Write>::flush` declares `effects(fs)`
+   = note: the claims on `std::io::Write::flush` come from the built-in table: `"std::io::Write::flush" = "pure, deterministic"`
+
+warning: `<Unclaimed as std::io::Write>::write` has no `#[warrant]` claim, and does more than the claims the table gives `std::io::Write::write`
+  --> $DIR/io_fail.rs:143:5
+   |
+LL |     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `std::fs::File::write`, which has effect `fs`
+  --> $DIR/io_fail.rs:144:9
+   |
+LL |         self.file.write(buf)
+   |         ^^^^^^^^^^^^^^^^^^^^
+   = note: the claims on `std::io::Write::write` come from the built-in table: `"std::io::Write::write" = "pure, deterministic"`
+   = note: code with a claim that calls `<Unclaimed as std::io::Write>::write` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
+   = help: declare what `<Unclaimed as std::io::Write>::write` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+   = note: `#[warn(warrant_impl_exceeds_default)]` on by default
+
+warning: `log_unclaimed` calls `<Unclaimed as std::io::Write>::write`, which has no `#[warrant]` claim and does more than the claims the table gives `std::io::Write::write`, so the claim `effects(fs)` on `log_unclaimed` is not fully checked
+  --> $DIR/io_fail.rs:154:13
+   |
+LL |     let _ = sink.write(b"x");
+   |             ^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::io::Write::write` come from the built-in table: `"std::io::Write::write" = "pure, deterministic"`
+   = note: those claims hold for implementations that keep to them; `<Unclaimed as std::io::Write>::write` does not (see the warning on it), so what it does is unknown
+   = help: add a `#[warrant(...)]` claim to `<Unclaimed as std::io::Write>::write` saying what it does
+   = note: `#[warn(warrant_unknown_callee)]` on by default
+
+error: `reads_a_pipe` is declared `pure` but calls `std::io::PipeReader::read_to_string`, which has no table entry for its type
+  --> $DIR/io_fail.rs:162:13
+   |
+LL |     let _ = pipe.read_to_string(&mut text);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the entry `"std::io::Read::read_to_string" = "pure, deterministic"` in the built-in table describes the method apart from the stream it is called on; `std::io::PipeReader` reads or writes something itself (it wraps no other stream), and the table has no entry saying what
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: if you know what it does, declare it in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::io::PipeReader::*" = "..."
+           "std::io::PipeReader::read_to_string" = "..."
+           (the first line covers every method on the type; the second only this one)
+   = help: otherwise, if `reads_a_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = note: `#[deny(warrant_unverified)]` on by default
+
+error: `reads_a_pipe` is declared `pure` but calls `slurp`, which may call `<std::io::PipeReader as std::io::Read>::read`, which has no table entry for its type, so what it does with the stream is unknown
+  --> $DIR/io_fail.rs:163:13
+   |
+LL |     text + &slurp(pipe)
+   |             ^^^^^^^^^^^
+   |
+   = note: `std::io::PipeReader` is passed to `slurp`, whose claims hold for implementations of `std::io::Read::read` that keep to the table's; `<std::io::PipeReader as std::io::Read>::read` has no table entry for its type (`std::io::PipeReader::read`), so what it does with the stream is unknown
+   = note: the claims on `std::io::Read::read` come from the built-in table: `"std::io::Read::read" = "pure, deterministic"`
+   = note: the table's entries for `std::io::Read`, `Write`, `BufRead` and `Seek` describe each method apart from the stream; a type that reads or writes something itself needs an entry saying what
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: if you know what it does with the stream, declare it in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::io::PipeReader::*" = "..."
+   = help: otherwise, if `reads_a_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `writes_hidden` is declared `pure` but calls `std::fs::File::write`, which has effect `fs`
+  --> $DIR/io_fail.rs:175:13
+   |
+LL |     let _ = hide(file).write(b"x");
+   |             ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::fs::File::write` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Write::write" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `render` is declared `deterministic` but calls `std::io::Write::write_fmt`, which is not
+  --> $DIR/io_fail.rs:181:5
+   |
+LL |     write!(w, "{n}")
+   |     ^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::io::Write::write_fmt` come from the built-in table: `"std::io::Write::write_fmt" = "pure"`
+   = note: `std::io::Write::write_fmt` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = note: this macro call also calls `core::fmt::rt::Argument::new_display` and `std::fmt::Arguments::new`, which are not `deterministic` either
+   = help: if `std::io::Write::write_fmt` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "std::io::Write::write_fmt" = "deterministic, pure"
+   = help: if `render` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = note: `#[deny(warrant_deterministic)]` on by default
+
+error: `position` is declared `pure` but calls `std::io::BufReader::stream_position`, which has effect `may_panic`
+  --> $DIR/io_fail.rs:188:5
+   |
+LL |     reader.stream_position().unwrap_or(0)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::io::BufReader::stream_position` come from the built-in table: `"std::io::BufReader::stream_position" = "deterministic, effects(may_panic)"`
+
+error: aborting due to 17 previous errors; 2 warnings emitted
+

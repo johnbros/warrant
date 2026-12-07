@@ -1160,6 +1160,7 @@ impl Warrant {
                 impl_fn: None,
                 exceeds_default: None,
                 hand_written_entry: None,
+                unlisted_stream: None,
             };
         }
         if let Some((claims, default)) = self.declared(cx, def_id) {
@@ -1171,6 +1172,7 @@ impl Warrant {
                 impl_fn,
                 exceeds_default: None,
                 hand_written_entry: None,
+                unlisted_stream: None,
             };
         }
         // Local code is annotated, not tabled, except a function a macro
@@ -1186,6 +1188,7 @@ impl Warrant {
                 impl_fn,
                 exceeds_default: None,
                 hand_written_entry,
+                unlisted_stream: None,
             };
         }
         // A local impl without a claim that does more than the table's
@@ -1209,6 +1212,7 @@ impl Warrant {
                     impl_fn: None,
                     exceeds_default: None,
                     hand_written_entry: None,
+                    unlisted_stream: None,
                 },
                 None => Callee {
                     def_id: impl_fn,
@@ -1218,12 +1222,18 @@ impl Warrant {
                     impl_fn: None,
                     exceeds_default: Some(Box::new(default.trait_fn)),
                     hand_written_entry: None,
+                    unlisted_stream: None,
                 },
             };
         }
 
         let path = paths::function_path(tcx, def_id);
+        // A method called on an `impl Trait` a function returned is keyed
+        // by the type it hides (`File::write` for `fn log() -> impl
+        // Write`), which a direct call on it would have.
+        let post_analysis = cx.typing_env().with_post_analysis_normalized(tcx);
         let typed = self_ty
+            .map(|ty| reveal(tcx, post_analysis, ty).peel_refs())
             .filter(|ty| paths::is_foreign_type(*ty))
             .and_then(|ty| paths::type_path(tcx, ty))
             .map(|ty| format!("{ty}::{}", tcx.item_name(def_id)));
@@ -1233,6 +1243,28 @@ impl Warrant {
             .table
             .lookup_method(typed.as_deref(), path.as_deref())
         {
+            // The I/O traits' entries describe each method apart from the
+            // stream; on a concrete type from elsewhere, what the stream
+            // does needs an entry for the type, unless the type wraps
+            // another stream, which generic code is charged with through
+            // the impl's bound.
+            if !found.typed
+                && let Some(typed) = &typed
+                && is_io_trait(tcx, tcx.parent(def_id))
+                && !self.wraps_stream(cx, def_id, args, impl_fn)
+            {
+                let type_key = typed.rsplit_once("::").map_or(typed.as_str(), |(ty, _)| ty);
+                return Callee {
+                    def_id,
+                    name: typed.clone(),
+                    claims: None,
+                    keys: vec![format!("{type_key}::*"), typed.clone()],
+                    impl_fn,
+                    exceeds_default: None,
+                    hand_written_entry: None,
+                    unlisted_stream: found.entries.first().copied(),
+                };
+            }
             let key = if found.typed { &typed } else { &path };
             return Callee {
                 def_id,
@@ -1242,6 +1274,7 @@ impl Warrant {
                 impl_fn,
                 exceeds_default: None,
                 hand_written_entry: None,
+                unlisted_stream: None,
             };
         }
         Callee {
@@ -1252,6 +1285,40 @@ impl Warrant {
             impl_fn,
             exceeds_default: None,
             hand_written_entry: None,
+            unlisted_stream: None,
+        }
+    }
+
+    /// For a call of trait method `trait_fn` with generic arguments `args`,
+    /// whether the impl that runs wraps another stream (see
+    /// [`is_stream_wrapper`]). `impl_fn` is the impl method, if the trait
+    /// method resolves to one. `false` if the impl can't be selected.
+    fn wraps_stream<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        trait_fn: DefId,
+        args: Option<GenericArgsRef<'tcx>>,
+        impl_fn: Option<DefId>,
+    ) -> bool {
+        let tcx = cx.tcx;
+        if let Some(impl_fn) = impl_fn {
+            return is_stream_wrapper(tcx, tcx.parent(impl_fn));
+        }
+        let Some(args) = args.filter(|args| {
+            args.len() == tcx.generics_of(trait_fn).count() && !args.has_escaping_bound_vars()
+        }) else {
+            return false;
+        };
+        let typing_env = cx.typing_env().with_post_analysis_normalized(tcx);
+        let Ok(args) =
+            tcx.try_normalize_erasing_regions(typing_env, ty::Unnormalized::new_wip(args))
+        else {
+            return false;
+        };
+        let trait_ref = ty::TraitRef::from_assoc(tcx, tcx.parent(trait_fn), args);
+        match tcx.codegen_select_candidate(typing_env.as_query_input(trait_ref)) {
+            Ok(ImplSource::UserDefined(data)) => is_stream_wrapper(tcx, data.impl_def_id),
+            _ => false,
         }
     }
 
@@ -1388,7 +1455,7 @@ impl Warrant {
                 if trait_ref.references_error()
                     || trait_ref.has_escaping_bound_vars()
                     || matches!(trait_ref.self_ty().kind(), ty::Param(_))
-                    || (returned.contains(&trait_ref.self_ty()) && is_iterator_trait(tcx, trait_id))
+                    || (returned.contains(&trait_ref.self_ty()) && is_lazy_trait(tcx, trait_id))
                     || seen.contains(&trait_ref)
                 {
                     continue;
@@ -1399,7 +1466,7 @@ impl Warrant {
                 else {
                     continue;
                 };
-                for excess in self.impl_excess(cx, data.impl_def_id) {
+                for excess in self.impl_excess(cx, data.impl_def_id, trait_ref.self_ty()) {
                     if exclude.contains(&excess.impl_fn)
                         || found.iter().any(|known| known.impl_fn == excess.impl_fn)
                     {
@@ -1421,12 +1488,41 @@ impl Warrant {
         found
     }
 
-    /// The methods of trait impl `impl_id` (in this crate or another) that
-    /// claim more than the table's entry for the trait method they
-    /// implement, or, local and without a claim, do more than it.
-    fn impl_excess(&self, cx: &LateContext<'_>, impl_id: DefId) -> Vec<Reached> {
+    /// The methods of trait impl `impl_id` (in this crate or another), for
+    /// `self_ty`, that claim more than the table's entry for the trait
+    /// method they implement, or, local and without a claim, do more than
+    /// it.
+    ///
+    /// An impl in another crate with no marker has its methods looked up in
+    /// the table under the type's key as well as the trait's, as a call on
+    /// the type would be (`std::fs::File::read` and `std::io::Read::read`),
+    /// and is reached if that gives more than the trait's entry alone: once,
+    /// with every such method's claims combined, named after the first. A
+    /// blanket impl for a type parameter, or a reference to one (`impl<T:
+    /// Display> ToString for T`, `impl<R: Read> Read for &mut R`), is left
+    /// to the impls its bounds select. A panic a type's entry lists is one
+    /// its caller triggers through arguments or state; generic code that
+    /// reaches the impl is that caller, and std's keeps the trait's
+    /// contract, so `may_panic` from a type's entry is not charged here
+    /// (`consume` on a slice panics past the end, which `Lines::next` never
+    /// asks for). An I/O impl with no entry for its type that is not a
+    /// wrapper (see [`is_stream_wrapper`]) is reached as unknown.
+    fn impl_excess<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        impl_id: DefId,
+        self_ty: Ty<'tcx>,
+    ) -> Vec<Reached> {
         let tcx = cx.tcx;
         let mut found = Vec::new();
+        let mut foreign: Option<Reached> = None;
+        let header = tcx
+            .type_of(impl_id)
+            .instantiate_identity()
+            .skip_normalization()
+            .peel_refs();
+        let delegates = matches!(header.kind(), ty::Param(_));
+        let type_key = paths::type_path(tcx, self_ty.peel_refs());
         for &impl_fn in tcx.associated_item_def_ids(impl_id) {
             if tcx.def_kind(impl_fn) != DefKind::AssocFn {
                 continue;
@@ -1438,26 +1534,82 @@ impl Warrant {
             let Some((table_claims, Source::Table(entries))) = &bound.claims else {
                 continue;
             };
-            let (claims, declared, by_default) = match self.declared(cx, impl_fn) {
+            let (claims, kind, note) = match self.declared(cx, impl_fn) {
                 Some((claims, _)) if claims.excess_over(table_claims).is_empty() => continue,
-                Some((claims, default)) => (Some(claims), true, default.is_some()),
-                None => match self.table_default(cx, impl_fn) {
-                    Some(default) if !default.keeps() => (default.claims(), false, false),
+                Some((claims, None)) => (Some(claims), ReachedKind::Declared, None),
+                Some((claims, Some(_))) => (Some(claims), ReachedKind::Covered, None),
+                None if impl_fn.is_local() => match self.table_default(cx, impl_fn) {
+                    Some(default) if !default.keeps() => {
+                        (default.claims(), ReachedKind::Quiet, None)
+                    }
                     _ => continue,
                 },
+                None => {
+                    let Some(ty) = type_key.as_ref().filter(|_| !delegates) else {
+                        continue;
+                    };
+                    let key = format!("{ty}::{}", tcx.item_name(impl_fn));
+                    match self
+                        .config
+                        .table
+                        .lookup_method(Some(&key), Some(&bound.name))
+                    {
+                        Some(typed) if typed.typed => {
+                            let mut claims = typed.claims.into_owned();
+                            if !table_claims.effects.contains(&Effect::MayPanic)
+                                && claims.effects.remove(&Effect::MayPanic)
+                                && claims.effects.is_empty()
+                            {
+                                claims.properties.insert(Property::Pure);
+                            }
+                            if claims.excess_over(table_claims).is_empty() {
+                                continue;
+                            }
+                            let note = table_note(&key, &typed.entries);
+                            (Some(claims), ReachedKind::Table { key }, Some(note))
+                        }
+                        _ if is_io_trait(tcx, tcx.parent(trait_fn))
+                            && !is_stream_wrapper(tcx, impl_id) =>
+                        {
+                            (None, ReachedKind::Unlisted { key }, None)
+                        }
+                        _ => continue,
+                    }
+                }
             };
-            found.push(Reached {
+            let reached = Reached {
                 impl_fn,
                 name: tcx.def_path_str(impl_fn),
                 ty: String::new(),
                 trait_fn: bound.name.clone(),
                 table_claims: table_claims.clone().into_owned(),
-                table_note: table_note(&bound.name, entries),
+                table_note: note.unwrap_or_else(|| table_note(&bound.name, entries)),
                 claims,
-                declared,
-                by_default,
+                kind,
+            };
+            if !matches!(
+                reached.kind,
+                ReachedKind::Table { .. } | ReachedKind::Unlisted { .. }
+            ) {
+                found.push(reached);
+                continue;
+            }
+            // One impl in another crate is one thing the call reaches: its
+            // methods' claims combine, and one with no entry makes it
+            // unknown.
+            foreign = Some(match foreign {
+                None => reached,
+                Some(mut first) => match (&first.claims, &reached.claims) {
+                    (Some(a), Some(b)) => {
+                        first.claims = Some(a.meet(b));
+                        first
+                    }
+                    (Some(_), None) => reached,
+                    (None, _) => first,
+                },
             });
         }
+        found.extend(foreign);
         found
     }
 
@@ -2035,6 +2187,10 @@ struct Callee<'a> {
     /// entry that matches its path but does not apply to it: table entries
     /// cover code the user can't annotate.
     hand_written_entry: Option<&'a Entry<Origin>>,
+    /// For a call of an I/O trait method on a concrete type from another
+    /// crate that has no table entry and wraps no other stream: the trait
+    /// method's entry, which describes it apart from the stream.
+    unlisted_stream: Option<&'a Entry<Origin>>,
 }
 
 /// Where a callee's claims come from.
@@ -2133,11 +2289,27 @@ struct Reached {
     /// `None` if it has none and does more than the table's, so what it
     /// does is unknown.
     claims: Option<Claims>,
-    /// Whether `claims` are the impl method's own `#[warrant]`, or a default
-    /// that covers it.
-    declared: bool,
-    /// Whether they are a default's.
-    by_default: bool,
+    /// Where `claims` come from.
+    kind: ReachedKind,
+}
+
+/// Where the claims of a trait impl method a call reaches come from.
+#[derive(Clone)]
+enum ReachedKind {
+    /// Its own `#[warrant]`.
+    Declared,
+    /// A default from `[warrant_lint.default]` that covers it.
+    Covered,
+    /// None: it is local, and was checked quietly against the table's entry
+    /// for its trait method.
+    Quiet,
+    /// None: it is in another crate, and the table has entries for its type
+    /// under this key (`std::fs::File::read`), combined with the trait's.
+    Table { key: String },
+    /// None: it is an I/O impl in another crate that is not a wrapper, and
+    /// the table has no entry for its type under this key, so what it does
+    /// with the stream is unknown.
+    Unlisted { key: String },
 }
 
 /// How a function reaches trait impls it does not call by name.
@@ -2237,17 +2409,26 @@ fn check_reached(
     let context_for = |by: &[&Reached]| {
         let mut context = inherited_context(cx, site);
         for reached in by {
-            let has = match &reached.claims {
-                Some(claims) if reached.by_default => {
+            let has = match (&reached.claims, &reached.kind) {
+                (Some(claims), ReachedKind::Covered) => {
                     format!("has `{claims}` from a default, with no `#[warrant]` of its own")
                 }
-                Some(claims) if reached.declared => format!("declares `{claims}`"),
-                Some(claims) => format!(
+                (Some(claims), ReachedKind::Declared) => format!("declares `{claims}`"),
+                (Some(claims), ReachedKind::Table { key }) => {
+                    format!("has `{claims}` from the table, under `{key}`")
+                }
+                (Some(claims), _) => format!(
                     "has no `#[warrant]` claim and keeps only to `{claims}` (see the warning on it)"
                 ),
-                None => "has no `#[warrant]` claim and does more (see the warning on it)".into(),
+                (None, ReachedKind::Unlisted { key }) => format!(
+                    "has no table entry for its type (`{key}`), so what it does with the stream is \
+                     unknown"
+                ),
+                (None, _) => {
+                    "has no `#[warrant]` claim and does more (see the warning on it)".into()
+                }
             };
-            if reached.declared && !reached.by_default {
+            if matches!(reached.kind, ReachedKind::Declared) {
                 context.span_notes.push((
                     report_span(cx, cx.tcx.def_span(reached.impl_fn)),
                     format!("`{}` is declared here", reached.name),
@@ -2369,12 +2550,19 @@ fn check_reached(
             .iter()
             .map(|reached| {
                 let name = &reached.name;
-                if reached.by_default {
+                if let ReachedKind::Table { key } = &reached.kind {
+                    let mut claims = reached.claims.clone().unwrap_or_default();
+                    claims.properties.insert(Property::Deterministic);
+                    format!(
+                        "if `{key}` really is deterministic, say so in `dylint.toml`:\n\
+                         [warrant_lint.claims]\n\"{key}\" = \"{claims}\""
+                    )
+                } else if matches!(reached.kind, ReachedKind::Covered) {
                     format!(
                         "if `{name}` always gives the same result for the same arguments, give it \
                          its own `#[warrant(...)]` claim that says `deterministic`"
                     )
-                } else if reached.declared {
+                } else if matches!(reached.kind, ReachedKind::Declared) {
                     format!(
                         "if `{name}` always gives the same result for the same arguments, \
                          declare it `deterministic` (or `assert(deterministic)` if what it calls \
@@ -2414,7 +2602,53 @@ fn check_reached(
         );
     }
 
-    let unknown: Vec<&Reached> = reached.iter().filter(|r| r.claims.is_none()).collect();
+    let unlisted: Vec<(&Reached, &str)> = reached
+        .iter()
+        .filter_map(|r| match &r.kind {
+            ReachedKind::Unlisted { key } if r.claims.is_none() => Some((r, key.as_str())),
+            _ => None,
+        })
+        .collect();
+    if !unlisted.is_empty() {
+        let by: Vec<&Reached> = unlisted.iter().map(|(reached, _)| *reached).collect();
+        let context = context_for(&by);
+        let mut help = String::from(
+            "if you know what it does with the stream, declare it in `dylint.toml`, written as in \
+             `#[warrant(...)]`:\n[warrant_lint.claims]",
+        );
+        for (_, key) in &unlisted {
+            let prefix = key.rsplit_once("::").map_or(*key, |(ty, _)| ty);
+            help.push_str(&format!("\n\"{prefix}::*\" = \"...\""));
+        }
+        report_unknown_call(
+            cx,
+            site,
+            site.span,
+            context,
+            UnknownCall {
+                what: format!(
+                    "{}, which {} no table entry for {} type, so what {} with the stream is unknown",
+                    through.phrase(&by),
+                    has(&by),
+                    if by.len() == 1 { "its" } else { "their" },
+                    if by.len() == 1 { "it does" } else { "they do" },
+                ),
+                notes: vec![
+                    "the table's entries for `std::io::Read`, `Write`, `BufRead` and `Seek` \
+                     describe each method apart from the stream; a type that reads or writes \
+                     something itself needs an entry saying what"
+                        .into(),
+                ],
+                help,
+            },
+            None,
+        );
+    }
+
+    let unknown: Vec<&Reached> = reached
+        .iter()
+        .filter(|r| r.claims.is_none() && !matches!(r.kind, ReachedKind::Unlisted { .. }))
+        .collect();
     if let Some(first) = unknown.first() {
         let context = context_for(&unknown);
         let does = if unknown.len() == 1 { "does" } else { "do" };
@@ -2883,6 +3117,38 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
         );
         return;
     }
+    if let Some(entry) = callee.unlisted_stream {
+        let ty = name.rsplit_once("::").map_or(name.as_str(), |(ty, _)| ty);
+        context.notes.push(format!(
+            "the entry `{entry}` in {} describes the method apart from the stream it is called \
+             on; `{ty}` reads or writes something itself (it wraps no other stream), and the \
+             table has no entry saying what",
+            entry.source
+        ));
+        let mut help = String::from(
+            "if you know what it does, declare it in `dylint.toml`, written as in \
+             `#[warrant(...)]`:\n[warrant_lint.claims]",
+        );
+        for key in &callee.keys {
+            help.push_str(&format!("\n\"{key}\" = \"...\""));
+        }
+        help.push_str(
+            "\n(the first line covers every method on the type; the second only this one)",
+        );
+        report_unknown_call(
+            cx,
+            site,
+            site.span,
+            context,
+            UnknownCall {
+                what: format!("calls `{name}`, which has no table entry for its type"),
+                notes: Vec::new(),
+                help,
+            },
+            named(name, callee.keys.last()),
+        );
+        return;
+    }
     if let Some(entry) = callee.hand_written_entry {
         context.notes.push(format!(
             "the entry `{entry}` in {} matches `{name}`, but table entries don't apply to \
@@ -2992,8 +3258,19 @@ fn impl_claim_help(cx: &LateContext<'_>, site: &Site<'_>, impl_fn: DefId, name: 
 fn reveal_self<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: ty::TypingEnv<'tcx>,
-    mut trait_ref: ty::TraitRef<'tcx>,
+    trait_ref: ty::TraitRef<'tcx>,
 ) -> ty::TraitRef<'tcx> {
+    let hidden = reveal(tcx, typing_env, trait_ref.self_ty());
+    if hidden == trait_ref.self_ty() {
+        trait_ref
+    } else {
+        trait_ref.with_replaced_self_ty(tcx, hidden)
+    }
+}
+
+/// `ty`, if it is an `impl Trait` a function returns, replaced by the type
+/// the function really returns.
+fn reveal<'tcx>(tcx: TyCtxt<'tcx>, typing_env: ty::TypingEnv<'tcx>, mut ty: Ty<'tcx>) -> Ty<'tcx> {
     // An opaque type can hide another; stop at a few, and at a cycle.
     for _ in 0..4 {
         let ty::Alias(
@@ -3003,7 +3280,7 @@ fn reveal_self<'tcx>(
                 args,
                 ..
             },
-        ) = *trait_ref.self_ty().kind()
+        ) = *ty.kind()
         else {
             break;
         };
@@ -3011,23 +3288,58 @@ fn reveal_self<'tcx>(
         let Ok(hidden) = tcx.try_normalize_erasing_regions(typing_env, hidden) else {
             break;
         };
-        if hidden == trait_ref.self_ty() || hidden.references_error() {
+        if hidden == ty || hidden.references_error() {
             break;
         }
-        trait_ref = trait_ref.with_replaced_self_ty(tcx, hidden);
+        ty = hidden;
     }
-    trait_ref
+    ty
 }
 
-/// Whether `trait_id` is `Iterator`, `DoubleEndedIterator` or
-/// `IntoIterator`, whose adapters std documents as lazy.
-fn is_iterator_trait(tcx: TyCtxt<'_>, trait_id: DefId) -> bool {
+/// Whether `trait_id` is a trait whose std adapters do nothing until a
+/// method of the trait is called on the value they return: `Iterator`,
+/// `DoubleEndedIterator` and `IntoIterator` ("iterators are lazy"), and the
+/// I/O traits (`BufReader::new`, `lines`, `take`, `chain`, `by_ref` read
+/// nothing; `BufWriter::new` writes nothing, and what a `BufWriter` flushes
+/// later, on `into_inner` or when dropped, came in through `write` calls,
+/// each charged where it is made).
+fn is_lazy_trait(tcx: TyCtxt<'_>, trait_id: DefId) -> bool {
     matches!(
         tcx.get_diagnostic_name(trait_id)
             .as_ref()
             .map(|name| name.as_str()),
         Some("Iterator" | "DoubleEndedIterator" | "IntoIterator")
+    ) || is_io_trait(tcx, trait_id)
+}
+
+/// Whether `trait_id` is `std::io::Read`, `Write`, `BufRead` or `Seek`, whose
+/// table entries describe each method apart from the stream it is called
+/// on: what the stream does comes from its type.
+fn is_io_trait(tcx: TyCtxt<'_>, trait_id: DefId) -> bool {
+    matches!(
+        tcx.get_diagnostic_name(trait_id)
+            .as_ref()
+            .map(|name| name.as_str()),
+        Some("IoRead" | "IoWrite" | "IoBufRead" | "IoSeek")
     )
+}
+
+/// Whether trait impl `impl_id` wraps another stream: one of its own type
+/// parameters is bound by an I/O trait (`impl<R: Read> BufRead for
+/// BufReader<R>`, `impl<W: Write> Write for Box<W>`). What such an impl does
+/// with the stream is what the inner one does, which generic code is
+/// charged with through the bound (#16's rule 4); an impl with no such bound
+/// reads or writes something itself.
+fn is_stream_wrapper(tcx: TyCtxt<'_>, impl_id: DefId) -> bool {
+    tcx.clauses_of(impl_id)
+        .clauses
+        .iter()
+        .filter_map(|(clause, _)| clause.as_trait_clause())
+        .any(|predicate| {
+            let predicate = predicate.skip_binder();
+            matches!(predicate.self_ty().kind(), ty::Param(_))
+                && is_io_trait(tcx, predicate.def_id())
+        })
 }
 
 /// Who wrote a function's definition, as far as claims tables and defaults
@@ -3867,6 +4179,8 @@ mod tests {
             "callbacks_fail",
             "det_pass",
             "det_fail",
+            "io_pass",
+            "io_fail",
         ] {
             Test::example(NAME, example).run();
         }
