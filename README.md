@@ -74,9 +74,9 @@ Callers see `save_snapshot` as `idempotent`, exactly as if it said so. Its own b
 
 The standard library comes with claims: a built-in table ([`warrant-lint/std.toml`](warrant-lint/std.toml)) says `std::fs` touches the filesystem, sockets touch the network, `println!` and the standard streams are `console`, `std::env` is `env`, `Instant::now`, `SystemTime::now` and `thread::sleep` are `clock`, `std::process` is `process`, `unwrap` may panic, and collections, strings, iterators, `Option`/`Result`, formatting to a `String`, threads, channels, atomics, locks and cells are pure (or `may_panic` where std documents a panic, such as `Mutex::lock` or `RefCell::borrow_mut`). Standard-library code whose effect the vocabulary can't name (`Read`/`Write` on an unknown target, and `HashMap::new`'s per-process random seed) is deliberately left out.
 
-Warrant never assumes undeclared code is pure. A call to a function with no claim, or through a function value it can't name, leaves the caller's claim unverified, and is reported once:
+Warrant never assumes undeclared code is pure. A call to a function with no claim, or through a function value it can't name, leaves the caller's claim unverified, and every such call is reported, at its own span:
 
-- In a function declared `pure`, or `idempotent` or `deterministic` (not asserted), it is an **error**, `warrant_unverified`. Those claims are about everything the function does, and can't be shown while one call is unknown. A call that leaves two of them unverified (`pure, deterministic`) is still reported once, naming both.
+- In a function declared `pure`, or `idempotent` or `deterministic` (not asserted), it is an **error**, `warrant_unverified`. Those claims are about everything the function does, and can't be shown while one call is unknown. A call that leaves two of them unverified (`pure, deterministic`) is still one diagnostic, naming both.
 - Elsewhere (only `effects(...)`, or an asserted `idempotent` or `deterministic`) it is a **warning**, `warrant_unknown_callee`, naming the claim left not fully checked.
 
 ```text
@@ -89,12 +89,16 @@ error: `builds_a_hash_map` is declared `pure` but calls `std::collections::HashM
   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
           [warrant_lint.claims]
           "std::collections::HashMap::new" = "..."
-  = help: otherwise, weaken the claim: declare the `effects(...)` `builds_a_hash_map` may have instead of `pure`
+  = help: otherwise, if `builds_a_hash_map` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 ```
 
 ```text
 warning: `reader` calls `undeclared`, which has no `#[warrant]` claim, so the claim `effects(db_read)` on `reader` is not fully checked
 ```
+
+The advice comes in order: first give the callee a claim (an attribute, or a `dylint.toml` entry with the exact key), and only if the caller really can't keep its claim, weaken it, with one way out per unverified claim in one sentence. When a function calls the same unknown callee more than once, each call is reported, but only the first explains; the others point back to it. When several unknown callees in one function share a parent path (`ext::Hasher::new`, `ext::Hasher::update`), the first report also shows the prefix entry that covers them all (`"ext::Hasher::*" = "..."`).
+
+Calls in one macro call that break a claim the same way are reported once, at the macro call, with a note naming the other callees: `writeln!(std::io::stderr(), ..)` in a `pure` function calls both `stderr` and `Stderr::write_fmt`, and is one `console` error, not two. Unknown callees are not merged this way, since each needs its own claim.
 
 To accept one such function deliberately, allow or expect `warrant_unverified` on it (as below for `warrant_effects`). This split is provisional (#12).
 

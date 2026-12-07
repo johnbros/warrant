@@ -66,6 +66,23 @@ fn calls_undeclared(id: u32) -> u32 {
     undeclared(id)
 }
 
+// Each call to the same unknown callee is reported at its own span, but
+// only the first in a function explains how to give it claims; later ones
+// point back to it.
+#[warrant(pure)]
+fn calls_undeclared_twice(id: u32) -> u32 {
+    undeclared(id) + undeclared(id + 1)
+}
+
+// A call where the lint is allowed is not the first report: the next one
+// explains in full.
+#[warrant(pure)]
+fn allows_the_first_undeclared(id: u32) -> u32 {
+    #[allow(warrant_unverified)]
+    let first = undeclared(id);
+    first + undeclared(id + 1)
+}
+
 // So it is under a checked `idempotent`: whether the call is safe to repeat
 // is unknown.
 #[warrant(idempotent, effects(db_write))]
@@ -156,6 +173,8 @@ fn main() {
     pure_but_writes_in_closure(1);
     pure_but_calls_method(&Repo);
     let _ = calls_undeclared(1);
+    let _ = calls_undeclared_twice(1);
+    let _ = allows_the_first_undeclared(1);
     let _ = idempotent_calls_undeclared(1);
     let _ = reader_calls_undeclared(1);
     let _ = asserted_calls_undeclared(1);

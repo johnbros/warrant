@@ -146,7 +146,8 @@ fn sharing(shared: &Arc<u32>, cell: &Cell<u32>) -> usize {
 }
 
 // Formatting is not `deterministic` (`{:p}` prints an address), paths follow
-// the OS's syntax, and `size_of` is a fact about the target.
+// the OS's syntax, and `size_of` is a fact about the target. `format!` is
+// one diagnostic, naming the other callees it expands to in a note.
 #[warrant(pure, deterministic)]
 fn describe(id: u32, dir: &Path) -> (String, usize) {
     let name = format!("{id}");

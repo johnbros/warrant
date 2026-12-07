@@ -149,7 +149,7 @@ note: here it calls `send`, which has effect `network`
 LL |         send(self.0);
    |         ^^^^^^^^^^^^
    = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
-   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Ticks as std::iter::Iterator>::next` on a known type, or passes the type to code that may call it, is told the call's claims are unknown
+   = note: code with a claim that calls `<Ticks as std::iter::Iterator>::next` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
    = help: declare what `<Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
    = note: `#[warn(warrant_impl_exceeds_default)]` on by default
 
@@ -163,7 +163,7 @@ LL |     ticks.next()
    = note: those claims hold for implementations that keep to them; `<Ticks as std::iter::Iterator>::next` does not (see the warning on it), so what it does is unknown
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
    = help: add a `#[warrant(...)]` claim to `<Ticks as std::iter::Iterator>::next` saying what it does
-   = help: otherwise, weaken the claim: declare the `effects(...)` `tick` may have instead of `pure`
+   = help: otherwise, if `tick` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
    = note: `#[deny(warrant_unverified)]` on by default
 
 error: `tick_three` is declared `pure` but calls `std::iter::Iterator::sum`, which may call `<Ticks as std::iter::Iterator>::next`, which has no `#[warrant]` claim and does more than the claims the table gives `std::iter::Iterator::next`
@@ -176,7 +176,7 @@ LL |     ticks.take(3).sum()
    = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
    = help: add a `#[warrant(...)]` claim to `<Ticks as std::iter::Iterator>::next` saying what it does
-   = help: otherwise, weaken the claim: declare the `effects(...)` `tick_three` may have instead of `pure`
+   = help: otherwise, if `tick_three` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 warning: `tick_and_send` calls `<Ticks as std::iter::Iterator>::next`, which has no `#[warrant]` claim and does more than the claims the table gives `std::iter::Iterator::next`, so the claim `effects(network)` on `tick_and_send` is not fully checked
   --> $DIR/traits_table_fail.rs:162:5
@@ -197,7 +197,7 @@ LL | #[derive(Clone)]
    |
    = note: it calls `std::sync::OnceLock::clone`, which is not `deterministic`
    = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
-   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Config as std::clone::Clone>::clone` on a known type, or passes the type to code that may call it, is checked as if `<Config as std::clone::Clone>::clone` claimed `pure`
+   = note: code with a claim that calls `<Config as std::clone::Clone>::clone` on a known type, passes the type to generic code, or converts it to `dyn`, is checked as if `<Config as std::clone::Clone>::clone` claimed `pure`; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
    = help: `<Config as std::clone::Clone>::clone` is derived, so it can't carry a claim; implement the trait by hand with a `#[warrant(...)]` claim to give it one
 
 error: `copy_config_exactly` is declared `deterministic` but calls `<Config as std::clone::Clone>::clone`, which is not

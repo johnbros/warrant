@@ -105,6 +105,13 @@ fn saves_inside_vec(id: u32) -> Vec<()> {
     vec![save(id)]
 }
 
+// Calls with the same problem in one macro call are one diagnostic, at the
+// macro call, naming the others.
+#[warrant(pure)]
+fn saves_twice_inside_vec(id: u32) -> Vec<()> {
+    vec![save(id), save(id + 1)]
+}
+
 // --- FFI ----------------------------------------------------------------------------
 
 unsafe extern "C" {
@@ -211,6 +218,7 @@ fn main() {
     let _ = saves_in_map(&[1]);
     saves_through_a_local_macro(1);
     let _ = saves_inside_vec(1);
+    let _ = saves_twice_inside_vec(1);
     let _ = calls_ffi(-1);
     let _ = saves_async(1);
     let _ = awaits_a_writer();

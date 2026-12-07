@@ -109,7 +109,7 @@ LL |     fn name(&self) -> String;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
    = help: add a `#[warrant(...)]` claim to `undeclared`
-   = help: otherwise, move this call out of `<Cache as Store>::name`, or weaken the claim on `Store::name`
+   = help: otherwise, if `<Cache as Store>::name` can't keep the claim, weaken it: move this call out of `<Cache as Store>::name`, or weaken `pure` on `Store::name`
    = note: `#[deny(warrant_unverified)]` on by default
 
 warning: `<Memo as Store>::get` calls `undeclared`, which has no `#[warrant]` claim, so the claim `effects(db_read)` it inherits from `Store::get` is not fully checked
@@ -139,7 +139,7 @@ LL |     fn put(&self, id: u32);
    |     ^^^^^^^^^^^^^^^^^^^^^^^
    = note: `idempotent` is checked against every call in the body, so a call with unknown effects leaves it unverified
    = help: add a `#[warrant(...)]` claim to `undeclared`
-   = help: otherwise, if `<Memo as Store>::put` really is safe to retry, give it its own `#[warrant(assert(idempotent), ...)]`; nothing will check it
+   = help: otherwise, if `<Memo as Store>::put` can't keep the claim, weaken it: give `<Memo as Store>::put` its own `#[warrant(assert(idempotent), ...)]` if it is safe to retry all the same (nothing will check it)
 
 warning: `<Order as std::clone::Clone>::clone` has no `#[warrant]` claim, and does more than the claims the table gives `std::clone::Clone::clone`
   --> $DIR/traits_fail.rs:107:5
@@ -153,7 +153,7 @@ note: here it calls `save`, which has effect `db_write`
 LL |         save(self.id);
    |         ^^^^^^^^^^^^^
    = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
-   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Order as std::clone::Clone>::clone` on a known type, or passes the type to code that may call it, is told the call's claims are unknown
+   = note: code with a claim that calls `<Order as std::clone::Clone>::clone` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
    = help: declare what `<Order as std::clone::Clone>::clone` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
    = note: `#[warn(warrant_impl_exceeds_default)]` on by default
 
@@ -169,7 +169,7 @@ note: here it calls `std::fs::read`, which has effect `fs`
 LL |         let _ = std::fs::read("orders.log");
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: the claims on `std::fmt::Display::fmt` come from the built-in table: `"std::fmt::*" = "pure"`
-   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Order as std::fmt::Display>::fmt` on a known type, or passes the type to code that may call it, is told the call's claims are unknown
+   = note: code with a claim that calls `<Order as std::fmt::Display>::fmt` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
    = help: declare what `<Order as std::fmt::Display>::fmt` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 warning: `<Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`
@@ -184,7 +184,7 @@ note: here it calls `send`, which has effect `network`
 LL |         send(self.0);
    |         ^^^^^^^^^^^^
    = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
-   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<Ticks as std::iter::Iterator>::next` on a known type, or passes the type to code that may call it, is told the call's claims are unknown
+   = note: code with a claim that calls `<Ticks as std::iter::Iterator>::next` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
    = help: declare what `<Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 warning: `<ParseError as std::convert::From<std::num::ParseIntError>>::from` has no `#[warrant]` claim, and does more than the claims the table gives `std::convert::From::from`
@@ -199,7 +199,7 @@ note: here it calls `save`, which has effect `db_write`
 LL |         save(0);
    |         ^^^^^^^
    = note: the claims on `std::convert::From::from` come from the built-in table: `"std::convert::From::from" = "pure, deterministic"`
-   = note: calls through the trait from generic code or `dyn` still assume those claims; code with a claim that calls `<ParseError as std::convert::From<std::num::ParseIntError>>::from` on a known type, or passes the type to code that may call it, is told the call's claims are unknown
+   = note: code with a claim that calls `<ParseError as std::convert::From<std::num::ParseIntError>>::from` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
    = help: declare what `<ParseError as std::convert::From<std::num::ParseIntError>>::from` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 error: `lookups` is declared `pure` but calls `<Registry as std::ops::Index<u32>>::index`, which has effect `may_panic`
@@ -222,7 +222,7 @@ LL |     registry[1] + plain[0] + list[1..][0]
    |
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
    = help: add a `#[warrant(...)]` claim to `<Plain as std::ops::Index<usize>>::index`
-   = help: otherwise, weaken the claim: declare the `effects(...)` `lookups` may have instead of `pure`
+   = help: otherwise, if `lookups` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `parse` is declared `pure` but calls `std::ops::FromResidual::from_residual`, which may call `<ParseError as std::convert::From<std::num::ParseIntError>>::from`, which has no `#[warrant]` claim and does more than the claims the table gives `std::convert::From::from`
   --> $DIR/traits_fail.rs:193:8
@@ -234,7 +234,7 @@ LL |     Ok(text.parse::<u32>()?)
    = note: the claims on `std::convert::From::from` come from the built-in table: `"std::convert::From::from" = "pure, deterministic"`
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
    = help: add a `#[warrant(...)]` claim to `<ParseError as std::convert::From<std::num::ParseIntError>>::from` saying what it does
-   = help: otherwise, weaken the claim: declare the `effects(...)` `parse` may have instead of `pure`
+   = help: otherwise, if `parse` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `total` is declared `pure` but calls `<Money as std::ops::Add>::add`, which has effect `db_read`
   --> $DIR/traits_fail.rs:200:5
@@ -320,7 +320,7 @@ LL |     db.label()
    |
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
    = help: add a `#[warrant(...)]` claim to `Named::label`, which every implementation must then keep to, or to `<Db as Named>::label`
-   = help: otherwise, weaken the claim: declare the `effects(...)` `label_of` may have instead of `pure`
+   = help: otherwise, if `label_of` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `<Scratch as Snapshot>::save` implements `Snapshot::save`, which is `idempotent`, but calls `std::fs::write`, which is not
   --> $DIR/traits_fail.rs:260:17

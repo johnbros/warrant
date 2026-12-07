@@ -64,7 +64,7 @@ use rustc_errors::{Diag, DiagCtxtHandle, Diagnostic, Level};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_hir::{Expr, ExprKind, HirId, ImplItem, ImplItemKind, OpaqueTyOrigin};
+use rustc_hir::{Expr, ExprKind, HirId, ImplItem, ImplItemKind, Node, OpaqueTyOrigin};
 use rustc_lint::{LateContext, LateLintPass, Lint, LintContext, LintStore};
 use rustc_middle::hir::nested_filter::OnlyBodies;
 use rustc_middle::traits::ImplSource;
@@ -72,7 +72,7 @@ use rustc_middle::ty::adjustment::{Adjust, PointerCoercion};
 use rustc_middle::ty::{self, GenericArgsRef, Ty, TyCtxt, TypeVisitableExt, Upcast};
 use rustc_session::Session;
 
-use rustc_span::{DesugaringKind, Span};
+use rustc_span::{DesugaringKind, ExpnKind, MacroKind, Span};
 use warrant_core::{Claims, Effect, Entry, Property};
 
 use crate::config::{Config, Origin};
@@ -346,6 +346,10 @@ struct Warrant {
     /// result so far relied on assuming that one further down keeps to its
     /// entry (a cycle), in which case it is not cached.
     in_progress: RefCell<Vec<(DefId, bool)>>,
+    /// Diagnostics about calls, held until the end of the calling
+    /// function's body, so that repeats can be shortened and the calls one
+    /// macro makes merged (see [`flush`]).
+    out: Sink,
 }
 
 /// Registers the lints with rustc. Dylint calls this when it loads the library.
@@ -366,6 +370,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             config: Arc::clone(&config),
             quiet: RefCell::default(),
             in_progress: RefCell::default(),
+            out: Sink::Emit(RefCell::default()),
         })
     }));
 }
@@ -383,8 +388,20 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
     /// after every other check, and also when they found violations: the
     /// snapshot records what is claimed, not whether it holds.
     fn check_crate_post(&mut self, cx: &LateContext<'tcx>) {
+        // Anything not flushed at the end of its function's body.
+        self.flush(cx, None);
         if let Some(dir) = &self.config.snapshot {
             snapshot::write(cx, dir);
+        }
+    }
+
+    /// Reports what was found in the body of a function (not a closure in
+    /// it, whose calls count against the function), now that all of it has
+    /// been seen.
+    fn check_body_post(&mut self, cx: &LateContext<'tcx>, body: &rustc_hir::Body<'tcx>) {
+        let owner = cx.tcx.hir_body_owner_def_id(body.id()).to_def_id();
+        if cx.tcx.typeck_root_def_id(owner) == owner {
+            self.flush(cx, Some(owner));
         }
     }
 
@@ -404,7 +421,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         // function that owns it, so climb to the outermost body owner.
         let owner = cx.tcx.hir_body_owner_def_id(body).to_def_id();
         let caller = cx.tcx.typeck_root_def_id(owner);
-        self.check_in_body(cx, expr, caller, None, &Sink::Emit);
+        self.check_in_body(cx, expr, caller, None, &self.out);
     }
 }
 
@@ -445,6 +462,7 @@ impl Warrant {
             inherited: governing.inherited.as_ref(),
             span: report_span(cx, expr.span),
             hir_id: expr.hir_id,
+            macro_call: macro_call(cx.tcx, expr),
             sink,
         };
         if let Some(call) = call {
@@ -684,7 +702,7 @@ impl Warrant {
         walker.visit_body(body);
         match sink {
             Sink::Collect(findings) => findings.into_inner(),
-            Sink::Emit => unreachable!("the sink collects"),
+            Sink::Emit(_) => unreachable!("the sink collects"),
         }
     }
 
@@ -730,9 +748,9 @@ impl Warrant {
             None => "is told the call's claims are unknown".into(),
         };
         notes.push(format!(
-            "calls through the trait from generic code or `dyn` still assume those claims; code \
-             with a claim that calls `{name}` on a known type, or passes the type to code that \
-             may call it, {treated}"
+            "code with a claim that calls `{name}` on a known type, passes the type to generic \
+             code, or converts it to `dyn`, {treated}; only calls where the lint can't see the \
+             type (inside std, or through a `dyn` made elsewhere) still assume the table's claims"
         ));
         let help = if is_derived(tcx, impl_fn) {
             format!(
@@ -1274,6 +1292,7 @@ impl Warrant {
                      checked every future this can be, allow `{lint}` here"
                 ),
             },
+            None,
         );
     }
 
@@ -1352,6 +1371,7 @@ impl Warrant {
                          you have checked every function this can be, allow `{lint}` here"
                     ),
                 },
+                None,
             );
         }
     }
@@ -1378,14 +1398,19 @@ struct Site<'a> {
     span: Span,
     /// The expression checked, for its lint levels.
     hir_id: HirId,
+    /// The macro call in the user's code the call is part of, if any:
+    /// produced by it (`write_fmt` in `writeln!`) or written as one of its
+    /// arguments (`stderr()` in `writeln!(stderr(), ..)`).
+    macro_call: Option<Span>,
     /// Where what is found goes.
     sink: &'a Sink,
 }
 
 /// What becomes of what a check finds.
 enum Sink {
-    /// Reported as a diagnostic.
-    Emit,
+    /// Reported as diagnostics, once the calling function's body has been
+    /// seen whole (see [`flush`]).
+    Emit(RefCell<Vec<Pending>>),
     /// Collected, unreported: the quiet check of an impl against a table
     /// entry, which only needs to know whether, and where, it does more.
     Collect(RefCell<Vec<Finding>>),
@@ -1403,6 +1428,54 @@ struct Finding {
     property: Option<Property>,
 }
 
+/// A diagnostic about a call, waiting for the end of the calling function's
+/// body.
+struct Pending {
+    caller: DefId,
+    lint: &'static Lint,
+    hir_id: HirId,
+    span: Span,
+    diag: ClaimDiag,
+    grouping: Grouping,
+}
+
+/// What lets [`flush`] tell that diagnostics repeat one another.
+#[derive(Default)]
+struct Grouping {
+    /// Set for a diagnostic about a call in a macro call that others from
+    /// the same macro call may share.
+    merge: Option<Merge>,
+    /// Set for a call to a named callee with unknown claims.
+    repeat: Option<Repeat>,
+}
+
+/// A call in a macro call whose diagnostic says what others from the same
+/// macro call may say too: the same lint, for the same missing claims.
+struct Merge {
+    /// The macro call in the user's code.
+    macro_call: Span,
+    /// What the call breaks: one diagnostic per macro call and value.
+    key: String,
+    /// The callee, for the note on the diagnostic the others merge into.
+    callee: String,
+    /// How the note ends, for one other callee and for several: "has effect
+    /// `console` too", "have effect `console` too".
+    same: [String; 2],
+}
+
+/// A call to a named callee with unknown claims, for which one long
+/// diagnostic per function is enough.
+struct Repeat {
+    /// The callee as the diagnostic names it.
+    callee: String,
+    /// The diagnostic to report in place of the long one at later calls in
+    /// the same function, but for the note pointing back.
+    brief: ClaimDiag,
+    /// For a callee that a `dylint.toml` entry can cover, the most specific
+    /// key the diagnostic suggests.
+    key: Option<String>,
+}
+
 /// Reports `diag` under `lint`, or, in a quiet check, records `short`,
 /// unless the lint is allowed where the expression is: an `allow` in an
 /// impl's body accepts what it covers, as it would if the body were checked
@@ -1414,9 +1487,17 @@ fn emit(
     span: Span,
     diag: ClaimDiag,
     short: String,
+    grouping: Grouping,
 ) {
     match site.sink {
-        Sink::Emit => cx.emit_span_lint(lint, span, diag),
+        Sink::Emit(pending) => pending.borrow_mut().push(Pending {
+            caller: site.caller,
+            lint,
+            hir_id: site.hir_id,
+            span,
+            diag,
+            grouping,
+        }),
         Sink::Collect(findings) => {
             if cx.tcx.lint_level_spec_at_node(lint, site.hir_id).is_allow() {
                 return;
@@ -1435,6 +1516,185 @@ fn emit(
             });
         }
     }
+}
+
+/// For a check of `site`'s call that may be merged with others from the
+/// same macro call: `key` says what is wrong, `same` how a note ends that
+/// names the others (see [`Merge::same`]).
+fn merge(site: &Site<'_>, key: String, callee: &str, same: [String; 2]) -> Grouping {
+    Grouping {
+        merge: site.macro_call.map(|macro_call| Merge {
+            macro_call,
+            key,
+            callee: callee.to_owned(),
+            same,
+        }),
+        repeat: None,
+    }
+}
+
+impl Warrant {
+    /// Reports the diagnostics held for `caller`'s body, or for every
+    /// function if `None`, in the order they were found, after two rules
+    /// that keep one cause from filling the screen:
+    ///
+    /// - *One macro call, one diagnostic per problem.* Diagnostics under the
+    ///   same lint about calls in the same macro call in the user's code
+    ///   (`writeln!(stderr(), ..)` calls `stderr` and `Stderr::write_fmt`)
+    ///   that miss the same claims (the same undeclared effects, say) become
+    ///   the first of them, reported at the whole macro call, with a note
+    ///   naming the other callees. Calls with unknown claims are not merged:
+    ///   each needs its own claim.
+    /// - *One long explanation per unknown callee.* The second and later calls
+    ///   to the same unknown callee in one function are each still reported,
+    ///   at their own span, but briefly, pointing back to the first. The
+    ///   first report of a callee a `dylint.toml` entry can cover also says,
+    ///   when other unknown callees in the function share its parent path
+    ///   (`ext::Hasher::new`, `ext::Hasher::update`), that one prefix entry
+    ///   covers them all.
+    ///
+    /// Diagnostics the lint is allowed or expected at are reported as they
+    /// are, so `allow` and `expect` behave as before, and take no part in
+    /// either rule.
+    fn flush(&self, cx: &LateContext<'_>, caller: Option<DefId>) {
+        let Sink::Emit(pending) = &self.out else {
+            unreachable!("the lint pass reports what it finds");
+        };
+        let (mine, rest): (Vec<Pending>, Vec<Pending>) = pending
+            .take()
+            .into_iter()
+            .partition(|p| caller.is_none_or(|caller| p.caller == caller));
+        *pending.borrow_mut() = rest;
+        let tcx = cx.tcx;
+        let quiet = |p: &Pending| {
+            let level = tcx.lint_level_spec_at_node(p.lint, p.hir_id);
+            level.is_allow() || level.is_expect()
+        };
+
+        // Merge diagnostics from one macro call. `merged[i]` lists the
+        // callees merged into `kept[i]`, in order.
+        let mut kept: Vec<Pending> = Vec::new();
+        let mut merged: Vec<Vec<String>> = Vec::new();
+        for p in mine {
+            let into = match &p.grouping.merge {
+                Some(m) if !quiet(&p) => kept.iter().position(|k| {
+                    k.caller == p.caller
+                        && k.lint.name == p.lint.name
+                        && !quiet(k)
+                        && k.grouping
+                            .merge
+                            .as_ref()
+                            .is_some_and(|km| km.macro_call == m.macro_call && km.key == m.key)
+                }),
+                _ => None,
+            };
+            match into {
+                Some(i) => merged[i].push(p.grouping.merge.expect("checked above").callee),
+                None => {
+                    kept.push(p);
+                    merged.push(Vec::new());
+                }
+            }
+        }
+        for (p, others) in kept.iter_mut().zip(&merged) {
+            let (Some(m), false) = (&p.grouping.merge, others.is_empty()) else {
+                continue;
+            };
+            p.span = m.macro_call;
+            let same = &m.same[usize::from(others.len() > 1)];
+            p.diag.notes.push(format!(
+                "this macro call also calls {}, which {same}",
+                join_list(count_names(others))
+            ));
+        }
+
+        // Shorten repeated reports of the same unknown callee; note where a
+        // prefix entry would cover several.
+        let mut firsts: Vec<(DefId, String, usize)> = Vec::new();
+        for i in 0..kept.len() {
+            if quiet(&kept[i]) {
+                continue;
+            }
+            let Some(repeat) = &kept[i].grouping.repeat else {
+                continue;
+            };
+            let caller = kept[i].caller;
+            if firsts
+                .iter()
+                .any(|(c, callee, _)| *c == caller && *callee == repeat.callee)
+            {
+                let mut brief = repeat.brief.clone();
+                brief.notes.push(format!(
+                    "see the first report of `{}` in `{}` for how to declare it",
+                    repeat.callee,
+                    tcx.def_path_str(caller)
+                ));
+                kept[i].diag = brief;
+            } else {
+                firsts.push((caller, repeat.callee.clone(), i));
+            }
+        }
+        let mut covered: Vec<usize> = Vec::new();
+        for (n, &(caller, _, i)) in firsts.iter().enumerate() {
+            if covered.contains(&n) {
+                continue;
+            }
+            let Some(parent) = prefix_of(&kept[i]) else {
+                continue;
+            };
+            let others: Vec<usize> = (n + 1..firsts.len())
+                .filter(|&m| firsts[m].0 == caller && prefix_of(&kept[firsts[m].2]) == Some(parent))
+                .collect();
+            if others.is_empty() {
+                continue;
+            }
+            covered.extend(&others);
+            let keys = join_names(others.iter().filter_map(|&m| key_of(&kept[firsts[m].2])));
+            let help = format!(
+                "`{}` also calls {keys} with no claims; if one claim fits all of them, one entry \
+                 covers everything under `{parent}`:\n[warrant_lint.claims]\n\
+                 \"{parent}::*\" = \"...\"",
+                tcx.def_path_str(caller)
+            );
+            let helps = &mut kept[i].diag.helps;
+            helps.insert(1.min(helps.len()), help);
+        }
+
+        for p in kept {
+            tcx.emit_node_span_lint(p.lint, p.hir_id, p.span, p.diag);
+        }
+    }
+}
+
+/// The most specific `dylint.toml` key for `p`'s unknown callee, if an
+/// entry can cover it.
+fn key_of(p: &Pending) -> Option<&str> {
+    p.grouping.repeat.as_ref()?.key.as_deref()
+}
+
+/// The path a prefix entry for `p`'s unknown callee would cover: its key's
+/// parent (`ext::Hasher` for `ext::Hasher::update`).
+fn prefix_of(p: &Pending) -> Option<&str> {
+    Some(key_of(p)?.rsplit_once("::")?.0)
+}
+
+/// `names` quoted, without repeats, in order, each repeated one with how
+/// many times it occurs: "`save` (2 calls)".
+fn count_names(names: &[String]) -> Vec<String> {
+    let mut counted: Vec<(&str, usize)> = Vec::new();
+    for name in names {
+        match counted.iter_mut().find(|(n, _)| n == name) {
+            Some((_, count)) => *count += 1,
+            None => counted.push((name, 1)),
+        }
+    }
+    counted
+        .into_iter()
+        .map(|(name, count)| match count {
+            1 => format!("`{name}`"),
+            _ => format!("`{name}` ({count} calls)"),
+        })
+        .collect()
 }
 
 /// Visits every expression in a body, closures and `async` blocks included.
@@ -1616,7 +1876,11 @@ impl Through<'_> {
 
 /// "`a`", "`a` and `b`", "`a`, `b` and `c`".
 fn join_names<'s>(names: impl Iterator<Item = &'s str>) -> String {
-    let names: Vec<String> = names.map(|name| format!("`{name}`")).collect();
+    join_list(names.map(|name| format!("`{name}`")).collect())
+}
+
+/// "a", "a and b", "a, b and c".
+fn join_list(names: Vec<String>) -> String {
     match names.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => names.concat(),
@@ -1731,6 +1995,7 @@ fn check_reached(
                 helps: Vec::new(),
             },
             format!("{phrase}, which {has} {list}"),
+            Grouping::default(),
         );
     }
     if !hazards.is_empty() {
@@ -1770,6 +2035,7 @@ fn check_reached(
                 helps: vec![assert_help(site, Property::Idempotent)],
             },
             format!("{phrase}, which {is} not `idempotent`"),
+            Grouping::default(),
         );
     }
     if nondeterministic {
@@ -1829,6 +2095,7 @@ fn check_reached(
                 helps,
             },
             format!("{phrase}, which {is} not `deterministic`"),
+            Grouping::default(),
         );
     }
 
@@ -1861,6 +2128,7 @@ fn check_reached(
                 notes: Vec::new(),
                 help,
             },
+            None,
         );
     }
 }
@@ -2027,6 +2295,15 @@ fn check_deterministic(
             helps,
         },
         format!("calls `{name}`, which is not `deterministic`"),
+        merge(
+            site,
+            String::new(),
+            name,
+            [
+                "is not `deterministic` either".into(),
+                "are not `deterministic` either".into(),
+            ],
+        ),
     );
 }
 
@@ -2127,6 +2404,12 @@ fn check_effects(
             helps: Vec::new(),
         },
         format!("calls `{callee}`, which has {effects}"),
+        merge(
+            site,
+            effects.clone(),
+            callee,
+            [format!("has {effects} too"), format!("have {effects} too")],
+        ),
     );
 }
 
@@ -2167,6 +2450,15 @@ fn check_idempotent(
             helps: vec![help],
         },
         format!("calls `{callee}`, which is not `idempotent`"),
+        merge(
+            site,
+            list_effects(hazards),
+            callee,
+            [
+                "is not `idempotent` either".into(),
+                "are not `idempotent` either".into(),
+            ],
+        ),
     );
 }
 
@@ -2199,11 +2491,16 @@ fn report_unknown(
 ) {
     let name = &callee.name;
     let mut context = inherited_context(cx, site);
-    if let Some(outer) = passed_to {
-        context.notes.push(format!(
-            "`{name}` is passed to `{outer}`, which may call it"
-        ));
-    }
+    let passed =
+        passed_to.map(|outer| format!("`{name}` is passed to `{outer}`, which may call it"));
+    context.notes.extend(passed.clone());
+    let named = |callee: &str, key: Option<&String>| {
+        Some(Named {
+            callee: callee.to_owned(),
+            key: key.cloned(),
+            passed: passed.clone(),
+        })
+    };
     let local_impl = callee.impl_fn.filter(|impl_fn| impl_fn.is_local());
     if let Some(trait_fn) = &callee.exceeds_default {
         // A local impl with no claim that does more than the table assumes.
@@ -2230,10 +2527,11 @@ fn report_unknown(
                 notes,
                 help,
             },
+            named(name, None),
         );
         return;
     }
-    let (what, help) = if callee.def_id.is_local() {
+    let (what, help, named) = if callee.def_id.is_local() {
         let help = match local_impl {
             Some(impl_fn) => format!(
                 "add a `#[warrant(...)]` claim to `{name}`, which every implementation must then \
@@ -2245,6 +2543,7 @@ fn report_unknown(
         (
             format!("calls `{name}`, which has no `#[warrant]` claim"),
             help,
+            named(name, None),
         )
     } else if let Some(impl_fn) = local_impl {
         // A trait from elsewhere with no claims, implemented here: the impl
@@ -2256,6 +2555,7 @@ fn report_unknown(
                  method it implements, has no table entry"
             ),
             format!("add a `#[warrant(...)]` claim to `{impl_name}`"),
+            named(&impl_name, None),
         )
     } else {
         let mut help = if paths::is_std(cx.tcx, callee.def_id) {
@@ -2276,6 +2576,7 @@ fn report_unknown(
         (
             format!("calls `{name}`, which has no `#[warrant]` claim or table entry"),
             help,
+            named(name, callee.keys.last()),
         )
     };
     report_unknown_call(
@@ -2288,7 +2589,20 @@ fn report_unknown(
             notes: Vec::new(),
             help,
         },
+        named,
     );
+}
+
+/// A named callee with unknown claims, for [`report_unknown_call`].
+struct Named {
+    /// The callee as the diagnostic names it.
+    callee: String,
+    /// The most specific `dylint.toml` key the diagnostic suggests, if an
+    /// entry can cover the callee.
+    key: Option<String>,
+    /// The note saying the callee is passed to a function that may call
+    /// it, if it is.
+    passed: Option<String>,
 }
 
 /// How to give a local impl method that does more than a table entry
@@ -2377,6 +2691,7 @@ fn report_value_call(cx: &LateContext<'_>, site: &Site<'_>, ty: Ty<'_>) {
                  have checked every function this can be, allow `{lint}` here"
             ),
         },
+        None,
     );
 }
 
@@ -2404,14 +2719,17 @@ fn unknown_call_lint(site: &Site<'_>) -> &'static Lint {
     }
 }
 
-/// Reports a call whose effects are unknown, once, under the lint
+/// Reports a call whose effects are unknown under the lint
 /// [`unknown_call_lint`] picks, saying which claim it leaves unchecked.
+/// `named` is set for a call to a named callee, so that later calls to it
+/// in the same function can be reported briefly (see [`Warrant::flush`]).
 fn report_unknown_call(
     cx: &LateContext<'_>,
     site: &Site<'_>,
     span: Span,
     context: Context,
     call: UnknownCall,
+    named: Option<Named>,
 ) {
     let caller = site.caller_name;
     let what = call.what;
@@ -2432,7 +2750,8 @@ fn report_unknown_call(
         },
         properties => {
             // One diagnostic per call, naming every claim it leaves
-            // unverified, with a way to weaken each.
+            // unverified, with one way to weaken them all, offered only as
+            // the alternative to giving the call claims.
             let names = properties
                 .iter()
                 .map(|property| format!("`{property}`"))
@@ -2452,13 +2771,20 @@ fn report_unknown_call(
                 "{names} {verb} checked against every call in the body, so a call with unknown \
                  {unknown} leaves {pronoun} unverified"
             ));
-            for (i, &property) in properties.iter().enumerate() {
-                let lead = if i == 0 { "otherwise," } else { "and" };
-                helps.push(format!("{lead} {}", weaken_help(site, property)));
-            }
+            helps.push(weaken_help(site, properties));
             format!("`{caller}` {} but {what}", caller_is_all(site, &names))
         }
     };
+    let repeat = named.map(|named| Repeat {
+        callee: named.callee,
+        brief: ClaimDiag {
+            message: message.clone(),
+            span_notes: Vec::new(),
+            notes: named.passed.into_iter().collect(),
+            helps: Vec::new(),
+        },
+        key: named.key,
+    });
     emit(
         cx,
         site,
@@ -2471,40 +2797,58 @@ fn report_unknown_call(
             helps,
         },
         what,
+        Grouping {
+            merge: None,
+            repeat,
+        },
     );
 }
 
-/// For an unknown call that leaves `property` unverified, the way out that
-/// does not give the call claims: a weaker claim, under which it is only a
-/// warning.
-fn weaken_help(site: &Site<'_>, property: Property) -> String {
+/// For an unknown call that leaves `properties` unverified, the way out
+/// that does not give the call claims, in one sentence: weaker claims, under
+/// which the call is only a warning. Each property needs its own way out,
+/// since the call is an error while any of them is still checked.
+fn weaken_help(site: &Site<'_>, properties: &[Property]) -> String {
     let caller = site.caller_name;
-    match (property, site.inherited) {
-        (Property::Pure, None) => format!(
-            "weaken the claim: declare the `effects(...)` `{caller}` may have instead of `pure`"
-        ),
-        (Property::Idempotent, None) => format!(
-            "weaken the claim: if `{caller}` really is safe to retry, write \
-             `assert(idempotent)` instead of `idempotent` (nothing will check it); if not, drop \
-             `idempotent`"
-        ),
-        (Property::Pure, Some(trait_fn)) => format!(
-            "move this call out of `{caller}`, or weaken the claim on `{}`",
-            trait_fn.name
-        ),
-        (Property::Idempotent, Some(_)) => format!(
-            "if `{caller}` really is safe to retry, give it its own \
-             `#[warrant(assert(idempotent), ...)]`; nothing will check it"
-        ),
-        (Property::Deterministic, None) => format!(
-            "weaken the claim: if `{caller}` really is deterministic, write \
-             `assert(deterministic)` instead of `deterministic` (nothing will check it); if not, \
-             drop `deterministic`"
-        ),
-        (Property::Deterministic, Some(_)) => format!(
-            "if `{caller}` really is deterministic, give it its own \
-             `#[warrant(assert(deterministic), ...)]`; nothing will check it"
-        ),
+    let ways: Vec<String> = properties
+        .iter()
+        .map(|&property| match (property, site.inherited) {
+            (Property::Pure, None) => {
+                "declare the `effects(...)` it has instead of `pure`".to_owned()
+            }
+            (Property::Pure, Some(trait_fn)) => format!(
+                "move this call out of `{caller}`, or weaken `pure` on `{}`",
+                trait_fn.name
+            ),
+            (property, None) => format!(
+                "write `assert({property})` instead of `{property}` if it is {} all the same \
+                 (nothing will check it), or drop `{property}`",
+                really(property)
+            ),
+            (property, Some(_)) => format!(
+                "give `{caller}` its own `#[warrant(assert({property}), ...)]` if it is {} all \
+                 the same (nothing will check it)",
+                really(property)
+            ),
+        })
+        .collect();
+    let (claims, them) = if properties.len() == 1 {
+        ("the claim", "it")
+    } else {
+        ("these claims", "them")
+    };
+    format!(
+        "otherwise, if `{caller}` can't keep {claims}, weaken {them}: {}",
+        ways.join("; and ")
+    )
+}
+
+/// What a function that keeps `property` is, completing "it is ...".
+fn really(property: Property) -> &'static str {
+    match property {
+        Property::Idempotent => "safe to retry",
+        Property::Deterministic => "deterministic",
+        Property::Pure => "pure",
     }
 }
 
@@ -2530,6 +2874,7 @@ fn pronoun(effects: &[Effect]) -> &'static str {
 
 /// One Warrant diagnostic: a message, notes pointing at other spans, notes,
 /// and helps.
+#[derive(Clone)]
 struct ClaimDiag {
     message: String,
     span_notes: Vec<(Span, String)>,
@@ -2726,6 +3071,44 @@ fn report_span(cx: &LateContext<'_>, span: Span) -> Span {
     } else {
         span
     }
+}
+
+/// The macro call in the user's code that `expr` is part of, if any: the
+/// outermost `name!(..)` call its span comes from, or, for an expression
+/// written as a macro argument, the one an enclosing expression in the
+/// same item comes from. Desugarings (`?`, `for`, `.await`) and attribute
+/// and derive macros are not macro calls here.
+fn macro_call(tcx: TyCtxt<'_>, expr: &Expr<'_>) -> Option<Span> {
+    if let Some(call) = bang_macro_call(expr.span) {
+        return Some(call);
+    }
+    for (_, node) in tcx.hir_parent_iter(expr.hir_id) {
+        match node {
+            Node::Expr(parent) => {
+                if let Some(call) = bang_macro_call(parent.span) {
+                    return Some(call);
+                }
+            }
+            Node::Item(_) | Node::ImplItem(_) | Node::TraitItem(_) | Node::ForeignItem(_) => {
+                break;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The outermost `name!(..)` call `span` was expanded from, if any.
+fn bang_macro_call(mut span: Span) -> Option<Span> {
+    let mut call = None;
+    while span.from_expansion() {
+        let data = span.ctxt().outer_expn_data();
+        if let ExpnKind::Macro(MacroKind::Bang, _) = data.kind {
+            call = Some(data.call_site);
+        }
+        span = data.call_site;
+    }
+    call
 }
 
 /// The claims declared on `def_id`, read from the marker `warrant-macros`

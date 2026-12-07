@@ -99,6 +99,15 @@ fn prints(n: u32) {
     println!("{n}");
 }
 
+// One macro call is one diagnostic per problem: `writeln!` calls both
+// `stderr` (its argument) and `Stderr::write_fmt`, both `console`, and is
+// reported once, at the macro call, naming the other in a note.
+#[warrant(pure)]
+fn writes_to_stderr_twice(n: u32) {
+    let _ = writeln!(std::io::stderr(), "{n}");
+    let _ = writeln!(std::io::stderr(), "{}", n + 1);
+}
+
 #[warrant(pure)]
 fn flushes(out: &mut std::io::Stdout) {
     let _ = out.flush();
@@ -142,6 +151,18 @@ fn pure_but_locks(
 #[warrant(pure)]
 fn builds_a_hash_map() -> std::collections::HashMap<u32, u32> {
     std::collections::HashMap::new()
+}
+
+// A hasher has no table entry. Each unknown callee is explained once per
+// function; the first report also says one prefix entry would cover all
+// three, since they share the parent path `std::hash::DefaultHasher`.
+#[warrant(pure, deterministic)]
+fn hashes(a: &[u8], b: &[u8]) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = std::hash::DefaultHasher::new();
+    hasher.write(a);
+    hasher.write(b);
+    hasher.finish()
 }
 
 #[warrant(pure)]
@@ -223,6 +244,7 @@ fn main() {
     writer_passes_a_pointer(&[1], |_| {});
     let _ = reads_the_environment();
     prints(1);
+    writes_to_stderr_twice(1);
     flushes(&mut std::io::stdout());
     let _ = reads_the_clock();
     prints_from_a_thread(1);
@@ -233,6 +255,7 @@ fn main() {
         &std::sync::atomic::AtomicU32::new(0),
     );
     let _ = builds_a_hash_map();
+    let _ = hashes(b"a", b"b");
     if let Ok(mut file) = std::fs::File::open("x") {
         pure_but_reads_through_a_trait(&mut file, &mut String::new());
     }
