@@ -43,26 +43,35 @@
 #     it). Atomics are `pure`. Reading the clock or
 #     sleeping is `clock`. The closure given to `thread::spawn` is checked
 #     where it is written, like any closure.
-#   - `deterministic` (#14, provisional) is written out on every entry that
-#     has it: `pure` does not imply it. An entry says `deterministic` only
-#     when the same arguments give the same result on every run and machine,
-#     so far for an obviously safe core: integer methods, `Option`/`Result`,
-#     the panicking entry points, `Clone`/`PartialEq`/`PartialOrd`/`Ord`,
-#     the `?` and `for` desugarings, iterator adapters, `Vec`, slices,
-#     `String`, `str`, ASCII `char` methods, `BTreeMap`/`BTreeSet`, ranges
-#     and the integer methods of `Duration`.
-#     Not marked: anything that iterates a `HashMap` or `HashSet` (lookups
-#     too, until the audit), atomics, locks, channels, threads,
-#     thread-locals, cells, `Rc`/`Arc` counts, capacities, float methods
-#     (except `clone` and `partial_cmp`, which are exact), formatting (`{:p}`
-#     prints an address), the `std::ops` operator traits, `From`/`Into`/
-#     `Default`, `FromIterator`/`Extend` (which can consume a `HashMap`
-#     unseen), results std leaves unspecified (`sort_unstable`,
-#     `binary_search` among equal elements) and results that depend on the
-#     Unicode tables of the std version (`to_lowercase`, `trim`,
-#     `char::is_alphabetic`). The full audit is #15. A trait entry that says
-#     `deterministic` holds the project's own impls of the trait to it, like
-#     any claim on a trait entry.
+#   - `deterministic` (#14, audited in #15; provisional) is written out on
+#     every entry that has it: `pure` does not imply it. An entry says
+#     `deterministic` when the same arguments give the same result on every
+#     run and every machine that runs the same build: the same source and
+#     toolchain (so the same std version), on any 64-bit little-endian
+#     target. That assumption covers results std leaves unspecified but
+#     computes the same way every time (`sort_unstable` among equal elements,
+#     which match `binary_search` finds, a `BinaryHeap`'s internal order) and
+#     results that depend on the std version's Unicode tables (`trim`,
+#     `to_lowercase`, `char::is_alphabetic`). It does not cover anything
+#     that differs between runs or between operating systems.
+#     Not `deterministic`: anything that shows a `HashMap`'s or `HashSet`'s
+#     order (iterating, draining, `retain`, set operations that return an
+#     iterator; lookups and inserts are), atomics, locks, `OnceLock`,
+#     channels, threads and thread-locals (beyond making one, or reaching
+#     its value through `&mut` or by value), `Arc` counts and anything
+#     decided by them, pointers as values (`as_ptr`), capacities,
+#     `size_of`/`align_of` ("the size of a type is not stable across
+#     compilations"), the float functions std says are not exactly specified
+#     (see Floats below), formatting (`{:p}` prints an address, `{:?}` on a
+#     `HashMap` its order), hashing (`Hash` output "should not be considered
+#     portable across platforms"), paths (their syntax is the OS's) and
+#     anything with an effect other than `may_panic`.
+#     A trait entry that says `deterministic` holds the project's own impls
+#     of the trait to it, like any claim on a trait entry, and vouches for
+#     every impl in std and other crates; where a std impl is not
+#     deterministic, the type has an entry of its own that says so
+#     (`std::sync::OnceLock::clone`), which the type-qualified lookup finds
+#     first.
 #
 # Deliberately not listed, so calls to them stay unknown:
 #   - `Read`/`Write`/`BufRead` in general: I/O whose target (file, socket,
@@ -76,7 +85,10 @@
 #     value reaches the caller), but it is not `pure` either. (Construction
 #     through `Default::default`, `collect` or `unwrap_or_default` resolves to
 #     those trait methods, whose entries vouch for std's impls, and is not
-#     caught.)
+#     caught. A map's contents do not depend on its seed, only its order
+#     does, and every way of seeing the order is listed without
+#     `deterministic`, so `default`, `collect`, `From` and `FromIterator`
+#     into a `HashMap` are `deterministic` through their trait entries.)
 #   - Ambient reads the vocabulary has no name for:
 #     `std::thread::available_parallelism`, `std::io::Error::last_os_error`.
 
@@ -103,14 +115,16 @@
 # Everything in std::fs, including methods called on its types (`File::open`,
 # `file.read_to_string(..)`, iterating a `ReadDir`), except plain values that
 # were already read and the `OpenOptions` builder up to `open`.
+# Values already read are `deterministic` functions of themselves (which
+# keeps a derived `Clone` or `PartialEq` on a struct holding one passing).
 "std::fs::*" = "effects(fs)"
-"std::fs::DirEntry::file_name" = "pure"
-"std::fs::DirEntry::path" = "pure"
-"std::fs::FileType::*" = "pure"
-"std::fs::Metadata::*" = "pure"
-"std::fs::OpenOptions::*" = "pure"
+"std::fs::DirEntry::file_name" = "pure, deterministic"
+"std::fs::DirEntry::path" = "pure, deterministic"
+"std::fs::FileType::*" = "pure, deterministic"
+"std::fs::Metadata::*" = "pure, deterministic"
+"std::fs::OpenOptions::*" = "pure, deterministic"
 "std::fs::OpenOptions::open" = "effects(fs)"
-"std::fs::Permissions::*" = "pure"
+"std::fs::Permissions::*" = "pure, deterministic"
 
 "std::path::Path::canonicalize" = "effects(fs)"
 "std::path::Path::exists" = "effects(fs)"
@@ -127,22 +141,35 @@
 # Sockets, and `ToSocketAddrs::to_socket_addrs` (a DNS lookup). Addresses are
 # plain values.
 "std::net::*" = "effects(network)"
-"std::net::IpAddr::*" = "pure"
-"std::net::Ipv4Addr::*" = "pure"
-"std::net::Ipv6Addr::*" = "pure"
-"std::net::SocketAddr::*" = "pure"
-"std::net::SocketAddrV4::*" = "pure"
-"std::net::SocketAddrV6::*" = "pure"
+"std::net::AddrParseError::*" = "pure, deterministic"
+"std::net::IpAddr::*" = "pure, deterministic"
+"std::net::Ipv4Addr::*" = "pure, deterministic"
+"std::net::Ipv6Addr::*" = "pure, deterministic"
+"std::net::Shutdown::*" = "pure, deterministic"
+"std::net::SocketAddr::*" = "pure, deterministic"
+"std::net::SocketAddrV4::*" = "pure, deterministic"
+"std::net::SocketAddrV6::*" = "pure, deterministic"
 
 # --- Formatting to strings -----------------------------------------------------
 # `format!`, `write!` into a `String` or a `Formatter`, and what they expand to.
 # Printing is `console`, below.
-# Not `deterministic`: `{:p}` prints an address, `{:?}` on a `HashMap` prints
-# it in iteration order. (#15)
+# Not `deterministic` (#15): `{:p}` prints an address and `{:?}` on a
+# `HashMap` prints its order, and the formatting machinery reaches the
+# `Display`/`Debug` impl through a function pointer, so the lint can't tell
+# which type is formatted. Marking it would also hold every project's
+# `Display` and `Debug` impls to `deterministic`. `to_string` on std's own
+# plain values is listed under the type (`str::to_string`, `f64::to_string`,
+# and every integer through `i32::*` and the rest), which the type-qualified
+# lookup tries first.
 "std::fmt::*" = "pure"
 "core::fmt::rt::*" = "pure"
-"std::hint::must_use" = "pure"
+"std::hint::must_use" = "pure, deterministic"
 "std::string::ToString::to_string" = "pure"
+"bool::to_string" = "pure, deterministic"
+"char::to_string" = "pure, deterministic"
+"str::to_string" = "pure, deterministic"
+"std::borrow::Cow::to_string" = "pure, deterministic"
+"std::string::String::to_string" = "pure, deterministic"
 
 # --- Desugaring ----------------------------------------------------------------
 # `?` and `for` loops.
@@ -152,23 +179,43 @@
 "std::iter::Iterator::next" = "pure, deterministic"
 
 # --- Traits for values -----------------------------------------------------------
-"std::borrow::Borrow::borrow" = "pure"
-"std::borrow::BorrowMut::borrow_mut" = "pure"
-"std::borrow::ToOwned::to_owned" = "pure"
+# A trait entry that says `deterministic` (#15) holds every project's impls
+# of the trait to it, derived ones included, in crates that never write
+# `deterministic`. These traits are, because std's own `deterministic`
+# generic functions call them and vouch for whatever impl they reach
+# (`str::parse` calls `FromStr::from_str`, `?` calls `From::from`,
+# `mem::take` and `unwrap_or_default` call `Default::default`), and because
+# the project's impls are almost always conversions, constructors or field
+# access, which are deterministic. Holding `FromStr` but not `Default` made
+# an ordinary `from_str` that builds `..Self::default()` an error.
+# `Default` includes `HashMap::default`: a new map's contents do not depend
+# on its seed (see the header). `Error::source` is left `pure`.
+"std::borrow::Borrow::borrow" = "pure, deterministic"
+"std::borrow::BorrowMut::borrow_mut" = "pure, deterministic"
+"std::borrow::ToOwned::to_owned" = "pure, deterministic"
 "std::clone::Clone::clone" = "pure, deterministic"
 "std::clone::Clone::clone_from" = "pure, deterministic"
-"std::convert::AsMut::as_mut" = "pure"
-"std::convert::AsRef::as_ref" = "pure"
-"std::convert::From::from" = "pure"
-"std::convert::Into::into" = "pure"
-"std::convert::TryFrom::try_from" = "pure"
-"std::convert::TryInto::try_into" = "pure"
-"std::convert::identity" = "pure"
-"std::default::Default::default" = "pure"
+"std::convert::AsMut::as_mut" = "pure, deterministic"
+"std::convert::AsRef::as_ref" = "pure, deterministic"
+"std::convert::From::from" = "pure, deterministic"
+"std::convert::Into::into" = "pure, deterministic"
+"std::convert::TryFrom::try_from" = "pure, deterministic"
+"std::convert::TryInto::try_into" = "pure, deterministic"
+"std::convert::identity" = "pure, deterministic"
+"std::default::Default::default" = "pure, deterministic"
 "std::error::Error::source" = "pure"
-"std::ops::Deref::deref" = "pure"
-"std::ops::DerefMut::deref_mut" = "pure"
-"std::str::FromStr::from_str" = "pure"
+"std::ops::Deref::deref" = "pure, deterministic"
+"std::ops::DerefMut::deref_mut" = "pure, deterministic"
+"std::str::FromStr::from_str" = "pure, deterministic"
+
+# Std impls of the traits above that are not deterministic, found by the
+# type-qualified lookup before the trait's entry: forcing a lazy value runs
+# an initialiser the lint can't see (and, for `LazyLock`, races other
+# threads). `OnceLock`'s `clone` and `eq` are with the locks below.
+"std::cell::LazyCell::deref" = "pure"
+"std::cell::LazyCell::deref_mut" = "pure"
+"std::sync::LazyLock::deref" = "pure"
+"std::sync::LazyLock::deref_mut" = "pure"
 
 # --- Comparison ----------------------------------------------------------------
 "std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"
@@ -190,8 +237,12 @@
 "std::cmp::min_by" = "pure, deterministic"
 "std::cmp::min_by_key" = "pure, deterministic"
 # What `#[derive(PartialEq, PartialOrd, Ord, Hash)]` reads an enum's variant
-# with.
+# with, and what a derived `PartialEq` on an enum whose variants hold data
+# puts in the arm it has already ruled out (found by the #15 trial: without
+# it, every such derive was a `warrant_unverified` error). Reaching it is
+# undefined behaviour, so it has no effect to claim.
 "std::intrinsics::discriminant_value" = "pure, deterministic"
+"std::intrinsics::unreachable" = "pure, deterministic"
 
 # --- Operators -------------------------------------------------------------------
 # An operator on a type that overloads it is a call to the trait method:
@@ -199,28 +250,34 @@
 # numbers they are built in, not calls.) Overflow and division by zero are out
 # of scope for `may_panic`, as for built-in operators, so these are `pure`.
 # Like every trait entry, each binds the project's own impls of the trait.
-"std::ops::Add::add" = "pure"
-"std::ops::AddAssign::add_assign" = "pure"
-"std::ops::BitAnd::bitand" = "pure"
-"std::ops::BitAndAssign::bitand_assign" = "pure"
-"std::ops::BitOr::bitor" = "pure"
-"std::ops::BitOrAssign::bitor_assign" = "pure"
-"std::ops::BitXor::bitxor" = "pure"
-"std::ops::BitXorAssign::bitxor_assign" = "pure"
-"std::ops::Div::div" = "pure"
-"std::ops::DivAssign::div_assign" = "pure"
-"std::ops::Mul::mul" = "pure"
-"std::ops::MulAssign::mul_assign" = "pure"
-"std::ops::Neg::neg" = "pure"
-"std::ops::Not::not" = "pure"
-"std::ops::Rem::rem" = "pure"
-"std::ops::RemAssign::rem_assign" = "pure"
-"std::ops::Shl::shl" = "pure"
-"std::ops::ShlAssign::shl_assign" = "pure"
-"std::ops::Shr::shr" = "pure"
-"std::ops::ShrAssign::shr_assign" = "pure"
-"std::ops::Sub::sub" = "pure"
-"std::ops::SubAssign::sub_assign" = "pure"
+# They are `deterministic` (#15): an operator impl is arithmetic, and a
+# fixed-point or wrapping type in deterministic code needs `a + b` to be
+# checkable without a claim on every impl. Std's impls are deterministic
+# (`Duration`, `Wrapping`, `String + &str`, `Instant + Duration`), except the
+# `HashSet` set operators, which build a new set with a freshly seeded hasher
+# like `HashSet::new`; they are listed with `HashSet` below.
+"std::ops::Add::add" = "pure, deterministic"
+"std::ops::AddAssign::add_assign" = "pure, deterministic"
+"std::ops::BitAnd::bitand" = "pure, deterministic"
+"std::ops::BitAndAssign::bitand_assign" = "pure, deterministic"
+"std::ops::BitOr::bitor" = "pure, deterministic"
+"std::ops::BitOrAssign::bitor_assign" = "pure, deterministic"
+"std::ops::BitXor::bitxor" = "pure, deterministic"
+"std::ops::BitXorAssign::bitxor_assign" = "pure, deterministic"
+"std::ops::Div::div" = "pure, deterministic"
+"std::ops::DivAssign::div_assign" = "pure, deterministic"
+"std::ops::Mul::mul" = "pure, deterministic"
+"std::ops::MulAssign::mul_assign" = "pure, deterministic"
+"std::ops::Neg::neg" = "pure, deterministic"
+"std::ops::Not::not" = "pure, deterministic"
+"std::ops::Rem::rem" = "pure, deterministic"
+"std::ops::RemAssign::rem_assign" = "pure, deterministic"
+"std::ops::Shl::shl" = "pure, deterministic"
+"std::ops::ShlAssign::shl_assign" = "pure, deterministic"
+"std::ops::Shr::shr" = "pure, deterministic"
+"std::ops::ShrAssign::shr_assign" = "pure, deterministic"
+"std::ops::Sub::sub" = "pure, deterministic"
+"std::ops::SubAssign::sub_assign" = "pure, deterministic"
 
 # Indexing (`v[i]`, `map[&k]`, `&s[1..]`) calls `Index::index` or
 # `IndexMut::index_mut`, except on a slice or array with a `usize`, where it
@@ -236,9 +293,9 @@
 "str::index" = "pure, deterministic"
 "str::index_mut" = "pure, deterministic"
 "std::collections::BTreeMap::index" = "pure, deterministic"
-"std::collections::HashMap::index" = "pure"
-"std::collections::VecDeque::index" = "pure"
-"std::collections::VecDeque::index_mut" = "pure"
+"std::collections::HashMap::index" = "pure, deterministic"
+"std::collections::VecDeque::index" = "pure, deterministic"
+"std::collections::VecDeque::index_mut" = "pure, deterministic"
 "std::string::String::index" = "pure, deterministic"
 "std::string::String::index_mut" = "pure, deterministic"
 "std::vec::Vec::index" = "pure, deterministic"
@@ -248,9 +305,12 @@
 # `drop` runs the value's destructor, which Warrant does not track: implicit
 # drops are not calls it sees, and `std::ops::Drop::drop` is deliberately not
 # listed, so a project's `Drop` impls are not held to any claim.
+# `size_of` and `align_of` are not `deterministic`: std says "the size of a
+# type is not stable across compilations, but specific types such as
+# primitives are", and std's own types differ between operating systems.
 "std::mem::align_of" = "pure"
-"std::mem::discriminant" = "pure"
-"std::mem::drop" = "pure"
+"std::mem::discriminant" = "pure, deterministic"
+"std::mem::drop" = "pure, deterministic"
 "std::mem::replace" = "pure, deterministic"
 "std::mem::size_of" = "pure"
 "std::mem::size_of_val" = "pure"
@@ -259,10 +319,43 @@
 
 # --- Boxes and reference counting -----------------------------------------------
 "std::boxed::Box::new" = "pure, deterministic"
-"std::rc::Rc::new" = "pure"
-"std::rc::Rc::strong_count" = "pure"
-"std::sync::Arc::new" = "pure"
+# (#15) `Rc` is single-threaded, so its counts, and what they decide
+# (`get_mut`, `try_unwrap`, `Weak::upgrade`), follow from the program's own
+# steps: `deterministic`. `Arc`'s counts can change under another thread at
+# any moment, so they and what they decide are not; `make_mut` and
+# `unwrap_or_clone` are, since they give a value equal to the shared one
+# either way. `ptr_eq` compares which allocation two pointers share, which
+# the program's steps decide, not the addresses; `as_ptr` returns the
+# address itself, which can be turned into a number unseen (`as usize`).
+# `clone` and `deref` go through their trait entries.
+"std::rc::Rc::as_ptr" = "pure"
+"std::rc::Rc::downgrade" = "pure, deterministic"
+"std::rc::Rc::get_mut" = "pure, deterministic"
+"std::rc::Rc::into_inner" = "pure, deterministic"
+"std::rc::Rc::make_mut" = "pure, deterministic"
+"std::rc::Rc::new" = "pure, deterministic"
+"std::rc::Rc::ptr_eq" = "pure, deterministic"
+"std::rc::Rc::strong_count" = "pure, deterministic"
+"std::rc::Rc::try_unwrap" = "pure, deterministic"
+"std::rc::Rc::unwrap_or_clone" = "pure, deterministic"
+"std::rc::Rc::weak_count" = "pure, deterministic"
+"std::rc::Weak::new" = "pure, deterministic"
+"std::rc::Weak::strong_count" = "pure, deterministic"
+"std::rc::Weak::upgrade" = "pure, deterministic"
+"std::rc::Weak::weak_count" = "pure, deterministic"
+"std::sync::Arc::as_ptr" = "pure"
+"std::sync::Arc::downgrade" = "pure, deterministic"
+"std::sync::Arc::get_mut" = "pure"
+"std::sync::Arc::into_inner" = "pure"
+"std::sync::Arc::make_mut" = "pure, deterministic"
+"std::sync::Arc::new" = "pure, deterministic"
+"std::sync::Arc::ptr_eq" = "pure, deterministic"
 "std::sync::Arc::strong_count" = "pure"
+"std::sync::Arc::try_unwrap" = "pure"
+"std::sync::Arc::unwrap_or_clone" = "pure, deterministic"
+"std::sync::Arc::weak_count" = "pure"
+"std::sync::Weak::new" = "pure, deterministic"
+"std::sync::Weak::upgrade" = "pure"
 
 # --- Option and Result -----------------------------------------------------------
 "std::option::Option::and" = "pure, deterministic"
@@ -333,13 +426,20 @@
 "std::result::Result::unwrap_or_else" = "pure, deterministic"
 
 # --- Iterators -------------------------------------------------------------------
+# `Extend`, `FromIterator`, `Sum` and `Product` are `deterministic` (#15):
+# `collect`, `sum` and `product` call them, and the project's own impls are
+# held to it. A `HashMap` or `HashSet` handed to a function that takes
+# `impl IntoIterator` (`vec.extend(&map)`, `Vec::from_iter(map)`, `zip`,
+# `chain`, `flatten`) is iterated inside std with no call the lint sees; that
+# is a known hole. Iterating one with a visible call (`map.iter()`,
+# `for x in &map`) is caught.
 "std::iter::DoubleEndedIterator::next_back" = "pure, deterministic"
 "std::iter::DoubleEndedIterator::nth_back" = "pure, deterministic"
 "std::iter::DoubleEndedIterator::rfind" = "pure, deterministic"
 "std::iter::DoubleEndedIterator::rfold" = "pure, deterministic"
 "std::iter::ExactSizeIterator::len" = "pure, deterministic"
-"std::iter::Extend::extend" = "pure"
-"std::iter::FromIterator::from_iter" = "pure"
+"std::iter::Extend::extend" = "pure, deterministic"
+"std::iter::FromIterator::from_iter" = "pure, deterministic"
 "std::iter::Iterator::all" = "pure, deterministic"
 "std::iter::Iterator::any" = "pure, deterministic"
 "std::iter::Iterator::by_ref" = "pure, deterministic"
@@ -400,6 +500,8 @@
 "std::iter::Peekable::next_if_eq" = "pure, deterministic"
 "std::iter::Peekable::peek" = "pure, deterministic"
 "std::iter::Peekable::peek_mut" = "pure, deterministic"
+"std::iter::Product::product" = "pure, deterministic"
+"std::iter::Sum::sum" = "pure, deterministic"
 "std::iter::empty" = "pure, deterministic"
 "std::iter::from_fn" = "pure, deterministic"
 "std::iter::once" = "pure, deterministic"
@@ -450,9 +552,13 @@
 "array::map" = "pure, deterministic"
 "array::as_slice" = "pure, deterministic"
 
-"slice::binary_search" = "pure"
-"slice::binary_search_by" = "pure"
-"slice::binary_search_by_key" = "pure"
+# Which of several equal matches `binary_search` finds, and the order
+# `sort_unstable` and `select_nth_unstable` leave equal elements in, are
+# unspecified but computed the same way by every run of the same std
+# (#15): `deterministic`, under the same-build assumption in the header.
+"slice::binary_search" = "pure, deterministic"
+"slice::binary_search_by" = "pure, deterministic"
+"slice::binary_search_by_key" = "pure, deterministic"
 "slice::chunks" = "deterministic, effects(may_panic)"
 "slice::chunks_exact" = "deterministic, effects(may_panic)"
 "slice::clone_from_slice" = "deterministic, effects(may_panic)"
@@ -479,14 +585,14 @@
 "slice::reverse" = "pure, deterministic"
 "slice::rotate_left" = "deterministic, effects(may_panic)"
 "slice::rotate_right" = "deterministic, effects(may_panic)"
-"slice::select_nth_unstable" = "effects(may_panic)"
+"slice::select_nth_unstable" = "deterministic, effects(may_panic)"
 "slice::sort" = "pure, deterministic"
 "slice::sort_by" = "pure, deterministic"
 "slice::sort_by_cached_key" = "pure, deterministic"
 "slice::sort_by_key" = "pure, deterministic"
-"slice::sort_unstable" = "pure"
-"slice::sort_unstable_by" = "pure"
-"slice::sort_unstable_by_key" = "pure"
+"slice::sort_unstable" = "pure, deterministic"
+"slice::sort_unstable_by" = "pure, deterministic"
+"slice::sort_unstable_by_key" = "pure, deterministic"
 "slice::split" = "pure, deterministic"
 "slice::split_at" = "deterministic, effects(may_panic)"
 "slice::split_at_mut" = "deterministic, effects(may_panic)"
@@ -499,6 +605,10 @@
 "slice::windows" = "deterministic, effects(may_panic)"
 
 # --- Strings -------------------------------------------------------------------
+# The methods that consult Unicode tables (`trim`, `split_whitespace`,
+# `to_lowercase`, `escape_debug`, `char::is_alphabetic`, ...) depend on the
+# Unicode version of the std they were built with, so they are
+# `deterministic` under the same-build assumption in the header (#15).
 "std::str::from_utf8" = "pure, deterministic"
 "std::borrow::Cow::into_owned" = "pure, deterministic"
 "std::borrow::Cow::is_borrowed" = "pure, deterministic"
@@ -540,7 +650,7 @@
 "str::contains" = "pure, deterministic"
 "str::ends_with" = "pure, deterministic"
 "str::eq_ignore_ascii_case" = "pure, deterministic"
-"str::escape_debug" = "pure"
+"str::escape_debug" = "pure, deterministic"
 "str::escape_default" = "pure, deterministic"
 "str::find" = "pure, deterministic"
 "str::get" = "pure, deterministic"
@@ -567,30 +677,30 @@
 "str::split_at_mut" = "deterministic, effects(may_panic)"
 "str::split_once" = "pure, deterministic"
 "str::split_terminator" = "pure, deterministic"
-"str::split_whitespace" = "pure"
+"str::split_whitespace" = "pure, deterministic"
 "str::splitn" = "pure, deterministic"
 "str::starts_with" = "pure, deterministic"
 "str::strip_prefix" = "pure, deterministic"
 "str::strip_suffix" = "pure, deterministic"
 "str::to_ascii_lowercase" = "pure, deterministic"
 "str::to_ascii_uppercase" = "pure, deterministic"
-"str::to_lowercase" = "pure"
-"str::to_uppercase" = "pure"
-"str::trim" = "pure"
-"str::trim_end" = "pure"
+"str::to_lowercase" = "pure, deterministic"
+"str::to_uppercase" = "pure, deterministic"
+"str::trim" = "pure, deterministic"
+"str::trim_end" = "pure, deterministic"
 "str::trim_end_matches" = "pure, deterministic"
 "str::trim_matches" = "pure, deterministic"
-"str::trim_start" = "pure"
+"str::trim_start" = "pure, deterministic"
 "str::trim_start_matches" = "pure, deterministic"
 
 "char::encode_utf8" = "deterministic, effects(may_panic)"
 "char::eq_ignore_ascii_case" = "pure, deterministic"
-"char::escape_debug" = "pure"
+"char::escape_debug" = "pure, deterministic"
 "char::escape_default" = "pure, deterministic"
 "char::from_digit" = "deterministic, effects(may_panic)"
 "char::from_u32" = "pure, deterministic"
-"char::is_alphabetic" = "pure"
-"char::is_alphanumeric" = "pure"
+"char::is_alphabetic" = "pure, deterministic"
+"char::is_alphanumeric" = "pure, deterministic"
 "char::is_ascii" = "pure, deterministic"
 "char::is_ascii_alphabetic" = "pure, deterministic"
 "char::is_ascii_alphanumeric" = "pure, deterministic"
@@ -602,19 +712,19 @@
 "char::is_ascii_punctuation" = "pure, deterministic"
 "char::is_ascii_uppercase" = "pure, deterministic"
 "char::is_ascii_whitespace" = "pure, deterministic"
-"char::is_control" = "pure"
+"char::is_control" = "pure, deterministic"
 "char::is_digit" = "deterministic, effects(may_panic)"
-"char::is_lowercase" = "pure"
-"char::is_numeric" = "pure"
-"char::is_uppercase" = "pure"
-"char::is_whitespace" = "pure"
+"char::is_lowercase" = "pure, deterministic"
+"char::is_numeric" = "pure, deterministic"
+"char::is_uppercase" = "pure, deterministic"
+"char::is_whitespace" = "pure, deterministic"
 "char::len_utf16" = "pure, deterministic"
 "char::len_utf8" = "pure, deterministic"
 "char::to_ascii_lowercase" = "pure, deterministic"
 "char::to_ascii_uppercase" = "pure, deterministic"
 "char::to_digit" = "deterministic, effects(may_panic)"
-"char::to_lowercase" = "pure"
-"char::to_uppercase" = "pure"
+"char::to_lowercase" = "pure, deterministic"
+"char::to_uppercase" = "pure, deterministic"
 "std::char::from_digit" = "deterministic, effects(may_panic)"
 "std::char::from_u32" = "pure, deterministic"
 
@@ -692,18 +802,191 @@
 "usize::ilog" = "deterministic, effects(may_panic)"
 "usize::ilog10" = "deterministic, effects(may_panic)"
 "usize::ilog2" = "deterministic, effects(may_panic)"
-# Float methods are not `deterministic` until #15 decides which are. `clone`
-# copies the bits and `partial_cmp` compares exactly, so they are, which
-# keeps a derived `Clone` or `PartialOrd` on a struct with a float field
-# deterministic.
+# Floats (#15). Built-in float arithmetic (`+ - * / %`), comparisons and
+# `as` casts are not calls and are never checked; IEEE 754 fixes their
+# results on the 64-bit targets the claim assumes. Methods are listed one by
+# one, and `f32::*`/`f64::*` stay `pure` only, so a method std adds later is
+# not `deterministic` until someone reads its docs.
+#   - `deterministic`: what std specifies exactly. "This function always
+#     returns the precise result" (`floor`, `ceil`, `round`,
+#     `round_ties_even`, `trunc`, `fract`); "guaranteed to be the rounded
+#     infinite-precision result" (`sqrt`, `mul_add`, `div_euclid`,
+#     `rem_euclid`); one IEEE operation (`recip` is `1.0 / x`, `next_up`,
+#     `midpoint`, `total_cmp`, `maximum`/`minimum`, "fully deterministic for
+#     non-NaN inputs"); the bitwise operations (`abs`, `signum`, `copysign`,
+#     `to_bits`/`from_bits`, the byte conversions, `is_sign_*`, which "exactly
+#     preserve the bit pattern of their input except for possibly changing
+#     the sign bit"), the classification predicates, conversions with `as`
+#     semantics, and the trait methods below (arithmetic, comparison,
+#     `clone`, `default`, `from`/`into` from smaller types, `sum`/`product`
+#     in order, `from_str`/`parse`, which rounds the decimal "to the nearest
+#     representation", and `to_string`, which prints the shortest string
+#     that parses back to the same value, computed with integers only).
+#   - Not `deterministic`, because std says of each: "The precision of this
+#     function is non-deterministic. This means it varies by platform, Rust
+#     version, and can even differ within the same execution from one
+#     invocation to the next." That is `powi`, `powf`, `exp`, `exp2`, `ln`,
+#     `log`, `log2`, `log10`, `cbrt`, `hypot`, `sin`, `cos`, `tan`, `asin`,
+#     `acos`, `atan`, `atan2`, `sin_cos`, `exp_m1`, `ln_1p`, `sinh`, `cosh`,
+#     `tanh`, `asinh`, `acosh`, `atanh`, `gamma`, `ln_gamma`, `erf`, `erfc`,
+#     `abs_sub`, `to_degrees` and `to_radians`. Also `max`, `min`, `clamp`,
+#     `clamp_magnitude` and `clamp_to`: given `0.0` and `-0.0`, "either input
+#     may be returned non-deterministically", and the sign of a zero shows in
+#     `1.0 / x`, `atan2` and `to_bits` (compare with `<` instead, or use
+#     `maximum`/`minimum`). And the `algebraic_*` operations, which "are
+#     non-deterministic".
+#   - NaN: std does not fix the sign or payload of a NaN an arithmetic
+#     operation returns, so code that reads a NaN's bits (`to_bits`,
+#     `is_sign_negative`) can see different values on different runs. A
+#     known hole, not caught.
+# Maths that must be reproducible should use a software implementation
+# such as the `libm` crate, given a line in the project's `dylint.toml`.
 "f32::*" = "pure"
+"f32::abs" = "pure, deterministic"
+"f32::add" = "pure, deterministic"
+"f32::add_assign" = "pure, deterministic"
+"f32::cast" = "pure, deterministic"
+"f32::ceil" = "pure, deterministic"
 "f32::clamp" = "effects(may_panic)"
+"f32::classify" = "pure, deterministic"
 "f32::clone" = "pure, deterministic"
+"f32::clone_from" = "pure, deterministic"
+"f32::copysign" = "pure, deterministic"
+"f32::default" = "pure, deterministic"
+"f32::div" = "pure, deterministic"
+"f32::div_assign" = "pure, deterministic"
+"f32::div_euclid" = "pure, deterministic"
+"f32::eq" = "pure, deterministic"
+"f32::floor" = "pure, deterministic"
+"f32::fract" = "pure, deterministic"
+"f32::from" = "pure, deterministic"
+"f32::from_be_bytes" = "pure, deterministic"
+"f32::from_bits" = "pure, deterministic"
+"f32::from_le_bytes" = "pure, deterministic"
+"f32::from_ne_bytes" = "pure, deterministic"
+"f32::from_str" = "pure, deterministic"
+"f32::ge" = "pure, deterministic"
+"f32::gt" = "pure, deterministic"
+"f32::into" = "pure, deterministic"
+"f32::is_finite" = "pure, deterministic"
+"f32::is_infinite" = "pure, deterministic"
+"f32::is_nan" = "pure, deterministic"
+"f32::is_normal" = "pure, deterministic"
+"f32::is_sign_negative" = "pure, deterministic"
+"f32::is_sign_positive" = "pure, deterministic"
+"f32::is_subnormal" = "pure, deterministic"
+"f32::le" = "pure, deterministic"
+"f32::lt" = "pure, deterministic"
+"f32::maximum" = "pure, deterministic"
+"f32::midpoint" = "pure, deterministic"
+"f32::minimum" = "pure, deterministic"
+"f32::mul" = "pure, deterministic"
+"f32::mul_add" = "pure, deterministic"
+"f32::mul_assign" = "pure, deterministic"
+"f32::nan_to" = "pure, deterministic"
+"f32::ne" = "pure, deterministic"
+"f32::neg" = "pure, deterministic"
+"f32::next_down" = "pure, deterministic"
+"f32::next_up" = "pure, deterministic"
 "f32::partial_cmp" = "pure, deterministic"
+"f32::product" = "pure, deterministic"
+"f32::recip" = "pure, deterministic"
+"f32::rem" = "pure, deterministic"
+"f32::rem_assign" = "pure, deterministic"
+"f32::rem_euclid" = "pure, deterministic"
+"f32::round" = "pure, deterministic"
+"f32::round_ties_even" = "pure, deterministic"
+"f32::signum" = "pure, deterministic"
+"f32::sqrt" = "pure, deterministic"
+"f32::sub" = "pure, deterministic"
+"f32::sub_assign" = "pure, deterministic"
+"f32::sum" = "pure, deterministic"
+"f32::to_be_bytes" = "pure, deterministic"
+"f32::to_bits" = "pure, deterministic"
+"f32::to_int_checked" = "pure, deterministic"
+"f32::to_int_saturating" = "pure, deterministic"
+"f32::to_int_unchecked" = "pure, deterministic"
+"f32::to_le_bytes" = "pure, deterministic"
+"f32::to_ne_bytes" = "pure, deterministic"
+"f32::to_string" = "pure, deterministic"
+"f32::total_cmp" = "pure, deterministic"
+"f32::trunc" = "pure, deterministic"
 "f64::*" = "pure"
+"f64::abs" = "pure, deterministic"
+"f64::add" = "pure, deterministic"
+"f64::add_assign" = "pure, deterministic"
+"f64::cast" = "pure, deterministic"
+"f64::ceil" = "pure, deterministic"
 "f64::clamp" = "effects(may_panic)"
+"f64::classify" = "pure, deterministic"
 "f64::clone" = "pure, deterministic"
+"f64::clone_from" = "pure, deterministic"
+"f64::copysign" = "pure, deterministic"
+"f64::default" = "pure, deterministic"
+"f64::div" = "pure, deterministic"
+"f64::div_assign" = "pure, deterministic"
+"f64::div_euclid" = "pure, deterministic"
+"f64::eq" = "pure, deterministic"
+"f64::floor" = "pure, deterministic"
+"f64::fract" = "pure, deterministic"
+"f64::from" = "pure, deterministic"
+"f64::from_be_bytes" = "pure, deterministic"
+"f64::from_bits" = "pure, deterministic"
+"f64::from_le_bytes" = "pure, deterministic"
+"f64::from_ne_bytes" = "pure, deterministic"
+"f64::from_str" = "pure, deterministic"
+"f64::ge" = "pure, deterministic"
+"f64::gt" = "pure, deterministic"
+"f64::into" = "pure, deterministic"
+"f64::is_finite" = "pure, deterministic"
+"f64::is_infinite" = "pure, deterministic"
+"f64::is_nan" = "pure, deterministic"
+"f64::is_normal" = "pure, deterministic"
+"f64::is_sign_negative" = "pure, deterministic"
+"f64::is_sign_positive" = "pure, deterministic"
+"f64::is_subnormal" = "pure, deterministic"
+"f64::le" = "pure, deterministic"
+"f64::lt" = "pure, deterministic"
+"f64::maximum" = "pure, deterministic"
+"f64::midpoint" = "pure, deterministic"
+"f64::minimum" = "pure, deterministic"
+"f64::mul" = "pure, deterministic"
+"f64::mul_add" = "pure, deterministic"
+"f64::mul_assign" = "pure, deterministic"
+"f64::nan_to" = "pure, deterministic"
+"f64::ne" = "pure, deterministic"
+"f64::neg" = "pure, deterministic"
+"f64::next_down" = "pure, deterministic"
+"f64::next_up" = "pure, deterministic"
 "f64::partial_cmp" = "pure, deterministic"
+"f64::product" = "pure, deterministic"
+"f64::recip" = "pure, deterministic"
+"f64::rem" = "pure, deterministic"
+"f64::rem_assign" = "pure, deterministic"
+"f64::rem_euclid" = "pure, deterministic"
+"f64::round" = "pure, deterministic"
+"f64::round_ties_even" = "pure, deterministic"
+"f64::signum" = "pure, deterministic"
+"f64::sqrt" = "pure, deterministic"
+"f64::sub" = "pure, deterministic"
+"f64::sub_assign" = "pure, deterministic"
+"f64::sum" = "pure, deterministic"
+"f64::to_be_bytes" = "pure, deterministic"
+"f64::to_bits" = "pure, deterministic"
+"f64::to_int_checked" = "pure, deterministic"
+"f64::to_int_saturating" = "pure, deterministic"
+"f64::to_int_unchecked" = "pure, deterministic"
+"f64::to_le_bytes" = "pure, deterministic"
+"f64::to_ne_bytes" = "pure, deterministic"
+"f64::to_string" = "pure, deterministic"
+"f64::total_cmp" = "pure, deterministic"
+"f64::trunc" = "pure, deterministic"
+
+# `Wrapping` and `Saturating` are integers with other overflow rules
+# (#15): every method is integer arithmetic, and their operators are
+# `deterministic` as the `std::ops` traits are.
+"std::num::Saturating::*" = "pure, deterministic"
+"std::num::Wrapping::*" = "pure, deterministic"
 
 # --- Collections -----------------------------------------------------------------
 "std::collections::BTreeMap::append" = "pure, deterministic"
@@ -768,110 +1051,134 @@
 "std::collections::BTreeSet::take" = "pure, deterministic"
 "std::collections::BTreeSet::union" = "pure, deterministic"
 
-# Not `new`, `with_capacity`: see the header. None of these is
-# `deterministic`, and `into_iter` is listed so that `for x in &map` is looked
-# up here rather than as `std::iter::IntoIterator::into_iter`, which is.
+# Not `new`, `with_capacity`, `default`: see the header. (#15) A lookup,
+# insert or removal gives the same result whatever the hasher's seed, so it
+# is `deterministic`; so are `clone` and `==` (through their trait entries),
+# which do not depend on the order either, and building a map with a hasher
+# the caller supplies. What shows the order is not: iterating (`iter`,
+# `keys`, `values`, `drain`, `into_iter`, which is listed so that
+# `for x in &map` is looked up here rather than as
+# `std::iter::IntoIterator::into_iter`, which is `deterministic`), `retain`
+# (it calls its closure in that order), set operations that return an
+# iterator (`union`, `difference`, ...), and `capacity`. `Debug` prints in
+# that order, and formatting is not `deterministic` anyway. Code that needs a
+# map in deterministic code and iterates it should use `BTreeMap`, or sort
+# what it collects and `assert(deterministic)`.
 "std::collections::HashMap::capacity" = "pure"
-"std::collections::HashMap::clear" = "pure"
-"std::collections::HashMap::contains_key" = "pure"
+"std::collections::HashMap::clear" = "pure, deterministic"
+"std::collections::HashMap::contains_key" = "pure, deterministic"
 "std::collections::HashMap::drain" = "pure"
-"std::collections::HashMap::entry" = "pure"
-"std::collections::HashMap::get" = "pure"
-"std::collections::HashMap::get_key_value" = "pure"
-"std::collections::HashMap::get_mut" = "pure"
-"std::collections::HashMap::insert" = "pure"
+"std::collections::HashMap::entry" = "pure, deterministic"
+"std::collections::HashMap::get" = "pure, deterministic"
+"std::collections::HashMap::get_key_value" = "pure, deterministic"
+"std::collections::HashMap::get_mut" = "pure, deterministic"
+"std::collections::HashMap::insert" = "pure, deterministic"
 "std::collections::HashMap::into_iter" = "pure"
 "std::collections::HashMap::into_keys" = "pure"
 "std::collections::HashMap::into_values" = "pure"
-"std::collections::HashMap::is_empty" = "pure"
+"std::collections::HashMap::is_empty" = "pure, deterministic"
 "std::collections::HashMap::iter" = "pure"
 "std::collections::HashMap::iter_mut" = "pure"
 "std::collections::HashMap::keys" = "pure"
-"std::collections::HashMap::len" = "pure"
-"std::collections::HashMap::remove" = "pure"
-"std::collections::HashMap::remove_entry" = "pure"
-"std::collections::HashMap::reserve" = "pure"
+"std::collections::HashMap::len" = "pure, deterministic"
+"std::collections::HashMap::remove" = "pure, deterministic"
+"std::collections::HashMap::remove_entry" = "pure, deterministic"
+"std::collections::HashMap::reserve" = "pure, deterministic"
 "std::collections::HashMap::retain" = "pure"
 "std::collections::HashMap::values" = "pure"
 "std::collections::HashMap::values_mut" = "pure"
-"std::collections::HashMap::with_capacity_and_hasher" = "pure"
-"std::collections::HashMap::with_hasher" = "pure"
-"std::collections::hash_map::Entry::and_modify" = "pure"
-"std::collections::hash_map::Entry::key" = "pure"
-"std::collections::hash_map::Entry::or_default" = "pure"
-"std::collections::hash_map::Entry::or_insert" = "pure"
-"std::collections::hash_map::Entry::or_insert_with" = "pure"
-"std::collections::hash_map::Entry::or_insert_with_key" = "pure"
+"std::collections::HashMap::with_capacity_and_hasher" = "pure, deterministic"
+"std::collections::HashMap::with_hasher" = "pure, deterministic"
+"std::collections::hash_map::Entry::and_modify" = "pure, deterministic"
+"std::collections::hash_map::Entry::key" = "pure, deterministic"
+"std::collections::hash_map::Entry::or_default" = "pure, deterministic"
+"std::collections::hash_map::Entry::or_insert" = "pure, deterministic"
+"std::collections::hash_map::Entry::or_insert_with" = "pure, deterministic"
+"std::collections::hash_map::Entry::or_insert_with_key" = "pure, deterministic"
 
-"std::collections::HashSet::clear" = "pure"
-"std::collections::HashSet::contains" = "pure"
+"std::collections::HashSet::clear" = "pure, deterministic"
+"std::collections::HashSet::contains" = "pure, deterministic"
 "std::collections::HashSet::difference" = "pure"
 "std::collections::HashSet::drain" = "pure"
-"std::collections::HashSet::get" = "pure"
-"std::collections::HashSet::insert" = "pure"
+"std::collections::HashSet::get" = "pure, deterministic"
+"std::collections::HashSet::insert" = "pure, deterministic"
 "std::collections::HashSet::intersection" = "pure"
 "std::collections::HashSet::into_iter" = "pure"
-"std::collections::HashSet::is_disjoint" = "pure"
-"std::collections::HashSet::is_empty" = "pure"
-"std::collections::HashSet::is_subset" = "pure"
-"std::collections::HashSet::is_superset" = "pure"
+"std::collections::HashSet::is_disjoint" = "pure, deterministic"
+"std::collections::HashSet::is_empty" = "pure, deterministic"
+"std::collections::HashSet::is_subset" = "pure, deterministic"
+"std::collections::HashSet::is_superset" = "pure, deterministic"
 "std::collections::HashSet::iter" = "pure"
-"std::collections::HashSet::len" = "pure"
-"std::collections::HashSet::remove" = "pure"
-"std::collections::HashSet::replace" = "pure"
+"std::collections::HashSet::len" = "pure, deterministic"
+"std::collections::HashSet::remove" = "pure, deterministic"
+"std::collections::HashSet::replace" = "pure, deterministic"
 "std::collections::HashSet::retain" = "pure"
 "std::collections::HashSet::symmetric_difference" = "pure"
-"std::collections::HashSet::take" = "pure"
+"std::collections::HashSet::take" = "pure, deterministic"
 "std::collections::HashSet::union" = "pure"
-"std::collections::HashSet::with_capacity_and_hasher" = "pure"
-"std::collections::HashSet::with_hasher" = "pure"
+"std::collections::HashSet::with_capacity_and_hasher" = "pure, deterministic"
+"std::collections::HashSet::with_hasher" = "pure, deterministic"
+# `&a | &b` and the other set operators build a new set with a freshly
+# seeded hasher, like `new`; the operator traits are `deterministic`.
+"std::collections::HashSet::bitand" = "pure"
+"std::collections::HashSet::bitor" = "pure"
+"std::collections::HashSet::bitxor" = "pure"
+"std::collections::HashSet::sub" = "pure"
 
-"std::collections::VecDeque::append" = "pure"
-"std::collections::VecDeque::as_slices" = "pure"
-"std::collections::VecDeque::back" = "pure"
-"std::collections::VecDeque::back_mut" = "pure"
-"std::collections::VecDeque::clear" = "pure"
-"std::collections::VecDeque::contains" = "pure"
-"std::collections::VecDeque::drain" = "effects(may_panic)"
-"std::collections::VecDeque::front" = "pure"
-"std::collections::VecDeque::front_mut" = "pure"
-"std::collections::VecDeque::get" = "pure"
-"std::collections::VecDeque::get_mut" = "pure"
-"std::collections::VecDeque::insert" = "effects(may_panic)"
-"std::collections::VecDeque::is_empty" = "pure"
-"std::collections::VecDeque::iter" = "pure"
-"std::collections::VecDeque::iter_mut" = "pure"
-"std::collections::VecDeque::len" = "pure"
-"std::collections::VecDeque::make_contiguous" = "pure"
-"std::collections::VecDeque::new" = "pure"
-"std::collections::VecDeque::pop_back" = "pure"
-"std::collections::VecDeque::pop_front" = "pure"
-"std::collections::VecDeque::push_back" = "pure"
-"std::collections::VecDeque::push_front" = "pure"
-"std::collections::VecDeque::range" = "effects(may_panic)"
-"std::collections::VecDeque::remove" = "pure"
-"std::collections::VecDeque::retain" = "pure"
-"std::collections::VecDeque::rotate_left" = "effects(may_panic)"
-"std::collections::VecDeque::rotate_right" = "effects(may_panic)"
-"std::collections::VecDeque::split_off" = "effects(may_panic)"
-"std::collections::VecDeque::swap" = "effects(may_panic)"
-"std::collections::VecDeque::truncate" = "pure"
-"std::collections::VecDeque::with_capacity" = "pure"
+"std::collections::VecDeque::append" = "pure, deterministic"
+"std::collections::VecDeque::as_slices" = "pure, deterministic"
+"std::collections::VecDeque::back" = "pure, deterministic"
+"std::collections::VecDeque::back_mut" = "pure, deterministic"
+"std::collections::VecDeque::clear" = "pure, deterministic"
+"std::collections::VecDeque::contains" = "pure, deterministic"
+"std::collections::VecDeque::drain" = "deterministic, effects(may_panic)"
+"std::collections::VecDeque::front" = "pure, deterministic"
+"std::collections::VecDeque::front_mut" = "pure, deterministic"
+"std::collections::VecDeque::get" = "pure, deterministic"
+"std::collections::VecDeque::get_mut" = "pure, deterministic"
+"std::collections::VecDeque::insert" = "deterministic, effects(may_panic)"
+"std::collections::VecDeque::is_empty" = "pure, deterministic"
+"std::collections::VecDeque::iter" = "pure, deterministic"
+"std::collections::VecDeque::iter_mut" = "pure, deterministic"
+"std::collections::VecDeque::len" = "pure, deterministic"
+"std::collections::VecDeque::make_contiguous" = "pure, deterministic"
+"std::collections::VecDeque::new" = "pure, deterministic"
+"std::collections::VecDeque::pop_back" = "pure, deterministic"
+"std::collections::VecDeque::pop_front" = "pure, deterministic"
+"std::collections::VecDeque::push_back" = "pure, deterministic"
+"std::collections::VecDeque::push_front" = "pure, deterministic"
+"std::collections::VecDeque::range" = "deterministic, effects(may_panic)"
+"std::collections::VecDeque::remove" = "pure, deterministic"
+"std::collections::VecDeque::retain" = "pure, deterministic"
+"std::collections::VecDeque::rotate_left" = "deterministic, effects(may_panic)"
+"std::collections::VecDeque::rotate_right" = "deterministic, effects(may_panic)"
+"std::collections::VecDeque::split_off" = "deterministic, effects(may_panic)"
+"std::collections::VecDeque::swap" = "deterministic, effects(may_panic)"
+"std::collections::VecDeque::truncate" = "pure, deterministic"
+"std::collections::VecDeque::with_capacity" = "pure, deterministic"
 
-"std::collections::BinaryHeap::clear" = "pure"
-"std::collections::BinaryHeap::drain" = "pure"
-"std::collections::BinaryHeap::into_sorted_vec" = "pure"
-"std::collections::BinaryHeap::into_vec" = "pure"
-"std::collections::BinaryHeap::is_empty" = "pure"
-"std::collections::BinaryHeap::iter" = "pure"
-"std::collections::BinaryHeap::len" = "pure"
-"std::collections::BinaryHeap::new" = "pure"
-"std::collections::BinaryHeap::peek" = "pure"
-"std::collections::BinaryHeap::pop" = "pure"
-"std::collections::BinaryHeap::push" = "pure"
-"std::collections::BinaryHeap::with_capacity" = "pure"
+# The order of a heap's backing vector (`iter`, `into_vec`, `drain`) and
+# which of equal elements `pop` returns are unspecified but the same in every
+# run of the same std: `deterministic` under the header's assumption.
+"std::collections::BinaryHeap::clear" = "pure, deterministic"
+"std::collections::BinaryHeap::drain" = "pure, deterministic"
+"std::collections::BinaryHeap::into_sorted_vec" = "pure, deterministic"
+"std::collections::BinaryHeap::into_vec" = "pure, deterministic"
+"std::collections::BinaryHeap::is_empty" = "pure, deterministic"
+"std::collections::BinaryHeap::iter" = "pure, deterministic"
+"std::collections::BinaryHeap::len" = "pure, deterministic"
+"std::collections::BinaryHeap::new" = "pure, deterministic"
+"std::collections::BinaryHeap::peek" = "pure, deterministic"
+"std::collections::BinaryHeap::pop" = "pure, deterministic"
+"std::collections::BinaryHeap::push" = "pure, deterministic"
+"std::collections::BinaryHeap::with_capacity" = "pure, deterministic"
 
 # --- Paths (values only; the filesystem queries are listed above) ------------------
+# Not `deterministic` (#15): a path is parsed by the target OS's rules (on
+# Windows `a\b` has two components and `C:` is a prefix; on Unix neither), so
+# the same string gives different results on different machines. `clone`
+# and `==` go through their trait entries, which vouch for them; comparing
+# paths with separators or prefixes in them is a known hole.
 "std::path::Path::components" = "pure"
 "std::path::Path::display" = "pure"
 "std::path::Path::ends_with" = "pure"
@@ -903,41 +1210,42 @@
 # `Duration::new` and the float constructors and multipliers panic on
 # overflow or a negative or non-finite argument. A `Duration` is a pair of
 # integers, so it is `deterministic` (which keeps a derived `Clone` or
-# `PartialEq` on a struct with a `Duration` field deterministic), except for
-# the methods that convert to or from floats, which wait for #15.
+# `PartialEq` on a struct with a `Duration` field deterministic). The float
+# conversions are too (#15): std computes them with float arithmetic and
+# integer bit manipulation only, no `Unspecified precision` function.
 "std::time::Duration::*" = "pure, deterministic"
-"std::time::Duration::as_millis_f32" = "pure"
-"std::time::Duration::as_millis_f64" = "pure"
-"std::time::Duration::as_secs_f32" = "pure"
-"std::time::Duration::as_secs_f64" = "pure"
-"std::time::Duration::div_duration_f32" = "pure"
-"std::time::Duration::div_duration_f64" = "pure"
-"std::time::Duration::div_f32" = "effects(may_panic)"
-"std::time::Duration::div_f64" = "effects(may_panic)"
-"std::time::Duration::from_secs_f32" = "effects(may_panic)"
-"std::time::Duration::from_secs_f64" = "effects(may_panic)"
-"std::time::Duration::mul_f32" = "effects(may_panic)"
-"std::time::Duration::mul_f64" = "effects(may_panic)"
+"std::time::Duration::as_millis_f32" = "pure, deterministic"
+"std::time::Duration::as_millis_f64" = "pure, deterministic"
+"std::time::Duration::as_secs_f32" = "pure, deterministic"
+"std::time::Duration::as_secs_f64" = "pure, deterministic"
+"std::time::Duration::div_duration_f32" = "pure, deterministic"
+"std::time::Duration::div_duration_f64" = "pure, deterministic"
+"std::time::Duration::div_f32" = "deterministic, effects(may_panic)"
+"std::time::Duration::div_f64" = "deterministic, effects(may_panic)"
+"std::time::Duration::from_secs_f32" = "deterministic, effects(may_panic)"
+"std::time::Duration::from_secs_f64" = "deterministic, effects(may_panic)"
+"std::time::Duration::mul_f32" = "deterministic, effects(may_panic)"
+"std::time::Duration::mul_f64" = "deterministic, effects(may_panic)"
 "std::time::Duration::new" = "deterministic, effects(may_panic)"
-"std::time::Duration::try_from_secs_f32" = "pure"
-"std::time::Duration::try_from_secs_f64" = "pure"
+"std::time::Duration::try_from_secs_f32" = "pure, deterministic"
+"std::time::Duration::try_from_secs_f64" = "pure, deterministic"
 
 # Reading a clock (`now`, `elapsed`) is `clock`; working with readings already
-# taken is `pure`. (`Instant + Duration` panics on overflow, out of scope as
-# for numbers.)
-"std::time::Instant::checked_add" = "pure"
-"std::time::Instant::checked_duration_since" = "pure"
-"std::time::Instant::checked_sub" = "pure"
-"std::time::Instant::duration_since" = "pure"
+# taken is `pure`, and `deterministic`. (`Instant + Duration` panics on
+# overflow, out of scope as for numbers.)
+"std::time::Instant::checked_add" = "pure, deterministic"
+"std::time::Instant::checked_duration_since" = "pure, deterministic"
+"std::time::Instant::checked_sub" = "pure, deterministic"
+"std::time::Instant::duration_since" = "pure, deterministic"
 "std::time::Instant::elapsed" = "effects(clock)"
 "std::time::Instant::now" = "effects(clock)"
-"std::time::Instant::saturating_duration_since" = "pure"
-"std::time::SystemTime::checked_add" = "pure"
-"std::time::SystemTime::checked_sub" = "pure"
-"std::time::SystemTime::duration_since" = "pure"
+"std::time::Instant::saturating_duration_since" = "pure, deterministic"
+"std::time::SystemTime::checked_add" = "pure, deterministic"
+"std::time::SystemTime::checked_sub" = "pure, deterministic"
+"std::time::SystemTime::duration_since" = "pure, deterministic"
 "std::time::SystemTime::elapsed" = "effects(clock)"
 "std::time::SystemTime::now" = "effects(clock)"
-"std::time::SystemTimeError::duration" = "pure"
+"std::time::SystemTimeError::duration" = "pure, deterministic"
 
 # --- Ranges ----------------------------------------------------------------------
 # Accessors, and `contains`/`is_empty`, which compare through `PartialOrd`.
@@ -957,19 +1265,22 @@
 "std::ops::RangeToInclusive::contains" = "pure, deterministic"
 
 # --- I/O values ------------------------------------------------------------------
-# Errors are plain values (except `last_os_error`; see the header). A
+# Errors are plain values (except `last_os_error`; see the header), and
+# `deterministic`, except that an OS error's message comes from the OS, so
+# `to_string` on an `io::Error` is not (formatting is not, either). A
 # `BufReader` does no I/O until it is read, and reading one is unknown: the
 # `Read`/`BufRead` methods are not listed, so these are listed one by one.
-"std::io::Error::downcast" = "pure"
-"std::io::Error::from_raw_os_error" = "pure"
-"std::io::Error::get_mut" = "pure"
-"std::io::Error::get_ref" = "pure"
-"std::io::Error::into_inner" = "pure"
-"std::io::Error::kind" = "pure"
-"std::io::Error::new" = "pure"
-"std::io::Error::other" = "pure"
-"std::io::Error::raw_os_error" = "pure"
-"std::io::ErrorKind::*" = "pure"
+"std::io::Error::downcast" = "pure, deterministic"
+"std::io::Error::from_raw_os_error" = "pure, deterministic"
+"std::io::Error::get_mut" = "pure, deterministic"
+"std::io::Error::get_ref" = "pure, deterministic"
+"std::io::Error::into_inner" = "pure, deterministic"
+"std::io::Error::kind" = "pure, deterministic"
+"std::io::Error::new" = "pure, deterministic"
+"std::io::Error::other" = "pure, deterministic"
+"std::io::Error::raw_os_error" = "pure, deterministic"
+"std::io::Error::to_string" = "pure"
+"std::io::ErrorKind::*" = "pure, deterministic"
 "std::io::BufReader::buffer" = "pure"
 "std::io::BufReader::capacity" = "pure"
 "std::io::BufReader::get_mut" = "pure"
@@ -998,22 +1309,27 @@
 # --- Environment -----------------------------------------------------------------
 # Variables, program arguments, the current directory, and what is derived
 # from them (`temp_dir`, `home_dir`, `current_exe`). `split_paths` and
-# `join_paths` only parse or build a string.
+# `join_paths` only parse or build a string (by the OS's rules, so not
+# `deterministic`). A `VarError` is a plain value.
 "std::env::*" = "effects(env)"
 "std::env::join_paths" = "pure"
 "std::env::split_paths" = "pure"
+"std::env::VarError::*" = "pure, deterministic"
 
 # --- Processes -------------------------------------------------------------------
 # Spawning, waiting on, signalling and talking to child processes, and exiting
-# or aborting this one. Building a `Command` and reading a status already
-# returned are plain values.
+# or aborting this one. Building a `Command` and reading a status or output
+# already returned are plain values (the latter `deterministic`, which keeps
+# a derived `Clone` or `PartialEq` on a struct holding one passing).
 "std::process::*" = "effects(process)"
 "std::process::Command::*" = "pure"
 "std::process::Command::output" = "effects(process)"
 "std::process::Command::spawn" = "effects(process)"
 "std::process::Command::status" = "effects(process)"
-"std::process::ExitCode::*" = "pure"
-"std::process::ExitStatus::*" = "pure"
+"std::process::ExitCode::*" = "pure, deterministic"
+"std::process::ExitStatus::*" = "pure, deterministic"
+"std::process::ExitStatusError::*" = "pure, deterministic"
+"std::process::Output::*" = "pure, deterministic"
 "std::process::Stdio::*" = "pure"
 
 # --- Randomness ------------------------------------------------------------------
@@ -1060,9 +1376,22 @@
 # Atomics are `pure` throughout: their one documented panic is an ordering the
 # operation can't use, and rustc's deny-by-default `invalid_atomic_ordering`
 # lint already rejects that.
+# What a load, a lock, a `try_*` or a receive sees depends on what other
+# threads did first, so none of that is `deterministic`. Making a new one
+# is, and so is reaching the value through `&mut self` or by value
+# (`get_mut`, `into_inner`), where no other thread can hold it; that keeps a
+# derived `Default` on a struct with an atomic or lock field passing. `OnceLock`'s
+# `clone` and `==` read whether another thread has set it yet, so they are
+# listed here, not left to the `Clone` and `PartialEq` entries. Cloning a
+# `Sender` only adds a handle to the same channel: `deterministic`, which
+# keeps a derived `Clone` on a struct holding one passing.
 "std::sync::atomic::*" = "pure"
+"std::sync::atomic::Atomic::default" = "pure, deterministic"
+"std::sync::atomic::Atomic::get_mut" = "pure, deterministic"
+"std::sync::atomic::Atomic::into_inner" = "pure, deterministic"
+"std::sync::atomic::Atomic::new" = "pure, deterministic"
 
-"std::sync::Condvar::new" = "pure"
+"std::sync::Condvar::new" = "pure, deterministic"
 "std::sync::Condvar::notify_all" = "pure"
 "std::sync::Condvar::notify_one" = "pure"
 "std::sync::Condvar::wait" = "effects(may_panic)"
@@ -1070,24 +1399,26 @@
 "std::sync::Condvar::wait_timeout_while" = "effects(clock, may_panic)"
 "std::sync::Condvar::wait_while" = "effects(may_panic)"
 "std::sync::Mutex::clear_poison" = "pure"
-"std::sync::Mutex::get_mut" = "pure"
-"std::sync::Mutex::into_inner" = "pure"
+"std::sync::Mutex::get_mut" = "pure, deterministic"
+"std::sync::Mutex::into_inner" = "pure, deterministic"
 "std::sync::Mutex::is_poisoned" = "pure"
 "std::sync::Mutex::lock" = "effects(may_panic)"
-"std::sync::Mutex::new" = "pure"
+"std::sync::Mutex::new" = "pure, deterministic"
 "std::sync::Mutex::try_lock" = "pure"
+"std::sync::OnceLock::clone" = "pure"
+"std::sync::OnceLock::eq" = "pure"
 "std::sync::OnceLock::get" = "pure"
-"std::sync::OnceLock::get_mut" = "pure"
+"std::sync::OnceLock::get_mut" = "pure, deterministic"
 "std::sync::OnceLock::get_or_init" = "effects(may_panic)"
-"std::sync::OnceLock::into_inner" = "pure"
-"std::sync::OnceLock::new" = "pure"
+"std::sync::OnceLock::into_inner" = "pure, deterministic"
+"std::sync::OnceLock::new" = "pure, deterministic"
 "std::sync::OnceLock::set" = "pure"
-"std::sync::OnceLock::take" = "pure"
+"std::sync::OnceLock::take" = "pure, deterministic"
 "std::sync::RwLock::clear_poison" = "pure"
-"std::sync::RwLock::get_mut" = "pure"
-"std::sync::RwLock::into_inner" = "pure"
+"std::sync::RwLock::get_mut" = "pure, deterministic"
+"std::sync::RwLock::into_inner" = "pure, deterministic"
 "std::sync::RwLock::is_poisoned" = "pure"
-"std::sync::RwLock::new" = "pure"
+"std::sync::RwLock::new" = "pure, deterministic"
 "std::sync::RwLock::read" = "effects(may_panic)"
 "std::sync::RwLock::try_read" = "pure"
 "std::sync::RwLock::try_write" = "pure"
@@ -1096,6 +1427,8 @@
 # Channels: sending and receiving are in-process. A timed receive waits on the
 # clock.
 "std::sync::mpsc::*" = "pure"
+"std::sync::mpsc::Sender::clone" = "pure, deterministic"
+"std::sync::mpsc::SyncSender::clone" = "pure, deterministic"
 "std::sync::mpsc::Receiver::recv_deadline" = "effects(clock)"
 "std::sync::mpsc::Receiver::recv_timeout" = "effects(clock)"
 
@@ -1103,19 +1436,25 @@
 # `RefCell` panics when borrowed against an outstanding borrow, `Cell::swap`
 # when the two cells partially overlap, `OnceCell::get_or_init` when it is
 # initialised from inside its own initialiser.
-"std::cell::Cell::*" = "pure"
-"std::cell::Cell::swap" = "effects(may_panic)"
-"std::cell::OnceCell::get" = "pure"
-"std::cell::OnceCell::get_mut" = "pure"
-"std::cell::OnceCell::get_or_init" = "effects(may_panic)"
-"std::cell::OnceCell::into_inner" = "pure"
-"std::cell::OnceCell::new" = "pure"
-"std::cell::OnceCell::set" = "pure"
-"std::cell::OnceCell::take" = "pure"
-"std::cell::RefCell::*" = "pure"
-"std::cell::RefCell::borrow" = "effects(may_panic)"
-"std::cell::RefCell::borrow_mut" = "effects(may_panic)"
-"std::cell::RefCell::replace" = "effects(may_panic)"
-"std::cell::RefCell::replace_with" = "effects(may_panic)"
-"std::cell::RefCell::swap" = "effects(may_panic)"
-"std::cell::RefCell::take" = "effects(may_panic)"
+# Cells are single-threaded (`!Sync`): only the thread that holds the
+# reference can change them, so what they hold follows from the program's
+# own steps, and they are `deterministic` (#15), apart from `as_ptr`, which
+# returns an address.
+"std::cell::Cell::*" = "pure, deterministic"
+"std::cell::Cell::as_ptr" = "pure"
+"std::cell::Cell::swap" = "deterministic, effects(may_panic)"
+"std::cell::OnceCell::get" = "pure, deterministic"
+"std::cell::OnceCell::get_mut" = "pure, deterministic"
+"std::cell::OnceCell::get_or_init" = "deterministic, effects(may_panic)"
+"std::cell::OnceCell::into_inner" = "pure, deterministic"
+"std::cell::OnceCell::new" = "pure, deterministic"
+"std::cell::OnceCell::set" = "pure, deterministic"
+"std::cell::OnceCell::take" = "pure, deterministic"
+"std::cell::RefCell::*" = "pure, deterministic"
+"std::cell::RefCell::as_ptr" = "pure"
+"std::cell::RefCell::borrow" = "deterministic, effects(may_panic)"
+"std::cell::RefCell::borrow_mut" = "deterministic, effects(may_panic)"
+"std::cell::RefCell::replace" = "deterministic, effects(may_panic)"
+"std::cell::RefCell::replace_with" = "deterministic, effects(may_panic)"
+"std::cell::RefCell::swap" = "deterministic, effects(may_panic)"
+"std::cell::RefCell::take" = "deterministic, effects(may_panic)"

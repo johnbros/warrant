@@ -1,8 +1,19 @@
 // `deterministic` code that keeps to its claim: integer and fixed-point
 // maths, `BTreeMap`, `Vec`, `Option`, closures, `?` and `for`, a leaf that
-// asserts `deterministic` over a `HashMap`, and traits. The lint is silent.
+// asserts `deterministic` over a `HashMap`, and traits; and (#15) floats,
+// cells, `Rc`, hash-map lookups, `collect`, unstable sorts, Unicode string
+// methods, operator impls and derived impls on structs of std types. The
+// lint is silent.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
+use std::num::Wrapping;
+use std::ops::Add;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use warrant_macros::warrant;
 
@@ -154,6 +165,142 @@ fn simulate<P: Physics>(physics: &P, others: &[&dyn Physics], start: Fixed) -> F
     position
 }
 
+// Floats: built-in arithmetic is not a call, and the methods std specifies
+// exactly are `deterministic`: `sqrt`, rounding, `mul_add`, `abs`, the bit
+// conversions, `total_cmp`, parsing and printing.
+#[warrant(pure, deterministic)]
+fn distance(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (a.0 - b.0, a.1 - b.1);
+    dx.mul_add(dx, dy * dy).sqrt().floor().abs()
+}
+
+#[warrant(pure, deterministic)]
+fn float_bits(x: f32, text: &str) -> Option<(u64, String)> {
+    let parsed = text.parse::<f64>().ok()?;
+    let wide = f64::from(x) + parsed;
+    let order = wide.total_cmp(&1.0);
+    let rounded = if wide < 0.0 { 0.0 } else { wide.round() };
+    Some((rounded.to_bits() ^ order as u64, rounded.to_string()))
+}
+
+// Cells and `Rc` are single-threaded: what they hold follows from the
+// program's own steps. `RefCell::borrow_mut` may panic, so says so.
+#[warrant(deterministic, effects(may_panic))]
+fn bump(counter: &Cell<u32>, log: &Rc<RefCell<Vec<u32>>>) -> usize {
+    counter.set(counter.get().wrapping_add(1));
+    let shared = Rc::clone(log);
+    shared.borrow_mut().push(counter.get());
+    if Rc::ptr_eq(&shared, log) {
+        Rc::strong_count(log)
+    } else {
+        0
+    }
+}
+
+// `HashMap` lookups, inserts and comparisons do not depend on the map's
+// order, and collecting into one does not either; iterating does not
+// happen here.
+#[warrant(pure, deterministic)]
+fn tally(names: &[&str], seen: &HashMap<String, u32>) -> (usize, bool) {
+    let mut counts: HashMap<String, u32> =
+        names.iter().map(|n| (n.trim().to_lowercase(), 0)).collect();
+    for name in names {
+        *counts.entry(name.to_string()).or_insert(0) += 1;
+    }
+    counts.insert(String::from("total"), 0);
+    let known = counts.contains_key("total") && counts.get("x").is_none();
+    (counts.len(), known && counts == *seen)
+}
+
+// `sort_unstable` and `binary_search` are unspecified among equal elements
+// but the same on every run of the same std; `collect` and `extend` into a
+// `Vec` or `String`.
+#[warrant(pure, deterministic)]
+fn sorted_search(mut xs: Vec<i64>, words: &[&str]) -> (Result<usize, usize>, String) {
+    xs.sort_unstable();
+    let mut joined: String = words.iter().copied().collect();
+    joined.extend(['!', '?']);
+    (xs.binary_search(&3), joined)
+}
+
+// Operator impls: the `std::ops` traits are `deterministic`, so an
+// unannotated `impl Add` is held to it, and `a + b` on the type is
+// checkable. `Wrapping` arithmetic too.
+impl Add for Fixed {
+    type Output = Fixed;
+
+    fn add(self, other: Fixed) -> Fixed {
+        Fixed(self.0.wrapping_add(other.0))
+    }
+}
+
+#[warrant(pure, deterministic)]
+fn advance(position: Fixed, velocity: Fixed, seed: Wrapping<u32>) -> (Fixed, Wrapping<u32>) {
+    (
+        position + velocity,
+        seed * Wrapping(1_103_515_245) + Wrapping(12_345),
+    )
+}
+
+// Derived impls on a struct of common std types keep to the `Clone`,
+// `PartialEq`, `Default` and `Debug` entries, `Default` and `From` included.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+struct World {
+    tick: u64,
+    gravity: f64,
+    step: Duration,
+    names: HashMap<u32, String>,
+    counter: Rc<Cell<u32>>,
+    log: Rc<RefCell<Vec<u32>>>,
+    shared: Arc<Mutex<u32>>,
+    hits: Arc<AtomicU32>,
+    save_to: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Snapshot {
+    tick: u64,
+    gravity: f64,
+    step: Duration,
+    names: HashMap<u32, String>,
+    counter: Cell<u32>,
+    log: Rc<RefCell<Vec<u32>>>,
+    save_to: Option<PathBuf>,
+}
+
+// A derived `PartialEq` on an enum whose variants hold data compares the
+// variants, then the fields, and marks the mismatched arm unreachable.
+#[derive(Clone, Debug, PartialEq)]
+enum Event {
+    Spawn(u32, f64),
+    Despawn(u32),
+    Fail(std::io::ErrorKind),
+}
+
+#[warrant(pure, deterministic)]
+fn same_event(a: &Event, b: &Event) -> bool {
+    a.clone() == *b
+}
+
+impl From<&World> for Snapshot {
+    fn from(world: &World) -> Snapshot {
+        Snapshot {
+            tick: world.tick,
+            gravity: world.gravity,
+            ..Snapshot::default()
+        }
+    }
+}
+
+#[warrant(pure, deterministic)]
+fn snapshot(world: &World) -> (Snapshot, bool) {
+    let copy = world.clone();
+    let snap = Snapshot::from(&copy);
+    let same = snap == Snapshot::from(world);
+    (snap, same)
+}
+
 fn main() {
     let by_id = HashMap::from([(2, 20), (1, 10)]);
     let _ = totals(&[(1, 2), (1, 3)]);
@@ -166,5 +313,14 @@ fn main() {
         tags: vec![1],
         name: String::new(),
     });
-    let _ = simulate(&Gravity, &[&Drag, &Lookup(by_id)], Fixed(0));
+    let _ = simulate(&Gravity, &[&Drag, &Lookup(by_id.clone())], Fixed(0));
+    let _ = distance((0.0, 0.0), (3.0, 4.0));
+    let _ = float_bits(1.5, "2.25");
+    let _ = bump(&Cell::new(0), &Rc::new(RefCell::new(Vec::new())));
+    let _ = tally(&["a", "b"], &HashMap::new());
+    let _ = sorted_search(vec![3, 1, 2], &["a", "b"]);
+    let _ = advance(Fixed(1), Fixed(2), Wrapping(7));
+    let _ = snapshot(&World::default());
+    let _ = same_event(&Event::Spawn(1, 0.5), &Event::Despawn(1));
+    let _ = Event::Fail(std::io::ErrorKind::Other);
 }

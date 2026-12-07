@@ -196,7 +196,7 @@ error: `pure_but_locks` is declared `pure` but calls `std::cell::RefCell::borrow
 LL |         ids.push(*cache.borrow_mut());
    |                   ^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `std::cell::RefCell::borrow_mut` come from the built-in table: `"std::cell::RefCell::borrow_mut" = "effects(may_panic)"`
+   = note: the claims on `std::cell::RefCell::borrow_mut` come from the built-in table: `"std::cell::RefCell::borrow_mut" = "deterministic, effects(may_panic)"`
 
 error: `builds_a_hash_map` is declared `pure` but calls `std::collections::HashMap::new`, which has no `#[warrant]` claim or table entry
   --> $DIR/std_fail.rs:144:5

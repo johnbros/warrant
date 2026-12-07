@@ -1,7 +1,7 @@
 # warrant claims v1: crate `store` (lib). Written by warrant-lint; do not edit.
-<cart::Cart as std::default::Default>::default = pure
+<cart::Cart as std::default::Default>::default = deterministic, pure
 cart::Cart::add = pure
-cart::Cart::new = pure
+cart::Cart::new = deterministic, pure
 cart::Cart::priciest = pure
 db::export_prices = assert(idempotent), effects(fs)
 db::load_price = effects(db_read)

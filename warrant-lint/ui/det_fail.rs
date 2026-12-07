@@ -1,8 +1,12 @@
 // Calls that break a `deterministic` claim, and calls that leave it
 // unverified.
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::ops::Add;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use warrant_macros::warrant;
 
@@ -100,20 +104,48 @@ fn parse_strictly(text: &str) -> i64 {
     text.parse().unwrap()
 }
 
-// A table entry that says only `pure`: an unstable sort may order equal
-// elements differently in another version of std. The help gives the entry
-// to write.
-#[warrant(pure, deterministic)]
-fn sort_fast(mut xs: Vec<i64>) -> Vec<i64> {
-    xs.sort_unstable();
-    xs
-}
-
-// Float methods are not `deterministic` yet (#15). Built-in float arithmetic
-// is not a call, and is not checked.
+// A table entry that says only `pure`: std says `sin`'s precision "varies by
+// platform, Rust version, and can even differ within the same execution".
+// The help gives the entry to write. Built-in float arithmetic is not a
+// call, and is not checked.
 #[warrant(pure, deterministic)]
 fn wobble(x: f64) -> f64 {
     (x * 2.0).sin()
+}
+
+// So is `powi`'s, and `to_degrees`'s; `max` may return either zero when
+// given `0.0` and `-0.0`.
+#[warrant(pure, deterministic)]
+fn float_family(x: f64) -> f64 {
+    x.powi(2).to_degrees().max(0.0)
+}
+
+// Removing from a `HashMap` is fine; `retain`, `drain` and `union` show its
+// order.
+#[warrant(pure, deterministic)]
+fn prune(scores: &mut HashMap<u32, i64>, a: &HashSet<u32>, b: &HashSet<u32>) -> usize {
+    scores.remove(&0);
+    scores.retain(|_, score| *score > 0);
+    let drained = scores.drain().count();
+    drained + a.union(b).count()
+}
+
+// `Arc`'s count can change under another thread; `as_ptr` is an address.
+#[warrant(pure, deterministic)]
+fn sharing(shared: &Arc<u32>, cell: &Cell<u32>) -> usize {
+    Arc::strong_count(shared) + cell.as_ptr() as usize
+}
+
+// Formatting is not `deterministic` (`{:p}` prints an address), paths follow
+// the OS's syntax, and `size_of` is a fact about the target.
+#[warrant(pure, deterministic)]
+fn describe(id: u32, dir: &Path) -> (String, usize) {
+    let name = format!("{id}");
+    let full = dir.join(&name);
+    (
+        name,
+        full.components().count() + std::mem::size_of::<usize>(),
+    )
 }
 
 // An asserted `deterministic` body is not checked for determinism, but its
@@ -175,6 +207,35 @@ impl Clone for Score {
     }
 }
 
+// Operator traits are `deterministic` (#15): an unannotated `impl Add` is
+// held to it, and calls something that is not.
+#[derive(Clone, Copy)]
+struct Meters(i64);
+
+impl Add for Meters {
+    type Output = Meters;
+
+    fn add(self, other: Meters) -> Meters {
+        Meters(halve(self.0) + other.0)
+    }
+}
+
+// So is `Default`, and a derived `Clone` is held to `Clone`'s entry: cloning
+// a `OnceLock`, like setting one, reads whether another thread has set it.
+#[allow(dead_code)]
+#[derive(Clone)]
+struct Config {
+    cached: OnceLock<u32>,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        let cached = OnceLock::new();
+        let _ = cached.set(halve(4) as u32);
+        Config { cached }
+    }
+}
+
 fn main() {
     let scores = HashMap::from([(1, 10), (2, 20)]);
     let tick = AtomicU64::new(0);
@@ -189,8 +250,17 @@ fn main() {
     let _ = level_size("a");
     let _ = halve_strictly(2);
     let _ = parse_strictly("2");
-    let _ = sort_fast(vec![2, 1]);
     let _ = wobble(1.0);
+    let _ = float_family(1.0);
+    let _ = prune(
+        &mut HashMap::from([(1, 2)]),
+        &HashSet::from([1]),
+        &HashSet::from([2]),
+    );
+    let _ = sharing(&Arc::new(1), &Cell::new(1));
+    let _ = describe(1, Path::new("a"));
+    let _ = Meters(1) + Meters(2);
+    let _ = Config::default().clone();
     let _ = sorted_scores(&scores);
     let _ = sorted_unknown(1);
     let _ = Halve.apply(1) + Unannotated.apply(1) + Loader.apply(1);

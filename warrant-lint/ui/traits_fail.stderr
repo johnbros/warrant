@@ -191,7 +191,7 @@ note: `save` is declared here
 LL | fn save(id: u32) {
    | ^^^^^^^^^^^^^^^^
    = note: `<ParseError as std::convert::From<std::num::ParseIntError>>::from` has no `#[warrant]` of its own, so it is held to the claims on `std::convert::From::from`, the trait method it implements: calls through the trait were checked against them
-   = note: the claims on `std::convert::From::from` come from the built-in table: `"std::convert::From::from" = "pure"`
+   = note: the claims on `std::convert::From::from` come from the built-in table: `"std::convert::From::from" = "pure, deterministic"`
 
 error: `<Money as std::ops::Add>::add` declares effect `db_read`, but implements `std::ops::Add::add`, which is `pure`
   --> $DIR/traits_fail.rs:146:5
@@ -199,7 +199,7 @@ error: `<Money as std::ops::Add>::add` declares effect `db_read`, but implements
 LL |     fn add(self, other: Money) -> Money {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `std::ops::Add::add` come from the built-in table: `"std::ops::Add::add" = "pure"`
+   = note: the claims on `std::ops::Add::add` come from the built-in table: `"std::ops::Add::add" = "pure, deterministic"`
    = note: calls through the trait are checked against the claims on `std::ops::Add::add`, so every implementation must keep within them
    = help: move the effect out of this implementation (an inherent method can have a claim of its own), or declare the claims every implementation may have under `"std::ops::Add::add"` in `dylint.toml`; every caller through the trait must then declare it
 

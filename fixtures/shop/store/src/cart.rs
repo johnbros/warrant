@@ -12,7 +12,7 @@ pub struct Cart {
 
 impl Cart {
     /// An empty cart.
-    #[warrant(pure)]
+    #[warrant(pure, deterministic)]
     pub fn new() -> Cart {
         Cart {
             total: 0,
@@ -37,8 +37,11 @@ impl Cart {
 
 impl Default for Cart {
     /// A trait impl method with a claim of its own: it is listed in the
-    /// snapshot under `<cart::Cart as std::default::Default>::default`.
-    #[warrant(pure)]
+    /// snapshot under `<cart::Cart as std::default::Default>::default`. The
+    /// built-in table says `Default::default` is `pure, deterministic`
+    /// (#15), and an impl must claim no less, so `pure` alone would be an
+    /// error here.
+    #[warrant(pure, deterministic)]
     fn default() -> Cart {
         Cart::new()
     }
