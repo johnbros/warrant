@@ -164,7 +164,14 @@ Provisional (#14, #15).
 - **Function values.** Any other call whose target can't be named (a function pointer, `dyn Fn` or closure read from a struct field, `(self.hook)(x)`, returned by another function, or bound by a pattern such as a closure's parameter) is reported as unknown: an error under `pure`, `idempotent` or `deterministic`, a warning otherwise. So is such a value passed to a function with a claim.
 - **`async`.** Calls in an `async fn` or `async` block count against the function they are written in. Awaiting a future returned by a named function is checked at the call that made it; awaiting one made elsewhere (a generic `F: Future`, a `Pin<Box<dyn Future>>`) is reported as unknown.
 - **FFI.** A call to a function in an `extern` block is unknown unless it carries a `#[warrant]`, which it can.
-- **Not checked:** destructors run through a `dyn` made in unclaimed code, inside std through a `&mut` (`vec.clear()`), or in generic code (other destructors are charged where the value is dropped; provisional), std's own impls of a trait whose table entry is `pure` (the entry vouches for them), and an unannotated impl in another crate that does more than its entry (only its own crate's build warns). See [`docs/DESIGN.md`](docs/DESIGN.md) for the full list.
+- **Destructors** (provisional). Where a value is dropped (end of scope, overwritten, handed by value to code that neither returns nor stores it, or boxed as `dyn`), the function that drops it is charged with what its destructors do: your `Drop` impl's `#[warrant]`, or `fs` for a `File`, `network` for a socket, `process` for a child's pipe, and a `BufWriter`'s flush through its inner stream. An unannotated `Drop` impl that does more than `pure, deterministic` gets a warning and is unknown where dropped.
+- **Not checked** (each with why; [`docs/DESIGN.md`](docs/DESIGN.md) has the full list):
+  - the bodies of the functions you call, only their claims, because the check is modular and claims cross crates as markers;
+  - function values (pointers, `dyn Fn`, closures in fields), which are reported as unknown, because the lint does not track what a value can hold;
+  - other crates' unannotated impls of a trait with a table entry, which the entry vouches for, because a dependency's bodies are not re-checked (its own build warns);
+  - destructors run through a `dyn` made in unclaimed code, inside std through a `&mut` (`vec.clear()`), or in generic code, because the lint can't see the type being dropped there;
+  - preconditions: a callee's `may_panic` stays even when your arguments rule the panic out, because the table states the worst case; `clamp` with constant bounds is the only exception;
+  - a `[warrant_lint.default]` module compiled out by `cfg`, which is reported as a typo, because the lint sees only the build it runs in.
 
 ## Using it on your crate
 
