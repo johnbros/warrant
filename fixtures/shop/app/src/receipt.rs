@@ -59,3 +59,17 @@ pub fn receipt_sku(item: u32) -> String {
 pub fn receipt_tax(price: u32) -> u32 {
     pricing::sales_tax(price)
 }
+
+/// A receipt's heading. `labels`'s derive writes its `label` method.
+#[derive(labels::Label)]
+pub struct Heading;
+
+/// The heading's text. `Heading::label` was generated in this crate by a
+/// macro from another crate, so it can't carry a `#[warrant]`; the entry
+/// for it in `dylint.toml` applies, which it would not to a function
+/// written here by hand (#22). Nothing checks that entry against the
+/// generated code.
+#[warrant(pure)]
+pub fn heading_text(heading: &Heading) -> &'static str {
+    heading.label()
+}

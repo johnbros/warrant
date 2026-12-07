@@ -47,5 +47,28 @@ LL |     value.to_string()
            "serde_json::Value::to_string" = "deterministic, pure"
    = help: if `render` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-error: aborting due to 4 previous errors
+error: `uses_local_helpers` is declared `pure` but calls `hand_written`, which has no `#[warrant]` claim
+  --> $DIR/config.rs:86:5
+   |
+LL |     hand_written(x) + generated_here(x)
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: the entry `"config::hand_written" = "pure"` in `dylint.toml` matches `hand_written`, but table entries don't apply to functions written in the crate being checked: they are for code you can't annotate (other crates, and functions a macro from another crate generates here)
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `hand_written`
+   = help: otherwise, if `uses_local_helpers` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = note: `#[deny(warrant_unverified)]` on by default
+
+error: `uses_local_helpers` is declared `pure` but calls `generated_here`, which has no `#[warrant]` claim
+  --> $DIR/config.rs:86:23
+   |
+LL |     hand_written(x) + generated_here(x)
+   |                       ^^^^^^^^^^^^^^^^^
+   |
+   = note: the entry `"config::generated_here" = "pure"` in `dylint.toml` matches `generated_here`, but table entries don't apply to functions written in the crate being checked: they are for code you can't annotate (other crates, and functions a macro from another crate generates here)
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `generated_here`
+   = help: otherwise, if `uses_local_helpers` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: aborting due to 6 previous errors
 

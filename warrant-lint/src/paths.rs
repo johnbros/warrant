@@ -17,13 +17,18 @@
 //!   Method calls on a concrete type resolve to the trait's method, never to
 //!   the impl, so this is what the lint sees for `x.clone()`.
 //!
+//! - A function of the crate being checked is named with the crate's name
+//!   first (`app::receipt::Order::label`). Table entries apply to one only
+//!   if a macro from another crate generated it (see `generated_elsewhere`
+//!   in `lib.rs`).
+//!
 //! Visible paths depend on the crate being checked in two ways worth knowing:
 //! in a `#![no_std]` crate, items print as `core::...`/`alloc::...`, and a
 //! direct dependency that re-exports a std item at a shorter path wins. In
 //! both cases the help on `warrant_unknown_callee` shows the path to use.
 
 use rustc_hir::def::DefKind;
-use rustc_hir::def_id::DefId;
+use rustc_hir::def_id::{DefId, LOCAL_CRATE};
 use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, Ty, TyCtxt};
 
@@ -85,9 +90,16 @@ pub fn is_foreign_type(ty: Ty<'_>) -> bool {
 }
 
 /// The visible path of an item, with no trimming. Never contains generic
-/// arguments for a function, type or trait.
+/// arguments for a function, type or trait. An item of the crate being
+/// checked, which rustc prints without its crate, is given the crate's name
+/// (`app::receipt::Order`), as other crates of the workspace would name it.
 fn item_path(tcx: TyCtxt<'_>, def_id: DefId) -> String {
-    with_no_trimmed_paths!(tcx.def_path_str(def_id))
+    let path = with_no_trimmed_paths!(tcx.def_path_str(def_id));
+    if def_id.is_local() {
+        format!("{}::{path}", tcx.crate_name(LOCAL_CRATE))
+    } else {
+        path
+    }
 }
 
 /// Whether `def_id` lives in the standard library, whose functions a user

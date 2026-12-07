@@ -11,6 +11,7 @@ lines_total = deterministic, pure
 publish_price = idempotent, effects(db_read, fs)
 quote_and_log = effects(db_read, fs)
 quote_with_tax = effects(db_read)
+receipt::heading_text = pure
 receipt::receipt_line = pure
 receipt::receipt_lines = pure
 receipt::receipt_sku = pure

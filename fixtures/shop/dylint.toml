@@ -10,3 +10,6 @@ snapshot = "warrant"
 
 [warrant_lint.claims]
 "store::legacy::*" = "effects(db_read)"
+# A method `labels`'s derive generates in `app`: it can't carry a `#[warrant]`,
+# so the table may cover it. An unchecked assertion about generated code.
+"app::receipt::Heading::label" = "pure"

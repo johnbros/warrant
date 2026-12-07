@@ -1,0 +1,13 @@
+[package]
+name = "labels"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A proc-macro crate with no dependencies, standing in for a third-party
+# derive that generates methods in the crate that uses it (#22).
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true

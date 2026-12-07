@@ -61,6 +61,31 @@ fn render(value: &serde_json::Value) -> String {
     value.to_string()
 }
 
+// Table entries don't apply to functions written in the crate being checked
+// (#22): one written by hand should carry a `#[warrant]`, and so should one
+// from the crate's own `macro_rules!`, where the claim can be written. Both
+// have entries in `config.dylint.toml`, and both stay unknown, with a note
+// saying why. (A function a macro from another crate generates can be
+// covered by an entry: `fixtures/shop` has one.)
+fn hand_written(x: u32) -> u32 {
+    x
+}
+
+macro_rules! make_helper {
+    () => {
+        fn generated_here(x: u32) -> u32 {
+            x
+        }
+    };
+}
+
+make_helper!();
+
+#[warrant(pure)]
+fn uses_local_helpers(x: u32) -> u32 {
+    hand_written(x) + generated_here(x)
+}
+
 fn main() {
     let _ = index(&["a"]);
     let _ = to_json("a", 1);
@@ -69,4 +94,5 @@ fn main() {
     let _ = price_of(&HashMap::new(), "a");
     let _ = to_json_strictly(1);
     let _ = render(&serde_json::Value::Null);
+    let _ = uses_local_helpers(1);
 }

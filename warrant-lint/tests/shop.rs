@@ -91,6 +91,10 @@ const EXPECTED: &[&str] = &[
     "error [warrant_idempotent] app/src/main.rs:86:5: \
      `retry_checkout` is declared `idempotent` but calls `store::db::save_order`, \
      which is not",
+    // (`receipt::heading_text`, declared `pure`, passes: it calls a method
+    // that `labels`'s derive generated in `app`, which can't carry a
+    // `#[warrant]`, and `dylint.toml`'s entry for it applies because a macro
+    // from another crate wrote it, #22.)
     // Cross-crate callback (#22): `store::pricing::each_line_price` calls the
     // function it is given, and its `pure, deterministic` claim covers what
     // it does apart from that (`store` builds clean). The caller answers for

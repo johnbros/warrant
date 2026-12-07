@@ -29,7 +29,8 @@ without being asked.
   closures, macros, FFI and `async` (`calls_*`), callbacks: functions passed
   to and called by functions with claims (`callbacks_*`), and the
   `deterministic` claim (`det_*`).
-- `fixtures/shop/`: a two-crate workspace that `warrant-lint/tests/shop.rs`
+- `fixtures/shop/`: a two-crate workspace (plus `labels`, a proc-macro crate
+  `app` uses) that `warrant-lint/tests/shop.rs`
   runs `cargo dylint` on, asserting the exact diagnostics. A denied lint in
   `store` stops `cargo` before it checks `app`, so violations go in `app`.
   Its `dylint.toml` turns on the claims snapshot, and the test requires the

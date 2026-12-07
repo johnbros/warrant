@@ -133,6 +133,7 @@ fn main() {
     let _ = sku_for(1);
     let _ = quote_with_tax(1);
     let _ = receipt::receipt_tax(1);
+    let _ = receipt::heading_text(&receipt::Heading);
     mailer::Mailer.notify(1);
     let _ = history::log_size("orders.log");
     let _ = history::longest_entry("orders.log");
