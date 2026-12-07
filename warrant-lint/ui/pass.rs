@@ -93,10 +93,34 @@ fn sync_all(repo: &Repo, ids: [u32; 2]) {
 }
 
 // Functions without a claim are not checked themselves.
+// An insert is not safe to repeat on its own.
+#[warrant(effects(db_write))]
+fn insert_user(id: u32) {
+    let _ = id;
+}
+
+// Idempotency is asserted at a leaf whose callees can't show it (#11): an
+// insert guarded by a lookup. The body is not checked for idempotency, only
+// for effects. A caller declared `idempotent` may call the asserted leaf,
+// and is checked as usual.
+#[warrant(assert(idempotent), effects(db_read, db_write))]
+fn ensure_user(id: u32) {
+    if load_user(id) != id {
+        insert_user(id);
+    }
+}
+
+#[warrant(idempotent, effects(db_read, db_write))]
+fn ensure_users(ids: [u32; 2]) {
+    ensure_user(ids[0]);
+    ensure_user(ids[1]);
+}
+
 fn main() {
     rename_user(1);
     let _ = via_method(&Repo);
     let _ = via_closure([1, 2]);
     sync_user(1);
     sync_all(&Repo, [1, 2]);
+    ensure_users([1, 2]);
 }

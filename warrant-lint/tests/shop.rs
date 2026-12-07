@@ -39,8 +39,12 @@ const EXPECTED: &[&str] = &[
      `receipt::receipt_sku` is declared `pure` but calls `store::legacy::sku`, \
      which has effect `db_read`",
     // Cross-crate: `save_order` is not declared `idempotent` in `store`.
-    // (`reprice`, which calls the `idempotent` `store::db::set_price`, passes.)
-    "error [warrant_idempotent] app/src/main.rs:67:5: \
+    // (`reprice`, which calls the `idempotent` `store::db::set_price`, passes,
+    // and so does `publish_price`, which calls `store::db::export_prices`,
+    // whose `idempotent` is asserted: the marker's `asserted=` part is read
+    // from `store`'s metadata, and `export_prices`'s own call to
+    // `std::fs::write` is not reported in `store`.)
+    "error [warrant_idempotent] app/src/main.rs:76:5: \
      `retry_checkout` is declared `idempotent` but calls `store::db::save_order`, \
      which is not",
 ];

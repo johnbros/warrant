@@ -151,6 +151,19 @@ impl Property {
     pub fn from_name(name: &str) -> Option<Property> {
         Property::ALL.into_iter().find(|p| p.name() == name)
     }
+
+    /// Whether the property may be asserted with `assert(...)`.
+    ///
+    /// Only `idempotent` can be, for now (#11): it is the one property
+    /// checked against the function's body that nothing can prove at a leaf.
+    /// `pure` needs no assertion, since a function with no effects can call
+    /// nothing unsafe to retry.
+    pub const fn is_assertable(self) -> bool {
+        match self {
+            Property::Idempotent => true,
+            Property::Pure => false,
+        }
+    }
 }
 
 impl fmt::Display for Property {
@@ -164,8 +177,13 @@ impl fmt::Display for Property {
 pub struct Claims {
     /// Effects the function declares it may have.
     pub effects: BTreeSet<Effect>,
-    /// Properties the function declares it holds.
+    /// Properties the function declares it holds, asserted or not.
     pub properties: BTreeSet<Property>,
+    /// The properties among `properties` that are *asserted*, written
+    /// `assert(idempotent)`: the function says it holds them, and nothing
+    /// checks its body for them. Callers see an asserted property exactly as
+    /// they see one that is checked. Provisional (#11).
+    pub asserted: BTreeSet<Property>,
 }
 
 /// What one set of claims allows beyond another; see [`Claims::excess_over`].
@@ -190,6 +208,9 @@ impl Excess {
 pub enum ClaimError {
     /// `pure` was declared together with one or more effects.
     PureWithEffects(Vec<Effect>),
+    /// `pure` was declared together with an asserted property, which a
+    /// `pure` function already has, checked.
+    PureWithAssertion(Property),
 }
 
 impl fmt::Display for ClaimError {
@@ -203,6 +224,11 @@ impl fmt::Display for ClaimError {
                     names.join(", ")
                 )
             }
+            ClaimError::PureWithAssertion(property) => write!(
+                f,
+                "`pure` already implies `{property}`, and is checked, so there is nothing to \
+                 assert; drop `assert({property})`"
+            ),
         }
     }
 }
@@ -220,6 +246,8 @@ pub enum MarkerError {
     UnknownEffect(String),
     /// A property name is not in the vocabulary.
     UnknownProperty(String),
+    /// A property is listed under `asserted=` but not under `properties=`.
+    AssertedNotDeclared(Property),
 }
 
 impl fmt::Display for MarkerError {
@@ -229,6 +257,9 @@ impl fmt::Display for MarkerError {
             MarkerError::UnknownField(x) => write!(f, "unknown marker field `{x}`"),
             MarkerError::UnknownEffect(x) => write!(f, "unknown effect `{x}`"),
             MarkerError::UnknownProperty(x) => write!(f, "unknown property `{x}`"),
+            MarkerError::AssertedNotDeclared(p) => {
+                write!(f, "`{p}` is asserted but not among the properties")
+            }
         }
     }
 }
@@ -247,9 +278,28 @@ impl Claims {
         self.properties.contains(&Property::Pure)
     }
 
-    /// Whether the function is declared `idempotent`.
+    /// Whether the function is declared `idempotent`, asserted or not.
     pub fn is_idempotent(&self) -> bool {
         self.properties.contains(&Property::Idempotent)
+    }
+
+    /// Whether `property` is asserted: declared with `assert(...)`, so the
+    /// function's body is not checked for it.
+    pub fn is_asserted(&self, property: Property) -> bool {
+        self.asserted.contains(&property)
+    }
+
+    /// The same claims with every assertion turned into an ordinary, checked
+    /// claim.
+    ///
+    /// A trait impl method without a `#[warrant]` of its own is held to
+    /// these: an assertion on the trait method vouches for its default body,
+    /// not for every implementation.
+    pub fn without_assertions(&self) -> Claims {
+        Claims {
+            asserted: BTreeSet::new(),
+            ..self.clone()
+        }
     }
 
     /// The declared effects that make calling the function again unsafe, in
@@ -274,8 +324,10 @@ impl Claims {
     /// It may if the callee is `pure`, is itself `idempotent`, or declares
     /// only [retry-safe](Effect::is_retry_safe) effects. `idempotent` is
     /// asserted where it is first claimed, on a function whose effects alone
-    /// would not make it safe to repeat (an upsert, say). Every `idempotent`
-    /// function above that point is checked against this.
+    /// would not make it safe to repeat (an upsert, say), written
+    /// `assert(idempotent)`. Every `idempotent` function above that point is
+    /// checked against this, and an asserted one counts as `idempotent` here
+    /// like any other.
     ///
     /// ```
     /// use warrant_core::{Claims, Effect, Property};
@@ -296,7 +348,9 @@ impl Claims {
     /// claims unsafe to retry.
     ///
     /// One rule serves two checks. A call fits its caller when the callee's
-    /// claims have no excess over the caller's. An implementation of a trait
+    /// claims have no excess over the caller's (except for a caller that
+    /// asserts `idempotent`; see [`excess_in_body_of`](Self::excess_in_body_of)).
+    /// An implementation of a trait
     /// method fits the trait method when the implementation's claims have no
     /// excess over the trait method's: callers through the trait were checked
     /// against the trait method's claim, so whatever runs in its place must
@@ -332,6 +386,37 @@ impl Claims {
         }
     }
 
+    /// What a call to a function with these claims, written in the body of
+    /// a function with claims `caller`, allows beyond the caller's claims.
+    ///
+    /// The same as [`excess_over`](Self::excess_over), except that a caller
+    /// that *asserts* `idempotent` has no retry hazards: the assertion says
+    /// exactly that its body is not checked for them. Its effects still are.
+    /// The difference is only in the body: an implementation of a trait
+    /// method that asserts `idempotent` must still be `idempotent` itself,
+    /// which is `excess_over`.
+    ///
+    /// ```
+    /// use warrant_core::Claims;
+    ///
+    /// let write = Claims::parse("effects(fs)").unwrap();
+    /// let checked = Claims::parse("idempotent, effects(fs)").unwrap();
+    /// let asserted = Claims::parse("assert(idempotent), effects(fs)").unwrap();
+    ///
+    /// assert!(!write.excess_in_body_of(&checked).is_empty());
+    /// assert!(write.excess_in_body_of(&asserted).is_empty());
+    ///
+    /// let network = Claims::parse("effects(network)").unwrap();
+    /// assert!(!network.excess_in_body_of(&asserted).effects.is_empty());
+    /// ```
+    pub fn excess_in_body_of(&self, caller: &Claims) -> Excess {
+        let mut excess = self.excess_over(caller);
+        if caller.is_asserted(Property::Idempotent) {
+            excess.retry_hazards.clear();
+        }
+        excess
+    }
+
     /// Checks that the claims do not contradict each other.
     pub fn validate(&self) -> Result<(), ClaimError> {
         if self.is_pure() && !self.effects.is_empty() {
@@ -339,13 +424,19 @@ impl Claims {
                 self.effects.iter().copied().collect(),
             ));
         }
-        Ok(())
+        match self.asserted.iter().next() {
+            Some(&property) if self.is_pure() => Err(ClaimError::PureWithAssertion(property)),
+            _ => Ok(()),
+        }
     }
 
     /// Encodes the claims as a marker string.
     ///
     /// The encoding is canonical: equal claims always give the same string,
-    /// whatever order they were written in.
+    /// whatever order they were written in. Asserted properties are listed
+    /// under `properties=` like any other, and again under a trailing
+    /// `asserted=`, which is left out when nothing is asserted, so a marker
+    /// without assertions reads as it did before assertions existed.
     ///
     /// ```
     /// use warrant_core::{Claims, Effect, Property};
@@ -358,15 +449,27 @@ impl Claims {
     ///     claims.to_marker(),
     ///     "@warrant/1 effects=db_write,network properties=idempotent"
     /// );
+    ///
+    /// claims.asserted.insert(Property::Idempotent);
+    /// assert_eq!(
+    ///     claims.to_marker(),
+    ///     "@warrant/1 effects=db_write,network properties=idempotent asserted=idempotent"
+    /// );
     /// ```
     pub fn to_marker(&self) -> String {
         let effects: Vec<&str> = self.effects.iter().map(|e| e.name()).collect();
         let properties: Vec<&str> = self.properties.iter().map(|p| p.name()).collect();
-        format!(
+        let mut marker = format!(
             "{MARKER_PREFIX}{MARKER_VERSION} effects={} properties={}",
             effects.join(","),
             properties.join(",")
-        )
+        );
+        if !self.asserted.is_empty() {
+            let asserted: Vec<&str> = self.asserted.iter().map(|p| p.name()).collect();
+            marker.push_str(" asserted=");
+            marker.push_str(&asserted.join(","));
+        }
+        marker
     }
 
     /// Decodes a marker string.
@@ -399,15 +502,25 @@ impl Claims {
                         claims.effects.insert(effect);
                     }
                 }
-                "properties" => {
+                "properties" | "asserted" => {
+                    let set = if key == "properties" {
+                        &mut claims.properties
+                    } else {
+                        &mut claims.asserted
+                    };
                     for name in names {
                         let property = Property::from_name(name)
                             .ok_or_else(|| MarkerError::UnknownProperty(name.to_owned()))?;
-                        claims.properties.insert(property);
+                        set.insert(property);
                     }
                 }
                 _ => return Err(MarkerError::UnknownField(key.to_owned())),
             }
+        }
+        // An asserted property is a declared one; listing it only under
+        // `asserted=` would be a second spelling of the same claims.
+        if let Some(&property) = claims.asserted.difference(&claims.properties).next() {
+            return Err(MarkerError::AssertedNotDeclared(property));
         }
         Ok(claims)
     }
@@ -421,7 +534,15 @@ mod tests {
         Claims {
             effects: effects.iter().copied().collect(),
             properties: properties.iter().copied().collect(),
+            asserted: Default::default(),
         }
+    }
+
+    /// `claims` with `idempotent` asserted.
+    fn asserting_idempotent(effects: &[Effect]) -> Claims {
+        let mut claims = claims(effects, &[Property::Idempotent]);
+        claims.asserted.insert(Property::Idempotent);
+        claims
     }
 
     #[test]
@@ -431,6 +552,9 @@ mod tests {
             claims(&[], &[Property::Pure]),
             claims(&[Effect::DbWrite], &[Property::Idempotent]),
             claims(&Effect::ALL, &[Property::Idempotent]),
+            asserting_idempotent(&[]),
+            asserting_idempotent(&[Effect::Fs]),
+            asserting_idempotent(&Effect::ALL),
         ];
         for case in cases {
             let marker = case.to_marker();
@@ -447,6 +571,36 @@ mod tests {
             a.to_marker(),
             "@warrant/1 effects=db_read,network properties="
         );
+    }
+
+    #[test]
+    fn asserted_part_is_written_only_when_something_is_asserted() {
+        // Markers without assertions are exactly what they were before.
+        assert_eq!(
+            claims(&[Effect::Fs], &[Property::Idempotent]).to_marker(),
+            "@warrant/1 effects=fs properties=idempotent"
+        );
+        assert_eq!(
+            asserting_idempotent(&[Effect::Fs]).to_marker(),
+            "@warrant/1 effects=fs properties=idempotent asserted=idempotent"
+        );
+        // An empty `asserted=` reads as no assertions, like an empty
+        // `effects=`; the writer never produces it.
+        assert_eq!(
+            Claims::from_marker("@warrant/1 effects=fs properties=idempotent asserted="),
+            Some(Ok(claims(&[Effect::Fs], &[Property::Idempotent])))
+        );
+    }
+
+    #[test]
+    fn asserted_and_checked_markers_differ() {
+        let checked = claims(&[Effect::Fs], &[Property::Idempotent]);
+        let asserted = asserting_idempotent(&[Effect::Fs]);
+        assert_ne!(checked.to_marker(), asserted.to_marker());
+        assert_ne!(checked, asserted);
+        assert_eq!(asserted.without_assertions(), checked);
+        assert!(asserted.is_idempotent() && asserted.is_asserted(Property::Idempotent));
+        assert!(!checked.is_asserted(Property::Idempotent));
     }
 
     #[test]
@@ -473,6 +627,14 @@ mod tests {
             Claims::from_marker("@warrant/1 cost=cheap"),
             Some(Err(MarkerError::UnknownField("cost".into())))
         );
+        assert_eq!(
+            Claims::from_marker("@warrant/1 effects=fs properties= asserted=idempotent"),
+            Some(Err(MarkerError::AssertedNotDeclared(Property::Idempotent)))
+        );
+        assert_eq!(
+            Claims::from_marker("@warrant/1 properties=idempotent asserted=fast"),
+            Some(Err(MarkerError::UnknownProperty("fast".into())))
+        );
     }
 
     #[test]
@@ -481,6 +643,57 @@ mod tests {
         assert_eq!(
             claims(&[Effect::Fs], &[Property::Pure]).validate(),
             Err(ClaimError::PureWithEffects(vec![Effect::Fs]))
+        );
+    }
+
+    #[test]
+    fn pure_with_an_assertion_is_a_contradiction() {
+        let mut claims = claims(&[], &[Property::Idempotent, Property::Pure]);
+        claims.asserted.insert(Property::Idempotent);
+        assert_eq!(
+            claims.validate(),
+            Err(ClaimError::PureWithAssertion(Property::Idempotent))
+        );
+        assert!(asserting_idempotent(&[Effect::Fs]).validate().is_ok());
+    }
+
+    #[test]
+    fn only_idempotent_is_assertable() {
+        let assertable: Vec<Property> = Property::ALL
+            .into_iter()
+            .filter(|p| p.is_assertable())
+            .collect();
+        assert_eq!(assertable, [Property::Idempotent]);
+    }
+
+    #[test]
+    fn an_assertion_skips_the_body_check_only() {
+        use Effect::*;
+        let asserted = asserting_idempotent(&[Fs]);
+
+        // In the body: retry hazards are not checked, effects are.
+        assert!(claims(&[Fs], &[]).excess_in_body_of(&asserted).is_empty());
+        let network = claims(&[Fs, Network], &[]).excess_in_body_of(&asserted);
+        assert_eq!(network.effects, [Network]);
+        assert_eq!(network.retry_hazards, []);
+
+        // A checked `idempotent` caller still is checked.
+        let checked = claims(&[Fs], &[Property::Idempotent]);
+        assert_eq!(
+            claims(&[Fs], &[]).excess_in_body_of(&checked).retry_hazards,
+            [Fs]
+        );
+
+        // To its callers an asserted function is `idempotent` like any other.
+        assert!(asserted.may_be_called_from_idempotent());
+        assert!(asserted.excess_over(&checked).is_empty());
+        assert!(asserted.excess_in_body_of(&checked).is_empty());
+
+        // As a bound for trait conformance, the assertion does not excuse an
+        // implementation that is not `idempotent`.
+        assert_eq!(
+            claims(&[Fs], &[]).excess_over(&asserted).retry_hazards,
+            [Fs]
         );
     }
 

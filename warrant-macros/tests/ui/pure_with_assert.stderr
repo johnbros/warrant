@@ -1,0 +1,5 @@
+error: `pure` already implies `idempotent`, and is checked, so there is nothing to assert; drop `assert(idempotent)`
+ --> tests/ui/pure_with_assert.rs:3:31
+  |
+3 | #[warrant(assert(idempotent), pure)]
+  |                               ^^^^

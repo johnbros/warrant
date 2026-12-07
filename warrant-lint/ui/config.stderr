@@ -15,6 +15,7 @@ LL |     let _ = std::fs::write(path, &text);
    |
    = note: the claims on `std::fs::write` come from the built-in table: `"std::fs::*" = "effects(fs)"`
    = note: `std::fs::write` has effect `fs` and is not declared `idempotent`, so a retry may repeat it
+   = help: if `reload` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
    = note: `#[deny(warrant_idempotent)]` on by default
 
 error: aborting due to 2 previous errors

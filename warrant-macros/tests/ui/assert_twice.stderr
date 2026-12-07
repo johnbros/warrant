@@ -1,0 +1,23 @@
+error: `idempotent` is both declared and asserted; write only `assert(idempotent)`
+ --> tests/ui/assert_twice.rs:3:30
+  |
+3 | #[warrant(idempotent, assert(idempotent))]
+  |                              ^^^^^^^^^^
+
+error: `idempotent` is both declared and asserted; write only `assert(idempotent)`
+ --> tests/ui/assert_twice.rs:6:31
+  |
+6 | #[warrant(assert(idempotent), idempotent)]
+  |                               ^^^^^^^^^^
+
+error: `assert(...)` is given more than once
+ --> tests/ui/assert_twice.rs:9:44
+  |
+9 | #[warrant(assert(idempotent), effects(fs), assert(idempotent))]
+  |                                            ^^^^^^
+
+error: `idempotent` is given more than once
+  --> tests/ui/assert_twice.rs:12:30
+   |
+12 | #[warrant(assert(idempotent, idempotent))]
+   |                              ^^^^^^^^^^

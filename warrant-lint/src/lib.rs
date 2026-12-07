@@ -119,7 +119,9 @@ declare_lint! {
     /// caller that retries on the strength of the claim is now wrong.
     ///
     /// `idempotent` is asserted on the function that first claims it (an
-    /// upsert, say) and checked on every `idempotent` function above it.
+    /// upsert, say), written `assert(idempotent)`, and checked on every
+    /// `idempotent` function above it. An asserted function's body is not
+    /// checked by this lint; its effects still are, by `warrant_effects`.
     ///
     /// ### Example
     ///
@@ -236,7 +238,10 @@ impl Warrant {
     ///
     /// Callers that reach the impl through the trait were checked against the
     /// trait method's claims, so an impl that says nothing is held to them,
-    /// exactly as if it had repeated them in its own attribute.
+    /// exactly as if it had repeated them in its own attribute. An assertion
+    /// on the trait method is not inherited: it vouches for the trait
+    /// method's own default body, and an impl that says nothing has its body
+    /// checked against a plain `idempotent`.
     fn governing<'a>(&'a self, cx: &LateContext<'_>, def_id: DefId) -> Option<Governing<'a>> {
         if let Some(claims) = claims_of(cx, def_id) {
             return Some(Governing {
@@ -248,7 +253,7 @@ impl Warrant {
         let bound = self.resolve(cx, trait_fn, None, None);
         let (claims, _) = bound.claims.as_ref()?;
         Some(Governing {
-            claims: claims.clone().into_owned(),
+            claims: claims.without_assertions(),
             inherited: Some(bound),
         })
     }
@@ -347,8 +352,9 @@ impl Warrant {
                     span_notes,
                     notes,
                     help: Some(format!(
-                        "if repeating `{name}` is harmless, declare it `idempotent`; otherwise it \
-                         breaks the promise callers of `{trait_name}` rely on"
+                        "if repeating `{name}` is harmless, declare it `idempotent` (or \
+                         `assert(idempotent)` if what it calls can't show it); otherwise it breaks \
+                         the promise callers of `{trait_name}` rely on"
                     )),
                 },
             );
@@ -643,8 +649,9 @@ fn check_call(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, passed
     }
 
     // The two checks are independent, so one call can fail both. Each is
-    // reported under its own lint, so either can be allowed on its own.
-    let excess = callee_claims.excess_over(site.caller_claims);
+    // reported under its own lint, so either can be allowed on its own. A
+    // caller that asserts `idempotent` is not checked for it.
+    let excess = callee_claims.excess_in_body_of(site.caller_claims);
     check_effects(cx, site, callee, &excess.effects, &context);
     check_idempotent(cx, site, callee, &excess.retry_hazards, &context);
 }
@@ -758,6 +765,17 @@ fn check_idempotent(
         list_effects(hazards),
         pronoun(hazards)
     ));
+    // Idempotency has to be asserted somewhere; say how.
+    let help = match site.inherited {
+        None => format!(
+            "if `{caller}` really is safe to retry, write `assert(idempotent)` instead of \
+             `idempotent`; nothing will check it"
+        ),
+        Some(_) => format!(
+            "if `{caller}` really is safe to retry, give it its own \
+             `#[warrant(assert(idempotent), ...)]`; nothing will check it"
+        ),
+    };
     cx.emit_span_lint(
         WARRANT_IDEMPOTENT,
         site.span,
@@ -768,7 +786,7 @@ fn check_idempotent(
             ),
             span_notes: context.span_notes.clone(),
             notes,
-            help: None,
+            help: Some(help),
         },
     );
 }

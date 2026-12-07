@@ -48,6 +48,12 @@ impl Fetch for Store {
     }
 }
 
+/// An asserted claim: nothing checks that this is safe to repeat.
+#[warrant(assert(idempotent), effects(fs))]
+fn overwrite(path: &str) -> usize {
+    path.len()
+}
+
 /// Visibility and every function qualifier, in front of the claim.
 #[warrant(pure)]
 pub const fn double(x: u32) -> u32 {
@@ -124,6 +130,7 @@ fn annotated_items_behave_as_written() {
     assert_eq!(Store.id(5), 5);
     assert_eq!(double(2), 4);
     assert_eq!(c_abs(-3), 3);
+    assert_eq!(overwrite("a"), 1);
     c_noop();
     assert_eq!(max_of([1, 9, 4]), 9);
     assert_eq!(paths::both(), 11);

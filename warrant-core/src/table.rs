@@ -9,6 +9,11 @@
 //! "std::fs::Metadata::*" = "pure"          a longer prefix wins over a shorter one
 //! ```
 //!
+//! An entry may not use `assert(...)`. Nothing checks a table entry against
+//! the code it describes, so every entry is asserted by nature: write
+//! `idempotent`, not `assert(idempotent)`. Accepting both would give one claim
+//! two spellings.
+//!
 //! Lookup is by the most specific matching pattern: an exact pattern beats
 //! any prefix, and a prefix with more segments beats one with fewer. The
 //! result depends only on the set of entries, never on the order they were
@@ -154,6 +159,8 @@ pub enum EntryErrorKind {
     Pattern(PatternError),
     /// The value is not a valid list of claims.
     Claims(SyntaxError),
+    /// The value uses `assert(...)`, which a table entry does not need.
+    Asserted,
 }
 
 impl fmt::Display for EntryError {
@@ -161,6 +168,11 @@ impl fmt::Display for EntryError {
         let (what, reason): (&str, &dyn fmt::Display) = match &self.kind {
             EntryErrorKind::Pattern(error) => ("path", error),
             EntryErrorKind::Claims(error) => ("claims", error),
+            EntryErrorKind::Asserted => (
+                "claims",
+                &"every table entry is asserted already, since nothing checks it; write \
+                  `idempotent`, not `assert(idempotent)`",
+            ),
         };
         write!(
             f,
@@ -211,6 +223,9 @@ impl<S> Table<S> {
         };
         let pattern = Pattern::parse(key).map_err(|e| error(EntryErrorKind::Pattern(e)))?;
         let claims = Claims::parse(value).map_err(|e| error(EntryErrorKind::Claims(e)))?;
+        if !claims.asserted.is_empty() {
+            return Err(error(EntryErrorKind::Asserted));
+        }
         let entry = Entry {
             pattern,
             claims,
@@ -440,6 +455,25 @@ mod tests {
             .insert("std::fs::read", "pure, effects(fs)", ())
             .unwrap_err();
         assert!(error.to_string().contains("`pure` contradicts"), "{error}");
+        let error = t
+            .insert("std::fs::write", "assert(idempotent), effects(fs)", ())
+            .unwrap_err();
+        assert_eq!(error.kind, EntryErrorKind::Asserted);
+        assert_eq!(
+            error.to_string(),
+            "`\"std::fs::write\" = \"assert(idempotent), effects(fs)\"`: invalid claims: every \
+             table entry is asserted already, since nothing checks it; write `idempotent`, not \
+             `assert(idempotent)`"
+        );
+        // A bad `assert(...)` is a syntax error like any other.
+        let error = t.insert("std::fs::write", "assert(pure)", ()).unwrap_err();
+        assert!(
+            matches!(
+                error.kind,
+                EntryErrorKind::Claims(SyntaxError::NotAssertable(_))
+            ),
+            "{error}"
+        );
         let error = t.insert("std::vec::Vec::<T>::new", "pure", ()).unwrap_err();
         assert_eq!(
             error.to_string(),

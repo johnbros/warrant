@@ -71,6 +71,7 @@ LL |     let _ = std::fs::OpenOptions::new().append(true).open(path);
    |
    = note: the claims on `std::fs::OpenOptions::open` come from the built-in table: `"std::fs::OpenOptions::open" = "effects(fs)"`
    = note: `std::fs::OpenOptions::open` has effect `fs` and is not declared `idempotent`, so a retry may repeat it
+   = help: if `idempotent_but_appends` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
    = note: `#[deny(warrant_idempotent)]` on by default
 
 error: `pure_but_passes_a_writer` is declared `pure` but calls `save_user`, which has effect `db_write`
@@ -162,6 +163,7 @@ LL | |         .status()
    |
    = note: the claims on `std::process::Command::status` come from the built-in table: `"std::process::Command::status" = "effects(process)"`
    = note: `std::process::Command::status` has effect `process` and is not declared `idempotent`, so a retry may repeat it
+   = help: if `idempotent_but_spawns` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
 error: `pure_but_locks` is declared `pure` but calls `std::sync::Mutex::lock`, which has effect `may_panic`
   --> $DIR/std_fail.rs:127:26
@@ -203,5 +205,23 @@ LL |     let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(file),
            "std::io::BufReader::read_line" = "..."
            (the first line covers every type; the second only this one)
 
-error: aborting due to 18 previous errors; 5 warnings emitted
+error: `save_snapshot_unasserted` is declared `idempotent` but calls `std::fs::write`, which is not
+  --> $DIR/std_fail.rs:152:13
+   |
+LL |     let _ = std::fs::write(path, text);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::fs::write` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+   = note: `std::fs::write` has effect `fs` and is not declared `idempotent`, so a retry may repeat it
+   = help: if `save_snapshot_unasserted` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
+
+error: `asserted_but_connects` calls `std::net::TcpStream::connect`, which has effect `network` that `asserted_but_connects` does not declare
+  --> $DIR/std_fail.rs:160:13
+   |
+LL |     let _ = std::net::TcpStream::connect("127.0.0.1:9");
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::net::TcpStream::connect` come from the built-in table: `"std::net::*" = "effects(network)"`
+
+error: aborting due to 20 previous errors; 5 warnings emitted
 

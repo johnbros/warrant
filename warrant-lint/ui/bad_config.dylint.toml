@@ -9,3 +9,4 @@ claim = "a typo for `claims`"
 "std::vec::Vec::<T>::new" = "pure"
 "std::process::exit" = "pure, effects(may_panic)"
 "std::thread::spawn" = ["effects(network)"]
+"std::fs::write" = "assert(idempotent), effects(fs)"

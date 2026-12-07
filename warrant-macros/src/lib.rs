@@ -12,6 +12,11 @@
 //! fn upsert_user(id: u64) {
 //!     let _ = id;
 //! }
+//!
+//! #[warrant(assert(idempotent), effects(fs))]
+//! fn save_snapshot(text: &str) {
+//!     let _ = std::fs::write("snapshot.txt", text);
+//! }
 //! ```
 //!
 //! The macro only *declares*. It checks that the claim is well formed, then
@@ -42,7 +47,16 @@ use quote::quote;
 ///   mean "a deterministic function of its arguments" in the strict sense; a
 ///   `pure` function may read a shared counter. This definition is
 ///   provisional.
-/// - `idempotent`: calling it again with the same arguments is safe.
+/// - `idempotent`: calling it again with the same arguments is safe. The
+///   lint checks this: everything the function calls must be `pure`,
+///   `idempotent`, or have only effects that are harmless to repeat.
+/// - `assert(idempotent)`: the same claim, *asserted*: callers see the
+///   function as `idempotent`, but its own body is not checked for it. Use it
+///   on a leaf that nothing below can prove safe to retry, such as a function
+///   that writes a whole file with `std::fs::write`. Its effects are still
+///   checked. Only `idempotent` can be asserted, it cannot be combined with
+///   a plain `idempotent`, and a `pure` function needs no assertion.
+///   Provisional.
 /// - `effects(...)`: the effects it may have:
 ///   - `clock`: reads wall-clock or monotonic time, or sleeps;
 ///   - `console`: reads or writes stdin, stdout or stderr;

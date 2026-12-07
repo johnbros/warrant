@@ -24,17 +24,25 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
         let ident = ident_of(&meta)?;
         let name = ident.to_string();
 
-        if name == "effects" {
+        if name == "effects" || name == "assert" {
             let fork = meta.input.fork();
             let content;
             syn::parenthesized!(content in fork);
-            builder
-                .effects(content.is_empty())
-                .map_err(|error| meta.error(error))?;
+            let is_empty = content.is_empty();
+            let opened = if name == "effects" {
+                builder.effects(is_empty)
+            } else {
+                builder.assert(is_empty)
+            };
+            opened.map_err(|error| meta.error(error))?;
             return meta.parse_nested_meta(|inner| {
-                let name = ident_of(&inner)?.to_string();
-                builder.effect(&name).map_err(|error| inner.error(error))?;
-                Ok(())
+                let inner_name = ident_of(&inner)?.to_string();
+                let added = if name == "effects" {
+                    builder.effect(&inner_name).map(drop)
+                } else {
+                    builder.asserted(&inner_name).map(drop)
+                };
+                added.map_err(|error| inner.error(error))
             });
         }
 
@@ -45,7 +53,8 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
     });
     parser.parse2(args)?;
 
-    // The only contradiction is `pure` with effects; point at `pure`.
+    // Every contradiction involves `pure` (with effects, or with an
+    // assertion); point at `pure`.
     builder
         .finish()
         .map_err(|error| syn::Error::new(pure.unwrap_or_else(proc_macro2::Span::call_site), error))
@@ -127,6 +136,56 @@ mod tests {
         assert!(error(quote!(pure, pure)).contains("more than once"));
         assert!(error(quote!(effects(fs, fs))).contains("listed twice"));
         assert!(error(quote!(effects(fs), effects(network))).contains("more than once"));
+    }
+
+    #[test]
+    fn parses_assertions() {
+        assert_eq!(
+            marker(quote!(assert(idempotent), effects(fs))),
+            "@warrant/1 effects=fs properties=idempotent asserted=idempotent"
+        );
+        assert_eq!(
+            marker(quote!(effects(fs), assert(idempotent,))),
+            marker(quote!(assert(idempotent), effects(fs)))
+        );
+    }
+
+    #[test]
+    fn only_idempotent_can_be_asserted() {
+        for args in [
+            quote!(assert(pure)),
+            quote!(assert(effects(fs))),
+            quote!(assert(fs)),
+            quote!(assert(fast)),
+            quote!(assert()),
+        ] {
+            let message = error(args.clone());
+            assert!(
+                message.contains("only `idempotent` can be asserted"),
+                "{args}: {message}"
+            );
+        }
+        assert!(error(quote!(assert)).contains("expected parentheses"));
+    }
+
+    #[test]
+    fn rejects_asserting_twice_or_also_declaring() {
+        assert!(error(quote!(assert(idempotent), assert(idempotent))).contains("more than once"));
+        assert!(error(quote!(assert(idempotent, idempotent))).contains("more than once"));
+        for args in [
+            quote!(idempotent, assert(idempotent)),
+            quote!(assert(idempotent), idempotent),
+        ] {
+            assert!(
+                error(args.clone()).contains("both declared and asserted"),
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_pure_with_an_assertion() {
+        assert!(error(quote!(pure, assert(idempotent))).contains("nothing to assert"));
     }
 
     #[test]

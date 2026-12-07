@@ -221,6 +221,62 @@ fn parse(text: &str) -> Result<Order, OrderError> {
     Ok(order)
 }
 
+// Assertions and traits (#11).
+#[warrant(effects(db_write))]
+fn insert(id: u32) {
+    let _ = id;
+}
+
+struct Journal;
+
+// An impl that asserts `idempotent` keeps to a trait method declared
+// `idempotent`: callers through the trait see the same claim.
+impl Store for Journal {
+    #[warrant(pure)]
+    fn get(&self, id: u32) -> u32 {
+        id
+    }
+
+    #[warrant(assert(idempotent), effects(db_write))]
+    fn put(&self, id: u32) {
+        insert(id);
+    }
+
+    fn describe(&self) -> String {
+        String::from("journal")
+    }
+}
+
+trait Snapshot {
+    // A trait method may assert `idempotent` for its own default body.
+    #[warrant(assert(idempotent), effects(fs))]
+    fn save(&self, path: &str) {
+        let _ = std::fs::write(path, "snapshot");
+    }
+}
+
+struct Disk;
+
+// Uses the default body.
+impl Snapshot for Disk {}
+
+struct Backup;
+
+// An impl with a body of its own asserts it too.
+impl Snapshot for Backup {
+    #[warrant(assert(idempotent), effects(fs))]
+    fn save(&self, path: &str) {
+        let _ = std::fs::write(path, "backup");
+    }
+}
+
+// Callers see an asserted trait method as `idempotent`.
+#[warrant(idempotent, effects(db_write, fs))]
+fn save_all<T: Snapshot>(snapshot: &T, store: &dyn Store) {
+    snapshot.save("snapshot.txt");
+    store.put(1);
+}
+
 fn main() {
     let _ = through_dyn(&Db);
     through_generic(&Db);
@@ -230,4 +286,6 @@ fn main() {
     let ledger = Ledger(vec![Money(1), Money(2)]);
     let _ = values(&Order::default(), &ledger);
     let _ = parse("1");
+    save_all(&Disk, &Journal);
+    save_all(&Backup, &Journal);
 }

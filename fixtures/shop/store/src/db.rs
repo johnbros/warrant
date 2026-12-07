@@ -21,3 +21,11 @@ pub fn save_order(item: u32, total: u32) {
 pub fn set_price(item: u32, price: u32) {
     let _ = (item, price);
 }
+
+/// Writes the price list to `path`, replacing whatever was there. Writing the
+/// same list again leaves the same file, but `std::fs::write` is not
+/// `idempotent`, so nothing below this can show it: the claim is asserted.
+#[warrant(assert(idempotent), effects(fs))]
+pub fn export_prices(path: &str, prices: &[u32]) {
+    let _ = std::fs::write(path, format!("{prices:?}"));
+}

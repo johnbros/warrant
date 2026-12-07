@@ -1,0 +1,29 @@
+error: `pure` cannot be asserted; only `idempotent` can be asserted, as `assert(idempotent)`
+ --> tests/ui/assert_not_idempotent.rs:3:18
+  |
+3 | #[warrant(assert(pure))]
+  |                  ^^^^
+
+error: `effects(...)` cannot be asserted; only `idempotent` can be asserted, as `assert(idempotent)`
+ --> tests/ui/assert_not_idempotent.rs:6:18
+  |
+6 | #[warrant(assert(effects(fs)))]
+  |                  ^^^^^^^
+
+error: `fs` cannot be asserted; only `idempotent` can be asserted, as `assert(idempotent)`
+ --> tests/ui/assert_not_idempotent.rs:9:18
+  |
+9 | #[warrant(assert(fs))]
+  |                  ^^
+
+error: `fast` cannot be asserted; only `idempotent` can be asserted, as `assert(idempotent)`
+  --> tests/ui/assert_not_idempotent.rs:12:18
+   |
+12 | #[warrant(assert(fast))]
+   |                  ^^^^
+
+error: `assert()` is empty; only `idempotent` can be asserted, as `assert(idempotent)`
+  --> tests/ui/assert_not_idempotent.rs:15:11
+   |
+15 | #[warrant(assert())]
+   |           ^^^^^^

@@ -145,12 +145,29 @@ fn reads_a_line(file: std::fs::File) -> String {
     line
 }
 
+// The same leaf as `save_snapshot` in `std_pass.rs`, but declared
+// `idempotent` rather than asserting it, so the write is checked and fails.
+#[warrant(idempotent, effects(fs))]
+fn save_snapshot_unasserted(path: &str, text: &str) {
+    let _ = std::fs::write(path, text);
+}
+
+// An assertion covers idempotency only: the connection is still an
+// undeclared effect.
+#[warrant(assert(idempotent), effects(fs))]
+fn asserted_but_connects(path: &str) {
+    let _ = std::fs::write(path, "snapshot");
+    let _ = std::net::TcpStream::connect("127.0.0.1:9");
+}
+
 fn main() {
     let _ = pure_but_reads_a_file("x");
     let _ = pure_but_unwraps("1");
     let _ = pure_but_asserts(2);
     let _ = reads_and_expects("x");
     idempotent_but_appends("x");
+    save_snapshot_unasserted("x", "y");
+    asserted_but_connects("x");
     pure_but_passes_a_writer(&[1]);
     let _ = pure_but_passes_an_undeclared_function(&[1]);
     passes_a_pointer(&[1], |_| {});

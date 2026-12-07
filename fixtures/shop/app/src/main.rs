@@ -57,6 +57,15 @@ fn reprice(item: u32) {
     db::set_price(item, price);
 }
 
+/// Publishes the current price of an item. Safe to retry: it reads, and its
+/// one write goes through `store::db::export_prices`, whose `idempotent` is
+/// asserted in `store`.
+#[warrant(idempotent, effects(db_read, fs))]
+fn publish_price(item: u32) {
+    let price = pricing::quote(item);
+    db::export_prices("prices.txt", &[price]);
+}
+
 /// Retries a checkout.
 ///
 /// VIOLATION (cross-crate): declared `idempotent`, but records the order
@@ -73,6 +82,7 @@ fn main() {
     replay(1);
     let _ = cart_total(1, 2);
     reprice(1);
+    publish_price(1);
     retry_checkout(1);
     let _ = receipt::receipt_total(1);
     let _ = receipt::receipt_line(1);

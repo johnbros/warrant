@@ -116,6 +116,14 @@ fn idempotent_but_calls_method(repo: &Repo) {
     repo.put(1);
 }
 
+// Asserting `idempotent` skips only the idempotency check of the body: the
+// call to `save_user` passes, but `notify`'s `network` is still undeclared.
+#[warrant(assert(idempotent), effects(db_write))]
+fn asserted_but_notifies(id: u32) {
+    save_user(id);
+    notify(id);
+}
+
 fn main() {
     pure_two_calls_deep(1);
     pure_but_writes_in_closure(1);
@@ -127,4 +135,5 @@ fn main() {
     idempotent_but_syncs(1);
     idempotent_but_writes_in_closure(1);
     idempotent_but_calls_method(&Repo);
+    asserted_but_notifies(1);
 }

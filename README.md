@@ -38,6 +38,7 @@ Claims:
 |---|---|
 | `pure` | none of the effects below |
 | `idempotent` | safe to call again with the same arguments |
+| `assert(idempotent)` | the same, but *asserted*: its body is not checked for it (see below) |
 | `effects(...)` | the effects the function may have, from the list below |
 
 | Effect | Meaning |
@@ -54,7 +55,18 @@ Claims:
 
 In-process memory is not an effect: a `pure` function may allocate, use atomics, locks, channels and threads, and mutate through a `Cell` or `RefCell`. So `pure` does not mean "a deterministic function of its arguments" in the strict sense; a `pure` function can read a shared counter. This definition, and the new ambient effects `clock`, `console`, `env`, `process` and `random`, are provisional (#10).
 
-A function may only call functions whose declared effects it also declares. An `idempotent` function may only call functions that are `pure`, `idempotent`, or whose effects are all safe to repeat (`clock`, `console`, `db_read`, `env`, `may_panic`, `random`: reading again, or printing a line again, is harmless); a callee that writes to a database or files, uses the network, or spawns or exits processes must say `idempotent` itself. So `idempotent` is asserted where it is first claimed, on something like an upsert, and checked on everything above it. `pure` and `effects(may_panic)` can't be combined: a function that can abort its caller isn't pure.
+A function may only call functions whose declared effects it also declares. An `idempotent` function may only call functions that are `pure`, `idempotent`, or whose effects are all safe to repeat (`clock`, `console`, `db_read`, `env`, `may_panic`, `random`: reading again, or printing a line again, is harmless); a callee that writes to a database or files, uses the network, or spawns or exits processes must say `idempotent` itself. So `idempotent` has to be asserted where it is first claimed, on something like an upsert, and is checked on everything above it. `pure` and `effects(may_panic)` can't be combined: a function that can abort its caller isn't pure.
+
+A leaf like that usually has a real body that calls something not safe to repeat on its own, such as `std::fs::write`. Write `assert(idempotent)` there instead of `idempotent`:
+
+```rust
+#[warrant(assert(idempotent), effects(fs))]
+fn save_snapshot(path: &str, text: &str) {
+    let _ = std::fs::write(path, text); // writing the whole file again leaves the same file
+}
+```
+
+Callers see `save_snapshot` as `idempotent`, exactly as if it said so. Its own body is not checked for idempotency, but its effects still are: a call that reaches `network` is still an error. This is the weakest kind of warrant, *asserted*: someone said so and nothing checked it. The assertion is recorded in the claim, so later tooling can list every assertion in a codebase. Only `idempotent` can be asserted; `assert(idempotent)` together with `idempotent` is an error, and so is `pure` with `assert(idempotent)`, since a `pure` function is already idempotent and checked. When an `idempotent` function calls something not safe to repeat, the error says it can be asserted. Provisional (#11).
 
 `may_panic` means an *explicit* panic: `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!`, `unimplemented!`, or `unwrap`/`expect`, in the function or anything it calls, including standard-library functions documented to panic on their arguments (`Vec::remove`, `slice::split_at`, …). Indexing, arithmetic overflow, division by zero and allocation failure are out of scope, so a function without `may_panic` can still panic that way.
 
@@ -74,7 +86,7 @@ warning: `builds_a_hash_map` calls `std::collections::HashMap::new`, which has n
 
 ### Traits, closures and other indirect calls
 
-- **Traits.** A call through a trait (`store.put(id)` on a `&dyn Store`, an `impl Store` or a `T: Store`, or `x.clone()`) is checked against the claim on the trait method: its `#[warrant]`, or, for a trait from another crate, its table entry (`std::clone::Clone::clone` is `pure`). Every impl of that trait method in your crate is held to the same claim. An impl method with its own `#[warrant]` must claim no more than the trait method (no extra effects; no effects at all under `pure`; safe to retry under `idempotent`). An impl method without one is checked as if it carried the trait method's claim, so an `impl Clone` that writes to the database, a `Display` that reads a file, or a `From` that `?` reaches and that does I/O is an error with no annotation. Derived impls are checked the same way and pass. When the impl a call reaches is known (`order.clone()` on your own `Order`), the impl's own `#[warrant]`, if it has one, is used instead of the trait method's.
+- **Traits.** A call through a trait (`store.put(id)` on a `&dyn Store`, an `impl Store` or a `T: Store`, or `x.clone()`) is checked against the claim on the trait method: its `#[warrant]`, or, for a trait from another crate, its table entry (`std::clone::Clone::clone` is `pure`). Every impl of that trait method in your crate is held to the same claim. An impl method with its own `#[warrant]` must claim no more than the trait method (no extra effects; no effects at all under `pure`; safe to retry under `idempotent`, which `assert(idempotent)` also is). An impl method without one is checked as if it carried the trait method's claim, so an `impl Clone` that writes to the database, a `Display` that reads a file, or a `From` that `?` reaches and that does I/O is an error with no annotation. A trait method's `assert(idempotent)` covers its own default body only; an impl without a `#[warrant]` is checked against a plain `idempotent`. Derived impls are checked the same way and pass. When the impl a call reaches is known (`order.clone()` on your own `Order`), the impl's own `#[warrant]`, if it has one, is used instead of the trait method's.
 - **Operators.** `a + b`, `a += b`, `-a`, `!a` and `v[i]` on a type that overloads them are calls to `Add::add` and the rest, and are checked like any call. The `std::ops` arithmetic traits are `pure` in the built-in table, so your impls of them are held to `pure`. `Index` is listed only for std's types: indexing your own type is unknown until its `index` has a `#[warrant]`, so an `Index` impl that panics on a missing key can say `effects(may_panic)`.
 - **Closures.** A closure written in a function, whether called there or passed on (`ids.iter().for_each(|id| save(*id))`), counts as part of that function.
 - **Function values.** A call whose target can't be named (a function pointer, a `dyn Fn`, a generic `F: Fn`, a closure returned by another function, `(self.hook)(x)`) is reported as unknown. So is a function value passed to a standard-library function such as `map`, unless it is a named function, which is checked as if called there.
@@ -148,6 +160,7 @@ Functions in other crates can't carry your `#[warrant]` attributes. Declare thei
 - Write paths the way the unknown-callee warning prints them: public paths without generic arguments (`std::vec::Vec::new`, not `alloc::vec::Vec::<T>::new`), trait methods under the trait (`std::clone::Clone::clone`), methods on primitives under the primitive (`str::trim`).
 - `#[warrant]` on the function itself always wins, and the table never applies to the crate being checked: annotate your own functions instead. Your other crates in the same workspace count as "other crates".
 - A malformed entry is a compile error that names it.
+- An entry is never checked against the code it describes, so every entry is asserted already: write `idempotent`, not `assert(idempotent)`, which is rejected.
 
 `cargo dylint` picks up `dylint.toml` by itself; there is nothing to pass on the command line. When a claim from a table breaks a caller's claim, the error names the entry:
 
@@ -157,7 +170,7 @@ error: `receipt::receipt_sku` is declared `pure` but calls `store::legacy::sku`,
   = note: the claims on `store::legacy::sku` come from `dylint.toml`: `"store::legacy::*" = "effects(db_read)"`
 ```
 
-[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, a `dylint.toml` entry, and an `allow` at one call site.
+[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, an asserted `idempotent` called from another crate, a `dylint.toml` entry, and an `allow` at one call site.
 
 ## Layout
 

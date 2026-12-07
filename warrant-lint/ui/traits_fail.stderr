@@ -26,7 +26,7 @@ LL |     fn put(&self, id: u32);
    |     ^^^^^^^^^^^^^^^^^^^^^^^
    = note: calls through the trait are checked against the claims on `Store::put`, so every implementation must keep within them
    = note: `<Db as Store>::put` has effect `db_write` and is not declared `idempotent`, so a retry may repeat it
-   = help: if repeating `<Db as Store>::put` is harmless, declare it `idempotent`; otherwise it breaks the promise callers of `Store::put` rely on
+   = help: if repeating `<Db as Store>::put` is harmless, declare it `idempotent` (or `assert(idempotent)` if what it calls can't show it); otherwise it breaks the promise callers of `Store::put` rely on
    = note: `#[deny(warrant_idempotent)]` on by default
 
 error: `<Db as Store>::name` declares effect `db_read`, but implements `Store::name`, which is `pure`
@@ -94,6 +94,7 @@ note: `send` is declared here
 LL | fn send(id: u32) {
    | ^^^^^^^^^^^^^^^^
    = note: `send` has effect `network` and is not declared `idempotent`, so a retry may repeat it
+   = help: if `<Cache as Store>::put` really is safe to retry, give it its own `#[warrant(assert(idempotent), ...)]`; nothing will check it
 
 warning: `<Cache as Store>::name` calls `undeclared`, which has no `#[warrant]` claim
   --> $DIR/traits_fail.rs:73:9
@@ -253,6 +254,7 @@ note: `<Db as Store>::put` is declared here
 LL |     fn put(&self, id: u32) {
    |     ^^^^^^^^^^^^^^^^^^^^^^
    = note: `<Db as Store>::put` has effect `db_write` and is not declared `idempotent`, so a retry may repeat it
+   = help: if `through_known_impl` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
 error: `through_known_impl` is declared `idempotent` but calls `<Db as Store>::put`, which is not
   --> $DIR/traits_fail.rs:199:5
@@ -266,6 +268,7 @@ note: `<Db as Store>::put` is declared here
 LL |     fn put(&self, id: u32) {
    |     ^^^^^^^^^^^^^^^^^^^^^^
    = note: `<Db as Store>::put` has effect `db_write` and is not declared `idempotent`, so a retry may repeat it
+   = help: if `through_known_impl` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
 warning: `label_of` calls `Named::label`, which has no `#[warrant]` claim
   --> $DIR/traits_fail.rs:216:5
@@ -276,5 +279,35 @@ LL |     db.label()
    = note: its effects are unknown, so this call cannot be checked
    = help: add a `#[warrant(...)]` claim to `Named::label`, which every implementation must then keep to, or to `<Db as Named>::label`
 
-error: aborting due to 18 previous errors; 3 warnings emitted
+error: `<Scratch as Snapshot>::save` implements `Snapshot::save`, which is `idempotent`, but calls `std::fs::write`, which is not
+  --> $DIR/traits_fail.rs:233:17
+   |
+LL |         let _ = std::fs::write(path, "scratch");
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Scratch as Snapshot>::save` has no `#[warrant]` of its own, so it is held to the claims on `Snapshot::save`, the trait method it implements: calls through the trait were checked against them
+  --> $DIR/traits_fail.rs:222:5
+   |
+LL |     fn save(&self, path: &str) {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: the claims on `std::fs::write` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+   = note: `std::fs::write` has effect `fs` and is not declared `idempotent`, so a retry may repeat it
+   = help: if `<Scratch as Snapshot>::save` really is safe to retry, give it its own `#[warrant(assert(idempotent), ...)]`; nothing will check it
+
+error: `<Appender as Snapshot>::save` implements `Snapshot::save`, which is `idempotent`, but is not declared `idempotent` itself
+  --> $DIR/traits_fail.rs:242:5
+   |
+LL |     fn save(&self, path: &str) {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `Snapshot::save` is declared here
+  --> $DIR/traits_fail.rs:222:5
+   |
+LL |     fn save(&self, path: &str) {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: calls through the trait are checked against the claims on `Snapshot::save`, so every implementation must keep within them
+   = note: `<Appender as Snapshot>::save` has effect `fs` and is not declared `idempotent`, so a retry may repeat it
+   = help: if repeating `<Appender as Snapshot>::save` is harmless, declare it `idempotent` (or `assert(idempotent)` if what it calls can't show it); otherwise it breaks the promise callers of `Snapshot::save` rely on
+
+error: aborting due to 20 previous errors; 3 warnings emitted
 

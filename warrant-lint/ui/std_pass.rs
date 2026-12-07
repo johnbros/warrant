@@ -274,6 +274,21 @@ fn values(
         && recent
 }
 
+// Writing a whole file again leaves the same file, but `std::fs::write` is
+// `effects(fs)`, so only an assertion can say so (#11). Its effects are still
+// checked against the table.
+#[warrant(assert(idempotent), effects(fs))]
+fn save_snapshot(path: &str, text: &str) {
+    let _ = std::fs::write(path, text);
+}
+
+// A checked `idempotent` caller of the asserted leaf.
+#[warrant(idempotent, effects(fs))]
+fn refresh_snapshot(path: &str, items: &[Item]) {
+    let text = format!("{}", items.len());
+    save_snapshot(path, &text);
+}
+
 fn main() {
     let items = vec![Item {
         name: " A ".into(),
@@ -288,6 +303,7 @@ fn main() {
     let _ = load("Cargo.toml");
     let _ = ping("127.0.0.1:9");
     let _ = normalized(&items);
+    refresh_snapshot("snapshot.txt", &items);
     let _ = operators(
         &mut vec![1],
         &BTreeMap::from([("a".to_owned(), 1)]),

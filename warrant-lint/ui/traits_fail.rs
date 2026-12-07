@@ -216,6 +216,34 @@ fn label_of(db: &Db) -> String {
     db.label()
 }
 
+// An assertion on a trait method covers its default body only (#11).
+trait Snapshot {
+    #[warrant(assert(idempotent), effects(fs))]
+    fn save(&self, path: &str) {
+        let _ = std::fs::write(path, "snapshot");
+    }
+}
+
+struct Scratch;
+
+// An impl without a claim inherits a plain, checked `idempotent`, not the
+// assertion, so its write is reported.
+impl Snapshot for Scratch {
+    fn save(&self, path: &str) {
+        let _ = std::fs::write(path, "scratch");
+    }
+}
+
+struct Appender;
+
+// An impl with its own claim must still be `idempotent`.
+impl Snapshot for Appender {
+    #[warrant(effects(fs))]
+    fn save(&self, path: &str) {
+        let _ = std::fs::OpenOptions::new().append(true).open(path);
+    }
+}
+
 fn main() {
     let _ = through_dyn(&Db);
     through_generic(&Cache);
@@ -228,4 +256,6 @@ fn main() {
     let _ = Store::name(&Db);
     let _ = label_of(&Db);
     let _ = lookups(&Registry(vec![1]), &Plain(vec![1]), &[1, 2]);
+    Scratch.save("x");
+    Appender.save("x");
 }

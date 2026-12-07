@@ -3,8 +3,13 @@
 //!
 //! ```text
 //! claims := claim ("," claim)* ","?
-//! claim  := property | "effects" "(" effect ("," effect)* ","? ")"
+//! claim  := property
+//!         | "effects" "(" effect ("," effect)* ","? ")"
+//!         | "assert" "(" property ("," property)* ","? ")"
 //! ```
+//!
+//! Only `idempotent` may be asserted for now (#11), and a property is either
+//! declared or asserted, not both.
 //!
 //! The rules (which names exist, what may be repeated, what contradicts what)
 //! live in [`ClaimsBuilder`]. `warrant-macros` drives it from the attribute's
@@ -40,6 +45,16 @@ pub enum SyntaxError {
     EffectAtTopLevel(Effect),
     /// A top-level name that is neither a property nor `effects`.
     UnknownClaim(String),
+    /// `assert(...)` appears twice.
+    AssertGivenTwice,
+    /// `assert()` with nothing inside.
+    EmptyAssert,
+    /// A name inside `assert(...)` that cannot be asserted: a property other
+    /// than `idempotent`, `effects`, or an unknown name.
+    NotAssertable(String),
+    /// A property both declared and asserted, as in
+    /// `idempotent, assert(idempotent)`.
+    DeclaredAndAsserted(Property),
     /// The claims are well formed but contradict each other.
     Contradiction(ClaimError),
     /// Text that does not have the shape of a claim list. Only plain-text
@@ -81,6 +96,26 @@ impl fmt::Display for SyntaxError {
                 "unknown claim `{name}`; expected `effects(...)` or one of: {}",
                 Property::ALL.map(Property::name).join(", ")
             ),
+            SyntaxError::AssertGivenTwice => f.write_str("`assert(...)` is given more than once"),
+            SyntaxError::EmptyAssert => f.write_str(
+                "`assert()` is empty; only `idempotent` can be asserted, as `assert(idempotent)`",
+            ),
+            SyntaxError::NotAssertable(name) => {
+                let name = if name == "effects" {
+                    "effects(...)"
+                } else {
+                    name
+                };
+                write!(
+                    f,
+                    "`{name}` cannot be asserted; only `idempotent` can be asserted, as \
+                     `assert(idempotent)`"
+                )
+            }
+            SyntaxError::DeclaredAndAsserted(property) => write!(
+                f,
+                "`{property}` is both declared and asserted; write only `assert({property})`"
+            ),
             SyntaxError::Contradiction(error) => error.fmt(f),
             SyntaxError::Malformed(message) => f.write_str(message),
         }
@@ -94,12 +129,14 @@ impl std::error::Error for SyntaxError {}
 /// A front end reads names in the order they are written and feeds them in:
 /// [`property`](Self::property) for a bare name at the top level,
 /// [`effects`](Self::effects) when it opens `effects(...)`, then
-/// [`effect`](Self::effect) for each name inside, and finally
-/// [`finish`](Self::finish).
+/// [`effect`](Self::effect) for each name inside, likewise
+/// [`assert`](Self::assert) and [`asserted`](Self::asserted) for
+/// `assert(...)`, and finally [`finish`](Self::finish).
 #[derive(Clone, Debug, Default)]
 pub struct ClaimsBuilder {
     claims: Claims,
     seen_effects: bool,
+    seen_assert: bool,
 }
 
 impl ClaimsBuilder {
@@ -112,6 +149,9 @@ impl ClaimsBuilder {
     pub fn property(&mut self, name: &str) -> Result<Property, SyntaxError> {
         match Property::from_name(name) {
             Some(property) => {
+                if self.claims.asserted.contains(&property) {
+                    return Err(SyntaxError::DeclaredAndAsserted(property));
+                }
                 if !self.claims.properties.insert(property) {
                     return Err(SyntaxError::PropertyGivenTwice(property));
                 }
@@ -150,6 +190,36 @@ impl ClaimsBuilder {
                 None => SyntaxError::UnknownEffect(name.to_owned()),
             }),
         }
+    }
+
+    /// Opens `assert(...)`. `is_empty` says whether nothing is inside.
+    pub fn assert(&mut self, is_empty: bool) -> Result<(), SyntaxError> {
+        if self.seen_assert {
+            return Err(SyntaxError::AssertGivenTwice);
+        }
+        self.seen_assert = true;
+        if is_empty {
+            return Err(SyntaxError::EmptyAssert);
+        }
+        Ok(())
+    }
+
+    /// One name inside `assert(...)`, which must be an
+    /// [assertable](Property::is_assertable) property. It is declared, as if
+    /// written bare, and recorded as asserted.
+    pub fn asserted(&mut self, name: &str) -> Result<Property, SyntaxError> {
+        let property = Property::from_name(name)
+            .filter(|property| property.is_assertable())
+            .ok_or_else(|| SyntaxError::NotAssertable(name.to_owned()))?;
+        if self.claims.asserted.contains(&property) {
+            return Err(SyntaxError::PropertyGivenTwice(property));
+        }
+        if self.claims.properties.contains(&property) {
+            return Err(SyntaxError::DeclaredAndAsserted(property));
+        }
+        self.claims.properties.insert(property);
+        self.claims.asserted.insert(property);
+        Ok(property)
     }
 
     /// The claims read so far, checked for contradictions.
@@ -247,10 +317,12 @@ impl<'a> Parser<'a> {
             let Token::Name(name) = token else {
                 return Err(malformed(format!("expected a claim, found {token}")));
             };
-            if name == "effects" {
-                self.effects()?;
-            } else {
-                self.builder.property(name)?;
+            match name {
+                "effects" => self.list(List::Effects)?,
+                "assert" => self.list(List::Assert)?,
+                _ => {
+                    self.builder.property(name)?;
+                }
             }
             match self.next() {
                 None => break,
@@ -268,39 +340,76 @@ impl<'a> Parser<'a> {
         self.builder.finish().map_err(SyntaxError::Contradiction)
     }
 
-    /// Reads `(a, b, ...)` after `effects`.
-    fn effects(&mut self) -> Result<(), SyntaxError> {
+    /// Reads `(a, b, ...)` after `effects` or `assert`.
+    fn list(&mut self, list: List) -> Result<(), SyntaxError> {
+        let keyword = list.keyword();
         if self.next() != Some(Token::Open) {
-            return Err(malformed("expected `(` after `effects`".into()));
+            return Err(malformed(format!("expected `(` after `{keyword}`")));
         }
         let mut token = self.next();
-        self.builder.effects(token == Some(Token::Close))?;
+        let is_empty = token == Some(Token::Close);
+        match list {
+            List::Effects => self.builder.effects(is_empty)?,
+            List::Assert => self.builder.assert(is_empty)?,
+        }
+        let not_closed = || malformed(format!("`{keyword}(` is not closed"));
         loop {
             match token {
-                Some(Token::Name(name)) => {
-                    self.builder.effect(name)?;
-                }
+                Some(Token::Name(name)) => match list {
+                    List::Effects => {
+                        self.builder.effect(name)?;
+                    }
+                    List::Assert => {
+                        self.builder.asserted(name)?;
+                    }
+                },
                 Some(other) => {
                     return Err(malformed(format!(
-                        "expected an effect inside `effects(...)`, found {other}"
+                        "expected {} inside `{keyword}(...)`, found {other}",
+                        list.item()
                     )));
                 }
-                None => return Err(malformed("`effects(` is not closed".into())),
+                None => return Err(not_closed()),
             }
             match self.next() {
                 Some(Token::Close) => return Ok(()),
                 Some(Token::Comma) => {}
                 Some(other) => {
                     return Err(malformed(format!(
-                        "expected `,` or `)` after an effect, found {other}"
+                        "expected `,` or `)` after {}, found {other}",
+                        list.item()
                     )));
                 }
-                None => return Err(malformed("`effects(` is not closed".into())),
+                None => return Err(not_closed()),
             }
             token = self.next();
             if token == Some(Token::Close) {
                 return Ok(()); // trailing comma
             }
+        }
+    }
+}
+
+/// The two parenthesized lists in the grammar.
+#[derive(Clone, Copy)]
+enum List {
+    Effects,
+    Assert,
+}
+
+impl List {
+    fn keyword(self) -> &'static str {
+        match self {
+            List::Effects => "effects",
+            List::Assert => "assert",
+        }
+    }
+
+    /// What one item of the list is called in messages.
+    fn item(self) -> &'static str {
+        match self {
+            List::Effects => "an effect",
+            List::Assert => "a property",
         }
     }
 }
@@ -405,6 +514,102 @@ mod tests {
             error("pure, effects(may_panic)").to_string(),
             "`pure` contradicts the declared effects: may_panic"
         );
+    }
+
+    #[test]
+    fn parses_assertions() {
+        let canonical = "@warrant/1 effects=fs properties=idempotent asserted=idempotent";
+        for text in [
+            "assert(idempotent), effects(fs)",
+            "effects(fs), assert(idempotent)",
+            " assert( idempotent , ) ,effects(fs),",
+        ] {
+            assert_eq!(marker(text), canonical, "{text:?}");
+        }
+        let claims = Claims::parse("assert(idempotent)").unwrap();
+        assert!(claims.is_idempotent());
+        assert!(claims.is_asserted(Property::Idempotent));
+        assert!(
+            !Claims::parse("idempotent")
+                .unwrap()
+                .is_asserted(Property::Idempotent)
+        );
+    }
+
+    #[test]
+    fn rejects_bad_assertions() {
+        let not_assertable = |name: &str| SyntaxError::NotAssertable(name.into());
+        assert_eq!(error("assert(pure)"), not_assertable("pure"));
+        assert_eq!(error("assert(fast)"), not_assertable("fast"));
+        assert_eq!(error("assert(fs)"), not_assertable("fs"));
+        assert_eq!(error("assert(effects(fs))"), not_assertable("effects"));
+        assert_eq!(error("assert()"), SyntaxError::EmptyAssert);
+        assert_eq!(
+            error("assert(idempotent), assert(idempotent)"),
+            SyntaxError::AssertGivenTwice
+        );
+        assert_eq!(
+            error("assert(idempotent, idempotent)"),
+            SyntaxError::PropertyGivenTwice(Property::Idempotent)
+        );
+        for text in [
+            "idempotent, assert(idempotent)",
+            "assert(idempotent), idempotent",
+        ] {
+            assert_eq!(
+                error(text),
+                SyntaxError::DeclaredAndAsserted(Property::Idempotent),
+                "{text}"
+            );
+        }
+        for text in ["pure, assert(idempotent)", "assert(idempotent), pure"] {
+            assert_eq!(
+                error(text),
+                SyntaxError::Contradiction(ClaimError::PureWithAssertion(Property::Idempotent)),
+                "{text}"
+            );
+        }
+        assert_eq!(error("assert").to_string(), "expected `(` after `assert`");
+        assert_eq!(
+            error("assert(idempotent").to_string(),
+            "`assert(` is not closed"
+        );
+    }
+
+    #[test]
+    fn assertion_messages_say_what_can_be_asserted() {
+        let cases = [
+            (
+                "assert(pure)",
+                "`pure` cannot be asserted; only `idempotent` can be asserted, as \
+                 `assert(idempotent)`",
+            ),
+            (
+                "assert(effects(fs))",
+                "`effects(...)` cannot be asserted; only `idempotent` can be asserted, as \
+                 `assert(idempotent)`",
+            ),
+            (
+                "assert()",
+                "`assert()` is empty; only `idempotent` can be asserted, as `assert(idempotent)`",
+            ),
+            (
+                "idempotent, assert(idempotent)",
+                "`idempotent` is both declared and asserted; write only `assert(idempotent)`",
+            ),
+            (
+                "pure, assert(idempotent)",
+                "`pure` already implies `idempotent`, and is checked, so there is nothing to \
+                 assert; drop `assert(idempotent)`",
+            ),
+            (
+                "assert(idempotent pure)",
+                "expected `,` or `)` after a property, found `pure`",
+            ),
+        ];
+        for (text, message) in cases {
+            assert_eq!(error(text).to_string(), message, "{text:?}");
+        }
     }
 
     #[test]
