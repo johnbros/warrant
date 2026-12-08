@@ -368,18 +368,50 @@ fn as_a_cargo_subcommand() {
     );
 }
 
-/// What can fail without the build fails before `cargo dylint` runs:
-/// packages that match nothing (#53). Had `cargo dylint` run, its output,
-/// or cargo's complaint that it is not installed, would be on stderr.
+/// What can fail without the build fails before `cargo dylint` runs: a
+/// base whose snapshot can't be read and a head with no snapshot directory
+/// under `--consumers` (#55), and packages that match nothing (#53). Had
+/// `cargo dylint` run, its output, or cargo's complaint that it is not
+/// installed, would be on stderr.
 #[test]
 fn fails_before_the_build() {
     let repo = Repo::new("fails_before_the_build");
     repo.write("ws/dylint.toml", "[warrant_lint]\nsnapshot = \"warrant\"\n");
     repo.write(
         "ws/warrant/old.lib.claims",
+        &(header(4, "old", "lib") + "f = pure\n"),
+    );
+    repo.commit("an old file");
+    repo.write(
+        "ws/warrant/old.lib.claims",
         &(header(6, "old", "lib") + "f = pure\n"),
     );
-    repo.commit("a file");
+    assert_eq!(
+        repo.warrant("ws", &["diff", "--consumers", "HEAD"]),
+        (
+            String::new(),
+            "error: HEAD:warrant/old.lib.claims: line 1: the snapshot is format v4, too old to \
+             read (v5 to v6 are read); rerun `cargo dylint` with a newer warrant-lint and commit \
+             the files\n"
+                .to_owned(),
+            2
+        )
+    );
+
+    repo.commit("a new file");
+    repo.write("ws/dylint.toml", "[warrant_lint]\n");
+    assert_eq!(
+        repo.warrant("ws", &["diff", "--consumers", "HEAD"]),
+        (
+            String::new(),
+            "error: `dylint.toml` in the working tree: sets no `[warrant_lint] snapshot` \
+             directory; pass `--dir`\n"
+                .to_owned(),
+            2
+        )
+    );
+
+    repo.write("ws/dylint.toml", "[warrant_lint]\nsnapshot = \"warrant\"\n");
     let nothing = (
         String::new(),
         "error: could not resolve the packages the arguments select: package ID specification \

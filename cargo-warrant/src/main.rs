@@ -264,21 +264,33 @@ fn run(command: &Diff) -> Result<Exit, String> {
         Some(revision) => Side::revision(&root, revision)?,
         None => Side::WorkingTree,
     };
-    // The check writes the snapshot, so it runs before the files are read.
-    let graph = match &command.consumers {
-        Some(dylint) => Some(collect::collect(&root, dylint)?),
-        None => None,
-    };
     let (base_dir, base_files) = base.snapshot_files(&root, command.dir.as_deref())?;
-    let (head_dir, head_files) = head.snapshot_files(&root, command.dir.as_deref())?;
-    let mut report = warrant_core::diff::diff(base_files, head_files.clone()).map_err(|error| {
-        // Named by its path from the workspace root.
+    // A file named by its path from the workspace root.
+    let named = |error: warrant_core::diff::DiffError, head_dir: &str| {
         let (side, dir) = match error.side {
             warrant_core::diff::Side::Base => (&base, base_dir.as_str()),
-            warrant_core::diff::Side::Head => (&head, head_dir.as_str()),
+            warrant_core::diff::Side::Head => (&head, head_dir),
         };
         format!("{}{dir}/{error}", side.prefix())
-    })?;
+    };
+    let graph = match &command.consumers {
+        Some(dylint) => {
+            // Everything that can fail without the build fails before it
+            // (#55): the base's files are read and parsed, and the head's
+            // directory found. The check rewrites the head's files, so
+            // they are read after it.
+            warrant_core::diff::diff(base_files.clone(), Vec::new())
+                .map_err(|error| named(error, ""))?;
+            if command.dir.is_none() {
+                head.configured_dir(&root)?;
+            }
+            Some(collect::collect(&root, dylint)?)
+        }
+        None => None,
+    };
+    let (head_dir, head_files) = head.snapshot_files(&root, command.dir.as_deref())?;
+    let mut report = warrant_core::diff::diff(base_files, head_files.clone())
+        .map_err(|error| named(error, &head_dir))?;
     if let Some(collected) = graph {
         for unchecked in &collected.unchecked {
             report.warn(format!(
