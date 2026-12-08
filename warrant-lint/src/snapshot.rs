@@ -1,8 +1,9 @@
-//! Writes the claims snapshot (#13, provisional): every `#[warrant]` claim
-//! declared in the crate being checked, one sorted line per function, in a
-//! file committed with the code, after the defaults that cover the crate's
-//! modules (#23). A function a default covers has no line of its own. What the file says is `warrant-core`'s
-//! [`Snapshot`]; this module collects the entries and writes the file.
+//! Writes the claims snapshot (#13, provisional): every claim declared in
+//! the crate being checked, one sorted line per function, in a file
+//! committed with the code, after the defaults that cover the crate's
+//! modules (#23). A function a default covers has a line too, marked with
+//! that default (#26). What the file says is `warrant-core`'s [`Snapshot`];
+//! this module collects the entries and writes the file.
 //!
 //! Off unless `dylint.toml` sets `[warrant_lint] snapshot = "dir"`. Each
 //! crate gets its own file, `<dir>/<crate>.<lib|bin>.claims`, written whole
@@ -21,14 +22,21 @@ use rustc_middle::ty::{
     self, GenericArg, GenericArgKind, Ty, TyCtxt, TypeFoldable, TypeFolder, TypeSuperFoldable,
 };
 use rustc_structures::CrateType;
-use warrant_core::{Defaults, Snapshot};
+use warrant_core::{Defaults, Entry, Snapshot};
 
 use crate::claims_of;
 use crate::config::Origin;
 
 /// Writes the snapshot for the crate being checked into `dir`, relative to
-/// the workspace root. Problems are reported as errors.
-pub fn write(cx: &LateContext<'_>, dir: &str, defaults: &Defaults<Origin>) {
+/// the workspace root. `covered` gives the default that covers a function
+/// with no `#[warrant]` of its own, if one does. Problems are reported as
+/// errors.
+pub fn write<'a>(
+    cx: &LateContext<'_>,
+    dir: &str,
+    defaults: &Defaults<Origin>,
+    covered: impl Fn(DefId) -> Option<&'a Entry<Origin>>,
+) {
     let tcx = cx.tcx;
     let sess = tcx.sess;
     let crate_name = tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE);
@@ -56,6 +64,12 @@ pub fn write(cx: &LateContext<'_>, dir: &str, defaults: &Defaults<Origin>) {
         }
         if let Some(claims) = claims_of(cx, def_id) {
             snapshot.add(snapshot_path(tcx, def_id), &claims);
+        } else if let Some(entry) = covered(def_id) {
+            snapshot.add_covered(
+                snapshot_path(tcx, def_id),
+                &entry.claims,
+                entry.pattern.as_str(),
+            );
         }
     }
     for path in snapshot.duplicate_paths() {

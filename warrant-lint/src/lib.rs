@@ -471,7 +471,9 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         self.flush(cx, None);
         self.check_default_keys(cx);
         if let Some(dir) = &self.config.snapshot {
-            snapshot::write(cx, dir, &self.config.defaults);
+            snapshot::write(cx, dir, &self.config.defaults, |def_id| {
+                self.default_for(cx, def_id)
+            });
         }
     }
 
