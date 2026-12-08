@@ -579,7 +579,7 @@ error: `warrant/old.lib.claims` belongs to no crate checked in this run
   = help: delete `warrant/old.lib.claims`, and commit that
 
 error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (lib)`
-  = note: line 24 is `pricing::quote = pure` in the file, and warrant-lint computed `pricing::quote = effects(db_read)`
+  = note: line 25 is `pricing::quote = pure` in the file, and warrant-lint computed `pricing::quote = effects(db_read)`
   = help: warrant-lint writes it when cargo checks `store (lib)` again, which it did not in this run; restore the committed file, or change a source file of the crate and run again
 
 check failed: 2 errors
@@ -599,7 +599,7 @@ error: `warrant/old.lib.claims` belongs to no crate checked in this run
   = help: delete `warrant/old.lib.claims`, and commit that
 
 error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (lib)`
-  = note: line 24 is `pricing::quote = pure` in the file, and warrant-lint computed `pricing::quote = effects(db_read)`
+  = note: line 25 is `pricing::quote = pure` in the file, and warrant-lint computed `pricing::quote = effects(db_read)`
   = help: warrant-lint writes it when cargo checks `store (lib)` again, which it did not in this run; restore the committed file, or change a source file of the crate and run again
 
 check failed: 4 errors

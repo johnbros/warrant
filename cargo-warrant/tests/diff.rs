@@ -391,7 +391,7 @@ fn fails_before_the_build() {
         (
             String::new(),
             "error: HEAD:warrant/old.lib.claims: line 1: the snapshot is format v4, too old to \
-             read (v5 to v6 are read); rerun `cargo dylint` with a newer warrant-lint and commit \
+             read (v5 to v7 are read); rerun `cargo dylint` with a newer warrant-lint and commit \
              the files\n"
                 .to_owned(),
             2
