@@ -292,14 +292,14 @@ snapshot = "warrant"   # a directory, relative to the workspace root
 Each run of `cargo dylint` then writes one file per crate, `warrant/<crate>.lib.claims` or `warrant/<crate>.bin.claims`, listing every function in that crate with a `#[warrant]` or a default claim (private ones, trait methods and impl methods included), one line each, sorted, in the attribute's own syntax. Commit the files like `Cargo.lock`:
 
 ```text
-# warrant claims v5: crate `store` (lib). Written by warrant-lint; do not edit.
+# warrant claims v6: crate `store` (lib). Written by warrant-lint; do not edit.
 <cart::Cart as std::default::Default>::default = pure
 <units::Cents as std::convert::From<u32>>::from = deterministic, pure
 <units::Prices as std::iter::Iterator>::next = deterministic, pure
 cart::Cart::add = pure
 db::export_prices = assert(idempotent), effects(fs)
 db::set_price = idempotent, effects(db_write)
-orders::Notifier::notify = effects(network)
+orders::Notifier::notify = effects(network)  # trait
 units::Prices::over = deterministic, pure
 units::Qty::<u8>::small = deterministic, pure
 ```
@@ -319,10 +319,10 @@ A reviewer reads the snapshot's diff instead of hunting for `#[warrant]` changes
 A crate covered by a [default](#a-default-claim-for-a-whole-crate-or-module) lists it after the first line, and every function the default covers has a line like any other, sorted with the rest, ending in ``  # default `module` `` to name the default its claims come from (#26). A function with its own `#[warrant]` (an exception) has a line without the default mark. Functions a default does not cover (derived trait impls, impl methods held to their trait method's `#[warrant]`) have no line, as before (but see silenced findings, below):
 
 ```text
-# warrant claims v5: crate `sim` (lib). Written by warrant-lint; do not edit.
+# warrant claims v6: crate `sim` (lib). Written by warrant-lint; do not edit.
 # default `sim` = deterministic, pure
 # default `sim::render` = pure
-Rule::apply = deterministic, pure  # default `sim`
+Rule::apply = deterministic, pure  # trait, default `sim`
 advance = deterministic, pure  # default `sim`
 apply_with = deterministic, pure  # default `sim`, apart from `rule`, `settle`
 read_byte = deterministic, pure  # default `sim`, apart from `r`
@@ -339,7 +339,9 @@ A finding against a function's claims that an `allow` or `expect` silences (on t
 
 A function that calls through a stream or a callback it is handed (above, *I/O streams* and *Callbacks*) claims what it does apart from it, which its callers answer for; read cold, `read_byte = deterministic, pure` would say that a function reading a socket is `pure`. So its line names those parameters, in declaration order (#36): ``read_byte = deterministic, pure  # default `sim`, apart from `r` ``, ``pricing::each_line_price = deterministic, pure  # apart from `f` ``. Only parameters the body calls through, or hands to a function with a claim, count, and only callbacks (`fn` pointers, `Fn*` bounds) and streams with an unknown type (`Read`, `Write`, `BufRead`, `Seek` bounds or `dyn`); a `fmt::Formatter` or a `Hasher`, which every `Display` or `Hash` impl is handed, does not.
 
-A line's marks follow two spaces and `#`, separated by `, `, in a fixed order: ``default `module` ``, then ``apart from `name`, ... ``, then `allow(...)`, then `expect(...)`, each list of lints sorted. To read a line back, split it at the first `  # `, then split what precedes that at its last ` = `. The format went from `v2` to `v3` when default lines were added (#23), from `v3` to `v4` when covered functions got lines (#26), and to `v5` when lines got marks besides the default (#36, #41); each time every file's first line changed once, and the lint rewrites an old file the next time it checks the crate.
+A trait method's declaration is marked `trait` (#48), ``orders::Notifier::notify = effects(network)  # trait``: its claims are both what callers through the trait may rely on and what every impl must keep to, so a [contract diff](#contract-diff) reads a change to them in both directions. An impl's own line (`<mailer::Pager as store::orders::Notifier>::notify`) is not marked.
+
+A line's marks follow two spaces and `#`, separated by `, `, in a fixed order: `trait`, then ``default `module` ``, then ``apart from `name`, ... ``, then `allow(...)`, then `expect(...)`, each list of lints sorted. To read a line back, split it at the first `  # `, then split what precedes that at its last ` = `. The format went from `v2` to `v3` when default lines were added (#23), from `v3` to `v4` when covered functions got lines (#26), to `v5` when lines got marks besides the default (#36, #41), and to `v6` with the `trait` mark (#48); each time every file's first line changed once, and the lint rewrites an old file the next time it checks the crate.
 
 Known limits: cargo does not recheck a crate that has not changed, so a deleted or hand-edited snapshot file is only rewritten the next time that crate is checked (`touch` a source file, or start clean, as CI does); a crate removed from the workspace leaves its file behind; the snapshot reflects the features and targets `cargo dylint` checked (`--tests` builds are skipped, so claims in `#[cfg(test)]` code are not listed); two binaries with the same name in different packages would share one file. If two functions in one crate print the same path (two `fn inner` in different blocks of one function, or two impls that differ only in lifetimes, such as `impl Tr for fn(&u8)` beside `impl<'a> Tr for fn(&'a u8)`), both lines are written and the lint warns that they can't be told apart.
 

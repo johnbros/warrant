@@ -1,4 +1,4 @@
-# warrant claims v5: crate `app` (bin). Written by warrant-lint; do not edit.
+# warrant claims v6: crate `app` (bin). Written by warrant-lint; do not edit.
 <game::Wind as sim::Rule>::apply = deterministic, pure  # expect(warrant_effects)
 <mailer::Beeper as store::orders::Notifier>::notify = effects(network)  # allow(warrant_effects)
 <mailer::Pager as store::orders::Notifier>::notify = effects(console, network)  # allow(warrant_effects)

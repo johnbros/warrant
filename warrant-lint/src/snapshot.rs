@@ -6,7 +6,7 @@
 //! were silenced (#41), and the parameters its claims hold apart from (#36).
 //! A trait impl method held to its trait method's declared contract has a
 //! line only when it has such a silenced finding, with the claims it is
-//! held to (#45).
+//! held to (#45). A trait method's declaration is marked `trait` (#48).
 //! What the file says is `warrant-core`'s [`Snapshot`]; this module collects
 //! the entries and writes the file.
 //!
@@ -91,6 +91,12 @@ pub fn write<'a>(
         } else {
             continue;
         };
+        // A trait method's declaration: its claims bind callers through
+        // the trait and every impl at once, so a contract diff reads them
+        // with both variances (v6, #48).
+        if tcx.trait_of_assoc(def_id).is_some() {
+            marks.set_trait();
+        }
         snapshot.add_marked(snapshot_path(tcx, def_id), &claims, marks);
     }
     for path in snapshot.duplicate_paths() {

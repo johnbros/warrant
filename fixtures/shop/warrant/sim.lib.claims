@@ -1,10 +1,10 @@
-# warrant claims v5: crate `sim` (lib). Written by warrant-lint; do not edit.
+# warrant claims v6: crate `sim` (lib). Written by warrant-lint; do not edit.
 # default `sim` = deterministic, pure
 # default `sim::render` = pure
 # default `sim::rendr` = pure
 <Score as std::fmt::Display>::fmt = deterministic, pure  # default `sim`
 <Score as std::hash::Hash>::hash = deterministic, pure  # default `sim`
-Rule::apply = deterministic, pure  # default `sim`
+Rule::apply = deterministic, pure  # trait, default `sim`
 advance = deterministic, pure  # default `sim`
 apply_with = deterministic, pure  # default `sim`, apart from `rule`, `settle`
 read_boxed = deterministic, pure  # default `sim`, apart from `input`

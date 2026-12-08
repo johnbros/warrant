@@ -2,7 +2,7 @@
 //! written to a file that is committed with the code (#13, provisional).
 //!
 //! ```text
-//! # warrant claims v5: crate `store` (lib). Written by warrant-lint; do not edit.
+//! # warrant claims v6: crate `store` (lib). Written by warrant-lint; do not edit.
 //! cart::Cart::add = pure
 //! db::export_prices = assert(idempotent), effects(fs)
 //! ```
@@ -14,9 +14,10 @@
 //! has none:
 //!
 //! ```text
-//! # warrant claims v5: crate `sim` (lib). Written by warrant-lint; do not edit.
+//! # warrant claims v6: crate `sim` (lib). Written by warrant-lint; do not edit.
 //! # default `sim` = deterministic, pure
 //! # default `sim::debug` = effects(console)
+//! sim::Rule::apply = deterministic, pure  # trait, default `sim`
 //! sim::debug::trace = effects(console)  # default `sim::debug`
 //! sim::io::read_one = deterministic, pure  # default `sim`, apart from `r`
 //! sim::world::apply = pure  # apart from `f`, `g`
@@ -24,7 +25,8 @@
 //! sim::world::step = deterministic, pure  # default `sim`, allow(warrant_effects)
 //! ```
 //!
-//! A line's other marks ([`Marks`]) say where its claims are not the whole
+//! A line's other marks ([`Marks`]) say what kind of function it is, a
+//! trait method's declaration (#48), and where its claims are not the whole
 //! story: they hold only apart from the streams and callbacks the function
 //! is handed (#36), or a finding against them was silenced with `allow` or
 //! `expect` (#41).
@@ -47,8 +49,11 @@ use crate::Claims;
 /// `5` added the marks after the default's, and marks on lines no default
 /// covers (#36, #41): a reader of `4` would take ``, allow(warrant_effects)``
 /// for part of the default's module, and an unmarked line's
-/// ``  # allow(warrant_effects)`` for part of its claims.
-pub const SNAPSHOT_VERSION: u32 = 5;
+/// ``  # allow(warrant_effects)`` for part of its claims. `6` added the
+/// `trait` mark on trait method declarations (#48), whose claims a contract
+/// diff reads with the opposite variance; a reader of `5` rejects the mark
+/// rather than misreading it, but the bump says which reader applies.
+pub const SNAPSHOT_VERSION: u32 = 6;
 
 /// The separator between a function's path and its claims. Claims and marks
 /// never contain `=`, so a reader splits what precedes the marks at its
@@ -64,6 +69,9 @@ pub const SNAPSHOT_MARKS: &str = "  # ";
 /// What a function's line says besides its claims, in this order, each
 /// only when it applies, separated by `, `:
 ///
+/// - `trait`: the function is a trait method's declaration, so its claims
+///   are two promises with opposite variance: an upper bound for callers
+///   through the trait, and the bound every impl must keep to (v6, #48).
 /// - ``default `module` ``: the claims are the default for `module`, the
 ///   function having no `#[warrant]` of its own (#26).
 /// - ``apart from `r`, `f` ``: the claims hold apart from these parameters,
@@ -78,6 +86,7 @@ pub const SNAPSHOT_MARKS: &str = "  # ";
 /// ([`Marks::parse`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Marks {
+    trait_method: bool,
     default: Option<String>,
     apart_from: Vec<String>,
     allowed: BTreeSet<String>,
@@ -88,6 +97,11 @@ impl Marks {
     /// No marks.
     pub fn new() -> Marks {
         Marks::default()
+    }
+
+    /// The function is a trait method's declaration.
+    pub fn set_trait(&mut self) {
+        self.trait_method = true;
     }
 
     /// The claims are the default for `module`.
@@ -115,6 +129,11 @@ impl Marks {
         self.expected.insert(lint.into());
     }
 
+    /// Whether the function is a trait method's declaration.
+    pub fn is_trait(&self) -> bool {
+        self.trait_method
+    }
+
     /// The module whose default the claims are, if they are one.
     pub fn default_module(&self) -> Option<&str> {
         self.default.as_deref()
@@ -137,7 +156,8 @@ impl Marks {
 
     /// Whether there is nothing to mark.
     pub fn is_empty(&self) -> bool {
-        self.default.is_none()
+        !self.trait_method
+            && self.default.is_none()
             && self.apart_from.is_empty()
             && self.allowed.is_empty()
             && self.expected.is_empty()
@@ -151,7 +171,10 @@ impl Marks {
         let mut marks = Marks::new();
         let mut rest = text;
         loop {
-            if let Some(after) = rest.strip_prefix("default `") {
+            if let Some(after) = rest.strip_prefix("trait") {
+                marks.trait_method = true;
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("default `") {
                 let (module, after) = after.split_once('`')?;
                 marks.default = Some(module.to_owned());
                 rest = after;
@@ -194,6 +217,9 @@ impl Marks {
 impl fmt::Display for Marks {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut parts: Vec<String> = Vec::new();
+        if self.trait_method {
+            parts.push("trait".to_owned());
+        }
         if let Some(module) = &self.default {
             parts.push(format!("default `{module}`"));
         }
@@ -351,7 +377,7 @@ mod tests {
     fn renders_a_header_then_sorted_lines_in_attribute_syntax() {
         assert_eq!(
             sample().render("store", "lib"),
-            "# warrant claims v5: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v6: crate `store` (lib). Written by warrant-lint; do not edit.\n\
              <cart::Cart as std::default::Default>::default = pure\n\
              cart::Cart::add = pure\n\
              db::export_prices = assert(idempotent), effects(fs)\n\
@@ -380,7 +406,7 @@ mod tests {
         snapshot.add("sim::hash", &claims("assert(deterministic), pure"));
         assert_eq!(
             snapshot.render("sim", "lib"),
-            "# warrant claims v5: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v6: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              sim::hash = pure, assert(deterministic)\n\
              sim::sorted_ids = assert(deterministic), effects(may_panic)\n\
              sim::step = deterministic, pure\n"
@@ -412,7 +438,7 @@ mod tests {
         assert!(!snapshot.is_empty());
         assert_eq!(
             snapshot.render("sim", "lib"),
-            "# warrant claims v5: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v6: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              # default `sim` = deterministic, pure\n\
              # default `sim::debug` = effects(console)\n\
              sim::debug::trace = effects(console)  # default `sim::debug`\n\
@@ -424,7 +450,7 @@ mod tests {
         assert!(!only_default.is_empty());
         assert_eq!(
             only_default.render("sim", "lib"),
-            "# warrant claims v5: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v6: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              # default `sim` = deterministic, pure\n"
         );
     }
@@ -446,7 +472,7 @@ mod tests {
     fn empty_snapshot_is_only_the_header() {
         assert_eq!(
             Snapshot::new().render("app", "bin"),
-            "# warrant claims v5: crate `app` (bin). Written by warrant-lint; do not edit.\n"
+            "# warrant claims v6: crate `app` (bin). Written by warrant-lint; do not edit.\n"
         );
     }
 
@@ -494,7 +520,7 @@ mod tests {
         assert_eq!(snapshot.duplicate_paths(), ["outer::inner"]);
         assert_eq!(
             snapshot.render("c", "lib"),
-            "# warrant claims v5: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v6: crate `c` (lib). Written by warrant-lint; do not edit.\n\
              other = pure\n\
              outer::inner = effects(fs)\n\
              outer::inner = pure\n\
@@ -525,7 +551,7 @@ mod tests {
         let text = snapshot.render("store", "lib");
         assert_eq!(
             text,
-            "# warrant claims v5: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v6: crate `store` (lib). Written by warrant-lint; do not edit.\n\
              <std::vec::Vec<units::Qty<_>> as units::Unit>::unit = pure\n\
              <units::Cents as std::convert::From<u32>>::from = pure\n\
              <units::Cents as std::convert::From<u64>>::from = pure\n\
@@ -597,7 +623,7 @@ mod tests {
     }
 
     /// The marks of #36 and #41, alone and after a default's, in their fixed
-    /// order: default, the parameters the claims hold apart from (in the
+    /// order: `trait` (#48), default, the parameters the claims hold apart from (in the
     /// order given, each once), then `allow(...)` and `expect(...)`, each
     /// sorted and without repeats.
     #[test]
@@ -619,7 +645,18 @@ mod tests {
         callbacks.add_apart_from("g");
         callbacks.add_apart_from("f");
         snapshot.add_marked("apply", &claims("pure"), callbacks);
+        let mut declaration = covered("sim");
+        declaration.set_trait();
+        snapshot.add_marked("Rule::apply", &claims("pure, deterministic"), declaration);
+        let mut notify = Marks::new();
+        notify.set_trait();
+        snapshot.add_marked(
+            "orders::Notifier::notify",
+            &claims("effects(network)"),
+            notify,
+        );
         let mut all = covered("sim");
+        all.set_trait();
         all.add_expected("warrant_deterministic");
         all.add_allowed("warrant_unknown_callee");
         all.add_apart_from("out");
@@ -628,12 +665,14 @@ mod tests {
         snapshot.add_marked("sim::everything", &claims("pure"), all);
         assert_eq!(
             snapshot.render("c", "lib"),
-            "# warrant claims v5: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v6: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+             Rule::apply = deterministic, pure  # trait, default `sim`\n\
              allowed = deterministic, pure  # default `wrepro`, allow(warrant_effects)\n\
              apply = pure  # apart from `f`, `g`\n\
              f = pure  # expect(warrant_effects, warrant_unverified)\n\
+             orders::Notifier::notify = effects(network)  # trait\n\
              read_one = deterministic, pure  # default `probe`, apart from `r`\n\
-             sim::everything = pure  # default `sim`, apart from `out`, `hook`, \
+             sim::everything = pure  # trait, default `sim`, apart from `out`, `hook`, \
              allow(warrant_effects, warrant_unknown_callee), expect(warrant_deterministic)\n"
         );
         assert_reads_back(&snapshot);
@@ -680,6 +719,17 @@ mod tests {
                     expect(warrant_unverified)";
         assert_eq!(marks.to_string(), text);
         assert_eq!(Marks::parse(text), Some(marks.clone()));
+        assert!(!marks.is_trait());
+        let mut declaration = marks.clone();
+        declaration.set_trait();
+        let text = format!("trait, {text}");
+        assert_eq!(declaration.to_string(), text);
+        assert_eq!(Marks::parse(&text), Some(declaration.clone()));
+        assert!(declaration.is_trait());
+        let mut alone = Marks::new();
+        alone.set_trait();
+        assert!(!alone.is_empty());
+        assert_eq!(Marks::parse("trait"), Some(alone));
         assert_eq!(marks.default_module(), Some("sim"));
         assert_eq!(marks.apart_from(), ["r", "f"]);
         assert_eq!(marks.allowed().collect::<Vec<_>>(), ["warrant_effects"]);
@@ -700,6 +750,12 @@ mod tests {
             "apart from `r`,`f`",
             "allow(warrant_effects), apart from `r`",
             "default `sim`, default `sim`",
+            "default `sim`, trait",
+            "trait, trait",
+            "traits",
+            "trait,default `sim`",
+            "trait ",
+            "allow(warrant_effects), trait",
         ] {
             assert_eq!(Marks::parse(bad), None, "{bad}");
         }
