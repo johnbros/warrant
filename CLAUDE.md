@@ -23,9 +23,11 @@ being asked.
   snapshots between two revisions; `--consumers` (M2b) runs `cargo dylint`
   and joins the facts files the lint writes beside each unit's output in
   `target/` (`warrant-core/src/facts.rs` is the format, `consumers.rs` the
-  join); `check` comes in M2c. Stable, no rustc dependency, a member of the
-  root workspace; the parsing, diff and join logic it calls live in
-  `warrant-core`.
+  join); `check` (M2c) runs `cargo dylint` the same way and reports the
+  lint's errors, the cross-crate join of the facts' `exceeds` and `vouched`
+  records (`warrant-core/src/check.rs`) and stale snapshot files. Stable, no
+  rustc dependency, a member of the root workspace; the parsing, diff and
+  join logic it calls live in `warrant-core`.
 - `warrant-lint/`: the Dylint library. Its own workspace, on the nightly pinned
   in `warrant-lint/rust-toolchain.toml`.
 - `warrant-lint/ui/`: UI fixtures, each an example target in
@@ -59,8 +61,10 @@ being asked.
   `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with
   the lint: `cargo warrant facts` on the shop must print
   `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new dump
-  in place, to review and commit the same way), and `diff --consumers` runs on
-  a voiding change to a temporary copy of the shop, never the fixture itself.
+  in place, to review and commit the same way), `diff --consumers` runs on
+  a voiding change to a temporary copy of the shop, and `check` runs on the
+  shop and on a temporary copy with impls in `store` that do more than their
+  table entries and stale snapshot files, never changing the fixture itself.
 
 ## Commands
 

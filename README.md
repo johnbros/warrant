@@ -8,7 +8,7 @@ It is very early. The full design, and everything that is still undecided, is in
 
 ## What works today
 
-Milestone 1 is done: **effects within one crate**. You declare what a function does besides returning, and a lint that runs inside the compiler checks every call against it. From Milestone 2, [`cargo warrant diff`](#contract-diff) compares the claims of two git revisions and says which ones a change voids.
+Milestone 1 is done: **effects within one crate**. You declare what a function does besides returning, and a lint that runs inside the compiler checks every call against it. From Milestone 2, [`cargo warrant diff`](#contract-diff) compares the claims of two git revisions and says which ones a change voids, and [`cargo warrant check`](#checking-in-ci) checks a workspace in one step for CI.
 
 ```rust
 use warrant_macros::warrant;
@@ -156,7 +156,7 @@ Provisional (#14, #15).
 
 - **Traits.** A call through a trait (`store.put(id)` on a `&dyn Store`, an `impl Store` or a `T: Store`, or `x.clone()`) is checked against the claim on the trait method. Where that claim comes from matters (provisional, #16):
   - *A `#[warrant]` on the trait method* is a contract, and every impl of it in your crate is held to it. An impl method with its own `#[warrant]` must claim no more (no extra effects; no effects at all under `pure`; safe to retry under `idempotent`, which `assert(idempotent)` also is; `deterministic`, checked or asserted, under `deterministic`). An impl method without one is checked as if it carried the trait method's claim. A trait method's `assert(idempotent)` or `assert(deterministic)` covers its own default body only.
-  - *A table entry*, for a trait from another crate (`std::iter::Iterator::next` is `pure, deterministic`), is only an assumption about impls the lint can't see. Your impl may say what it really does (`#[warrant(effects(fs))] fn next`), and code that uses it is charged with that: a `for` loop over it, `lines.count()`, `.map(..).collect()`, `to_string()` and `format!` on a `Display`, a generic function of yours given it, converting it to `dyn Iterator`, and the same for an impl from another crate of your workspace. An impl without a `#[warrant]` is checked quietly against the entry: if it keeps to it, nothing is said; if it has an effect the entry does not allow or makes an unknown call, it gets one `warrant_impl_exceeds_default` warning, and code with a claim in the same crate that reaches it is told the call is unknown (an error under `pure`). Crates that depend on yours never check the impl's body and assume the entry, so the warning is the only place this shows, and it comes even in a crate with no claims. There, if no crate with claims uses the type, `#![allow(unknown_lints, warrant_impl_exceeds_default)]` at the crate root silences it, with no dependency on Warrant (#34). An impl, derived or written by hand, that only falls short of a property (a `Display` that prints a path is not `deterministic`) gets no warning and stays usable in `pure` code: the error is where the property is claimed, with a note saying why (provisional, #22).
+  - *A table entry*, for a trait from another crate (`std::iter::Iterator::next` is `pure, deterministic`), is only an assumption about impls the lint can't see. Your impl may say what it really does (`#[warrant(effects(fs))] fn next`), and code that uses it is charged with that: a `for` loop over it, `lines.count()`, `.map(..).collect()`, `to_string()` and `format!` on a `Display`, a generic function of yours given it, converting it to `dyn Iterator`, and the same for an impl from another crate of your workspace. An impl without a `#[warrant]` is checked quietly against the entry: if it keeps to it, nothing is said; if it has an effect the entry does not allow or makes an unknown call, it gets one `warrant_impl_exceeds_default` warning, and code with a claim in the same crate that reaches it is told the call is unknown (an error under `pure`). Crates that depend on yours never check the impl's body and assume the entry, so in `cargo dylint` the warning is the only place this shows, and it comes even in a crate with no claims; [`cargo warrant check`](#checking-in-ci) joins what each crate of your workspace found and reports the functions with claims in other crates that rely on such an impl (#50). There, if no crate with claims uses the type, `#![allow(unknown_lints, warrant_impl_exceeds_default)]` at the crate root silences it, with no dependency on Warrant (#34). An impl, derived or written by hand, that only falls short of a property (a `Display` that prints a path is not `deterministic`) gets no warning and stays usable in `pure` code: the error is where the property is claimed, with a note saying why (provisional, #22).
   - When the impl a call reaches is known (`order.clone()` on your own `Order`), the impl's own `#[warrant]`, if it has one, is used instead of the trait method's.
 - **Operators.** `a + b`, `a += b`, `-a`, `!a`, `a == b`, `a < b` and `v[i]` (read, or written through `IndexMut`) on a type that overloads them are calls to `Add::add` and the rest, and are checked like any call. So are the `Deref::deref` and `DerefMut::deref_mut` calls rustc inserts with no `*` for auto-deref (`wrapper.len()`, `wrapper.field`) and deref coercion (`&wrapper` passed as a `&Target`): a `deref` that claims `effects(fs)` is charged at each (provisional, #22). The `std::ops` arithmetic traits are `pure, deterministic` in the built-in table, and your impls of them are treated like any impl of a table entry. `Index` is listed only for std's types: indexing your own type is unknown until its `index` has a `#[warrant]`, so an `Index` impl that panics on a missing key can say `effects(may_panic)`.
 - **I/O streams** (provisional, #22 follow-up). `Read`, `Write`, `BufRead` and `Seek` methods are listed apart from the stream they are called on (no effects, `deterministic`), and the stream is answered for like a callback. On a known type the call gets the type's effects (`file.read_to_string(..)` is `fs`, a `TcpStream` `network`, `stdout().lock()` `console`). A wrapper (`BufReader<R>`, `BufWriter<W>`, `Take`, `Chain`, `Box<R>`, `&mut R`) is charged with its inner stream's effects, so `for line in BufReader::new(file).lines()` is `fs`, reported once, at the loop. A function that takes a generic, `impl Read` or `&mut dyn Write` stream claims what it does apart from it (the [snapshot](#a-snapshot-of-every-claim) says ``apart from `r` ``); its caller is charged where it passes a `File` (or converts one to `dyn`). The same goes for a struct generic over its stream (`Writer<W>`), and a `Box<dyn Write>` field is charged where a stream is converted into it. Your own `impl Write for Logger` can say `#[warrant(effects(fs))]`, and its users are charged. A stream type from another crate that reads or writes by itself and has no table entry is unknown, with the `dylint.toml` keys to add.
@@ -170,7 +170,7 @@ Provisional (#14, #15).
 - **Not checked** (each with why; [`docs/DESIGN.md`](docs/DESIGN.md) has the full list):
   - the bodies of the functions you call, only their claims, because the check is modular and claims cross crates as markers;
   - function values (pointers, `dyn Fn`, closures in fields), which are reported as unknown, because the lint does not track what a value can hold;
-  - other crates' unannotated impls of a trait with a table entry, which the entry vouches for, because a dependency's bodies are not re-checked (its own build warns);
+  - other crates' unannotated impls of a trait with a table entry, which the entry vouches for, because a dependency's bodies are not re-checked (its own build warns, and for crates of your workspace [`cargo warrant check`](#checking-in-ci) reports the callers that rely on it; dependencies outside it stay vouched for);
   - destructors run through a `dyn` made in unclaimed code, inside std through a `&mut` (`vec.clear()`), or in generic code, because the lint can't see the type being dropped there;
   - preconditions: a callee's `may_panic` stays even when your arguments rule the panic out, because the table states the worst case; `clamp` with bounds that are constant expressions in order (`clamp(0, ONE / 2)`, `clamp(i32::MIN as i64, i32::MAX as i64)`, `clamp(i128::from(i64::MIN), i128::from(i64::MAX))`: `From`/`Into` between integers are the only calls followed), `swap` on an array with indices in range (constants, `x % LEN`, `x & (LEN - 1)`) and `copy_from_slice`/`clone_from_slice` between arrays of the same known length are the only exceptions, and the list is closed (#47): whether a call can panic is a property of values, for a verifier such as Flux, Kani or Prusti to prove, so `pure` code rewrites such a call (`*dst = *src`, `get`, `wrapping_*`) or declares `effects(may_panic)`;
   - a `[warrant_lint.default]` module compiled out by `cfg`, which is reported as a typo, because the lint sees only the build it runs in.
@@ -306,15 +306,7 @@ units::Qty::<u8>::small = deterministic, pure
 
 Paths name the function without the details that can change while it stays the same function (#21). Lifetimes are never printed, and a type's or trait's generic arguments only when one of them is more than a parameter of the impl, with those parameters written `_`: `impl<'a> Prices<'a>` and `impl Prices<'_>` both give `units::Prices::over`, while `impl From<u32> for Cents` and `impl From<u64> for Cents`, or `impl Qty<u8>` and `impl Qty<u16>`, print apart. So adding a lifetime parameter or renaming one changes no line. Diagnostics name your functions the same way (#29), so a name copied from an error can be searched for in the snapshot; one from another crate of yours starts with that crate's name (`store::units::Prices::over`). There are no line numbers, file names or timestamps, so moving code around changes nothing, and changing one claim changes one line. The file is written even when the crate fails the lint (but not when it fails to compile, since the lint does not run then), and only when its text changes. It records what is claimed, not whether it holds: a crate that fails the lint fails the build and CI, so a committed snapshot comes from a passing run (#35). A crate with no claims has no file. Off by default. Provisional (#13).
 
-In CI, check that the committed snapshot is current: run the lint, then fail if it changed anything.
-
-```sh
-cargo dylint --all
-git diff --exit-code -- warrant/                  # shows and fails on a changed claim
-test -z "$(git status --porcelain -- warrant/)"   # also fails on a new crate's file
-```
-
-A reviewer reads the snapshot's diff instead of hunting for `#[warrant]` changes in the code diff.
+In CI, check that the committed snapshot is current with [`cargo warrant check`](#checking-in-ci). A reviewer reads the snapshot's diff instead of hunting for `#[warrant]` changes in the code diff.
 
 A crate covered by a [default](#a-default-claim-for-a-whole-crate-or-module) lists it after the first line, and every function the default covers has a line like any other, sorted with the rest, ending in ``  # default `module` `` to name the default its claims come from (#26). A function with its own `#[warrant]` (an exception) has a line without the default mark. Functions a default does not cover (derived trait impls, impl methods held to their trait method's `#[warrant]`) have no line, as before (but see silenced findings, below):
 
@@ -343,7 +335,7 @@ A trait method's declaration is marked `trait` (#48), ``orders::Notifier::notify
 
 A line's marks follow two spaces and `#`, separated by `, `, in a fixed order: `trait`, then ``default `module` ``, then ``apart from `name`, ... ``, then `allow(...)`, then `expect(...)`, each list of lints sorted. To read a line back, split it at the first `  # `, then split what precedes that at its last ` = `. The format went from `v2` to `v3` when default lines were added (#23), from `v3` to `v4` when covered functions got lines (#26), to `v5` when lines got marks besides the default (#36, #41), and to `v6` with the `trait` mark (#48); each time every file's first line changed once, and the lint rewrites an old file the next time it checks the crate.
 
-Known limits: cargo does not recheck a crate that has not changed, so a deleted or hand-edited snapshot file is only rewritten the next time that crate is checked (`touch` a source file, or start clean, as CI does); a crate removed from the workspace leaves its file behind; the snapshot reflects the features and targets `cargo dylint` checked (`--tests` builds are skipped, so claims in `#[cfg(test)]` code are not listed); two binaries with the same name in different packages would share one file. If two functions in one crate print the same path (two `fn inner` in different blocks of one function, or two impls that differ only in lifetimes, such as `impl Tr for fn(&u8)` beside `impl<'a> Tr for fn(&'a u8)`), both lines are written and the lint warns that they can't be told apart.
+Known limits: cargo does not recheck a crate that has not changed, so `cargo dylint` rewrites a deleted or hand-edited snapshot file only the next time that crate is checked (`touch` a source file, or start clean), and a crate removed from the workspace leaves its file behind (`cargo warrant check` reports all three); the snapshot reflects the features and targets `cargo dylint` checked (`--tests` builds are skipped, so claims in `#[cfg(test)]` code are not listed); two binaries with the same name in different packages would share one file. If two functions in one crate print the same path (two `fn inner` in different blocks of one function, or two impls that differ only in lifetimes, such as `impl Tr for fn(&u8)` beside `impl<'a> Tr for fn(&'a u8)`), both lines are written and the lint warns that they can't be told apart.
 
 [`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, a `deterministic` function called from a `deterministic` one in another crate, an asserted `idempotent` called from another crate, an iterator whose `next` claims `effects(fs)` iterated from another crate, types whose snapshot lines show how paths are printed (a lifetime parameter, generic impls), a `dylint.toml` entry, an entry for a method a proc-macro derive generates in `app` (the `labels` crate), a function passed to another crate's higher-order function, `allow` and `expect` that the snapshot marks, an unknown callee from another crate, which is an error in a `pure` function and a warning in one with only `effects(...)`, a crate (`sim`) checked against a default claim and called from `app`, and its committed claims snapshot in [`fixtures/shop/warrant/`](fixtures/shop/warrant/).
 
@@ -420,16 +412,65 @@ A trait method's declaration whose claims narrowed lists its implementors instea
 
 The callers come from building the working tree, so the head must be the working tree. `cargo warrant` runs `cargo dylint` on the whole workspace (its diagnostics are printed), and reads what warrant-lint found out about each crate (who calls whom) from files it writes beside cargo's output in `target/`; nothing is committed. A crate last checked by another version of the lint is checked again. A crate cargo never got to (because one it depends on failed) is named in a warning, since its callers are missing. `cargo warrant facts` prints that call graph by path, for debugging. Calls in tests and examples, and callers outside the workspace, are not seen.
 
-A check that the committed snapshot is current (`cargo warrant check`) is designed but not built yet ([docs/DESIGN.md](docs/DESIGN.md#milestone-2-contract-diff-design)).
+## Checking in CI
+
+`cargo warrant check` (#50, provisional) runs `cargo dylint` on the whole workspace, the same way as `--consumers`, and fails if anything is wrong. It needs `cargo-dylint` and the `dylint.toml` above, and writes nothing itself (the lint still writes the snapshot, as in every run). The recommended CI recipe:
+
+```sh
+cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
+cargo install --locked --git https://github.com/johnbros/warrant cargo-warrant
+cargo warrant check                     # or: cargo warrant check -- <dylint args>
+```
+
+It reports an error for each of these, in the lint's style, then `check failed: N errors`:
+
+- an error the lint reported (printed above the report);
+- a crate cargo did not get to (because one it depends on failed), since its claims are unchecked;
+- a function with claims that relies on an impl with no `#[warrant]` in another crate of the workspace, which the lint takes the trait's table entry's word for, while that crate's own check found the impl does more than the entry: the hole that `cargo dylint` alone can't see, since only markers cross crates (#34);
+- a snapshot file that is not what the lint computed (a claim changed and the file was not committed, or the file was edited by hand), a missing one, and one that belongs to no crate (a crate removed or renamed). The files are compared as they were before the run, so a stale committed file fails even where the run rewrote it.
+
+For example, with an iterator in `store` that reads the clock without saying so,
+
+```rust
+impl Iterator for Ticks {
+    type Item = u128;
+
+    fn next(&mut self) -> Option<u128> {
+        self.left = self.left.checked_sub(1)?;
+        Some(self.start.elapsed().as_nanos())
+    }
+}
+```
+
+`store`'s own build warns (`warrant_impl_exceeds_default`), but `app`, which only sees the table's `pure, deterministic` for `Iterator::next`, passes. `check` joins the two:
+
+```text
+error: `ticking::first_tick` is declared `pure` but calls `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
+  = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
+  = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+```
+
+and a stale snapshot:
+
+```text
+error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (lib)`
+  = note: line 24 is `pricing::quote = pure` in the file, and warrant-lint computed `pricing::quote = effects(db_read)`
+  = help: warrant-lint writes it when cargo checks `store (lib)` again, which it did not in this run; restore the committed file, or change a source file of the crate and run again
+```
+
+Exit status: 0 when nothing is found, 1 when something is, 2 when the check could not be made. Not seen: dependencies outside the workspace (their impls stay vouched for by the entry), tests and examples, and what the lint itself does not see (calls inside std through `dyn`, values dropped inside std, `dyn` made in code with no claims); [docs/DESIGN.md](docs/DESIGN.md) (*As built: M2c*) has the list.
 
 ## Layout
 
 | Crate | Purpose | Toolchain |
 |---|---|---|
-| `warrant-core` | claim vocabulary and grammar, the marker format, claims tables, the snapshot format and the contract diff | stable |
+| `warrant-core` | claim vocabulary and grammar, the marker format, claims tables, the snapshot format, the contract diff and `check`'s join | stable |
 | `warrant-macros` | the `#[warrant(...)]` attribute | stable |
 | `warrant-lint` | the [Dylint](https://github.com/trailofbits/dylint) library that checks claims | pinned nightly |
-| `cargo-warrant` | the command line, `cargo warrant diff` (`--consumers` runs `cargo dylint`) | stable |
+| `cargo-warrant` | the command line, `cargo warrant diff` and `cargo warrant check` (`check` and `--consumers` run `cargo dylint`) | stable |
 
 ## Development
 
@@ -442,12 +483,12 @@ cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
 cd warrant-lint && cargo test
 ```
 
-`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status; it needs `git`. `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with the lint: it checks `cargo warrant facts` on `fixtures/shop/` against `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new one in place, to review with `git diff`), and `cargo warrant diff --consumers` on a voiding change to a temporary copy of the shop.
+`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status; it needs `git`. `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with the lint: it checks `cargo warrant facts` on `fixtures/shop/` against `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new one in place, to review with `git diff`), `cargo warrant diff --consumers` on a voiding change to a temporary copy of the shop, and `cargo warrant check` on the shop and on a copy with impls in `store` that do more than their entries, used from `app`, and with stale snapshot files.
 
 ## Roadmap
 
 1. **Effects within one crate** (done)
-2. **Contract diff** between two git revisions: which warrants are voided, which consumers are affected (in progress: [`cargo warrant diff`](#contract-diff) works, with [`--consumers`](#who-a-voided-claim-affects); `cargo warrant check` is designed in [docs/DESIGN.md](docs/DESIGN.md#milestone-2-contract-diff-design))
+2. **Contract diff** between two git revisions: which warrants are voided, which consumers are affected (in progress: [`cargo warrant diff`](#contract-diff) works, with [`--consumers`](#who-a-voided-claim-affects), and so does [`cargo warrant check`](#checking-in-ci))
 3. Warrant metadata: proven / tested / monitored / asserted per claim, and the risk map of unwarranted claims
 4. Claims that survive serialization, with runtime validators at trust boundaries
 5. Agents open the follow-up PRs on affected consumers
