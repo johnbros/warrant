@@ -77,7 +77,7 @@ mod workspace;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -437,6 +437,10 @@ struct Warrant {
 /// and the default they come from.
 #[derive(Default)]
 struct Noted {
+    /// The function's own parameters its claims hold apart from (#36):
+    /// streams and callbacks its body calls through or hands on, which its
+    /// callers answer for where they pass them. By position, with name.
+    apart_from: BTreeMap<usize, String>,
     /// The lints a finding of which against the function's claims, in its
     /// body, was not reported because the lint is allowed (`allowed`) or
     /// expected (`expected`) there (#41), by name, sorted.
@@ -496,6 +500,9 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
                     let Some(noted) = noted.get(&def_id) else {
                         return;
                     };
+                    for name in noted.apart_from.values() {
+                        marks.add_apart_from(name);
+                    }
                     for lint in &noted.allowed {
                         marks.add_allowed(lint);
                     }
@@ -663,7 +670,10 @@ impl Warrant {
                 // apart from the callbacks I am given", and whoever passes
                 // one answers for it, where it is passed.
                 match function_value_targets(cx, callee, site.caller) {
-                    Some(named) => self.check_choice(cx, site, expr, &named),
+                    Some(targets) => {
+                        self.note_apart_from(site, &targets.params);
+                        self.check_choice(cx, site, expr, &targets.named);
+                    }
                     None => report_value_call(cx, site, ty),
                 }
                 return;
@@ -1897,9 +1907,17 @@ impl Warrant {
     ) {
         let tcx = cx.tcx;
         // Named functions (one, or a choice of several), and the caller's
-        // own parameters, which are its callers' to answer for.
-        if let Some(named) = function_value_targets(cx, arg, site.caller) {
-            for path in named {
+        // own parameters, which are its callers' to answer for: the
+        // caller's claims hold apart from those that are callbacks or
+        // streams, handed on here (or, as the receiver, called through).
+        if let Some(targets) = function_value_targets(cx, arg, site.caller) {
+            let handed: Vec<OwnParam<'_>> = targets
+                .params
+                .into_iter()
+                .filter(|param| is_callback_type(cx, param.ty) || is_stream_type(cx, param.ty))
+                .collect();
+            self.note_apart_from(site, &handed);
+            for path in targets.named {
                 let ty::FnDef(def_id, args) = *cx.typeck_results().expr_ty(path).kind() else {
                     continue;
                 };
@@ -1916,6 +1934,14 @@ impl Warrant {
                 check_call(cx, &site, &passed, Some(&why));
             }
             return;
+        }
+        // A stream in a `mut` parameter (a `Box<dyn Read>` is read through
+        // `&mut`), which may be reassigned, so is never a callback, is still
+        // checked against the trait's entries.
+        if let Some(ValueOrigin::Parameter(param)) = value_origin(cx, arg, site.caller)
+            && is_stream_type(cx, param.ty)
+        {
+            self.note_apart_from(site, &[param]);
         }
         let ty = cx.typeck_results().expr_ty(arg).peel_refs();
         // A function behind a smart pointer (`Box<dyn Fn>`, `Rc<F>`) is
@@ -1945,32 +1971,11 @@ impl Warrant {
                 check_call(cx, &site, &passed, Some(&why));
                 return;
             }
-            ty::FnPtr(..) => true,
             // A closure defined in this function has had its body checked.
             ty::Closure(def_id, _) | ty::CoroutineClosure(def_id, _) => {
                 tcx.typeck_root_def_id(def_id) != site.caller
             }
-            ty::Dynamic(predicates, ..) => predicates
-                .principal_def_id()
-                .is_some_and(|trait_id| tcx.is_fn_trait(trait_id)),
-            ty::Param(_) => cx.param_env.caller_bounds().any(|clause| {
-                clause.as_trait_clause().is_some_and(|bound| {
-                    let bound = bound.skip_binder();
-                    bound.self_ty() == ty && tcx.is_fn_trait(bound.def_id())
-                })
-            }),
-            ty::Alias(
-                _,
-                ty::AliasTy {
-                    kind: ty::AliasTyKind::Opaque { def_id },
-                    ..
-                },
-            ) => tcx.item_bounds(def_id).skip_binder().iter().any(|clause| {
-                clause
-                    .as_trait_clause()
-                    .is_some_and(|bound| tcx.is_fn_trait(bound.skip_binder().def_id()))
-            }),
-            _ => false,
+            _ => is_callback_type(cx, ty),
         };
         if opaque {
             let lint = unknown_call_lint(site).name_lower();
@@ -3403,6 +3408,20 @@ impl Warrant {
 }
 
 impl Warrant {
+    /// Notes, for the line of `site`'s caller in the claims snapshot, that
+    /// its claims hold apart from `params`, its own parameters (#36). Not in
+    /// a quiet check, whose function has no line.
+    fn note_apart_from(&self, site: &Site<'_>, params: &[OwnParam<'_>]) {
+        if params.is_empty() || !matches!(site.sink, Sink::Emit(_)) {
+            return;
+        }
+        let mut noted = self.noted.borrow_mut();
+        let noted = noted.entry(site.caller).or_default();
+        for param in params {
+            noted.apart_from.insert(param.index, param.name.to_string());
+        }
+    }
+
     /// Notes, for the line of `caller` in the claims snapshot, a finding of
     /// `lint` against its claims at `hir_id`, if it is not reported because
     /// the lint is allowed or expected there (#41): by an attribute on the
@@ -4853,10 +4872,23 @@ fn is_derived(tcx: TyCtxt<'_>, impl_fn: DefId) -> bool {
 /// lint follows it in the body of `caller`.
 enum ValueOrigin<'tcx> {
     /// One of `caller`'s own parameters, handed to it by its caller.
-    Parameter,
+    Parameter(OwnParam<'tcx>),
     /// This expression, which is not a borrow, a dereference or a local
     /// the lint follows: a named function, an `if`, a field, a call.
     Other(&'tcx Expr<'tcx>),
+}
+
+/// One of a function's own parameters, bound by a plain name (one bound by
+/// a pattern is never followed, see [`value_origin`]).
+#[derive(Clone, Copy)]
+struct OwnParam<'tcx> {
+    /// Its position among the function's parameters, `self` first.
+    index: usize,
+    name: rustc_span::Symbol,
+    ty: Ty<'tcx>,
+    /// Declared `mut` with a type that is not a generic parameter, so it
+    /// may hold something else by the time it is used.
+    reassignable: bool,
 }
 
 /// Follows `expr` back through borrows and dereferences (`&f`, `*f`) and
@@ -4865,7 +4897,8 @@ enum ValueOrigin<'tcx> {
 /// used: one bound by a pattern other than a plain name or initialised
 /// later (`let g; g = f;`), or one declared `mut`, unless its type is a
 /// generic parameter (`mut f: F`, which `FnMut` needs), whose values can
-/// only come from the caller.
+/// only come from the caller. A `mut` parameter of another type is a
+/// [`ValueOrigin::Parameter`] marked `reassignable`.
 fn value_origin<'tcx>(
     cx: &LateContext<'tcx>,
     mut expr: &'tcx Expr<'tcx>,
@@ -4886,26 +4919,30 @@ fn value_origin<'tcx>(
                 let Node::Pat(pat) = tcx.hir_node(binding) else {
                     return None;
                 };
-                let PatKind::Binding(BindingMode(_, mutability), _, _, None) = pat.kind else {
+                let PatKind::Binding(BindingMode(_, mutability), _, ident, None) = pat.kind else {
                     return None;
                 };
-                let generic = cx
-                    .typeck_results()
-                    .node_type_opt(binding)
-                    .is_some_and(|ty| matches!(ty.peel_refs().kind(), ty::Param(_)));
-                if mutability == Mutability::Mut && !generic {
-                    return None;
-                }
+                let ty = cx.typeck_results().node_type_opt(binding)?;
+                let generic = matches!(ty.peel_refs().kind(), ty::Param(_));
+                let reassignable = mutability == Mutability::Mut && !generic;
                 match tcx.parent_hir_node(binding) {
                     Node::Param(_) => {
-                        let own = caller.as_local().is_some_and(|caller| {
-                            tcx.hir_maybe_body_owned_by(caller).is_some_and(|body| {
-                                body.params.iter().any(|p| p.pat.hir_id == binding)
-                            })
-                        });
-                        return own.then_some(ValueOrigin::Parameter);
+                        let index = caller
+                            .as_local()
+                            .and_then(|caller| tcx.hir_maybe_body_owned_by(caller))
+                            .and_then(|body| {
+                                body.params.iter().position(|p| p.pat.hir_id == binding)
+                            })?;
+                        return Some(ValueOrigin::Parameter(OwnParam {
+                            index,
+                            name: ident.name,
+                            ty,
+                            reassignable,
+                        }));
                     }
-                    Node::LetStmt(local) if local.pat.hir_id == binding => expr = local.init?,
+                    Node::LetStmt(local) if local.pat.hir_id == binding && !reassignable => {
+                        expr = local.init?;
+                    }
                     _ => return None,
                 }
             }
@@ -4931,18 +4968,30 @@ fn function_value_targets<'tcx>(
     cx: &LateContext<'tcx>,
     expr: &'tcx Expr<'tcx>,
     caller: DefId,
-) -> Option<Vec<&'tcx Expr<'tcx>>> {
-    let mut named = Vec::new();
-    collect_targets(cx, expr, caller, &mut named, 0).then_some(named)
+) -> Option<Targets<'tcx>> {
+    let mut targets = Targets {
+        named: Vec::new(),
+        params: Vec::new(),
+    };
+    collect_targets(cx, expr, caller, &mut targets, 0).then_some(targets)
 }
 
-/// Adds the named functions `expr` can be to `named`; `false` if it can be
-/// something the lint can't name. See [`function_value_targets`].
+/// What a function value can be, in the order written (see
+/// [`function_value_targets`]).
+struct Targets<'tcx> {
+    /// Paths to named functions.
+    named: Vec<&'tcx Expr<'tcx>>,
+    /// The caller's own parameters, which its callers answer for.
+    params: Vec<OwnParam<'tcx>>,
+}
+
+/// Adds what `expr` can be to `targets`; `false` if it can be something
+/// the lint can't name. See [`function_value_targets`].
 fn collect_targets<'tcx>(
     cx: &LateContext<'tcx>,
     expr: &'tcx Expr<'tcx>,
     caller: DefId,
-    named: &mut Vec<&'tcx Expr<'tcx>>,
+    targets: &mut Targets<'tcx>,
     depth: usize,
 ) -> bool {
     /// How deeply to follow nested branches, so a long chain can't loop.
@@ -4951,22 +5000,25 @@ fn collect_targets<'tcx>(
         return false;
     }
     let expr = match value_origin(cx, expr, caller) {
-        Some(ValueOrigin::Parameter) => return true,
+        Some(ValueOrigin::Parameter(param)) if !param.reassignable => {
+            targets.params.push(param);
+            return true;
+        }
         Some(ValueOrigin::Other(expr)) => expr,
-        None => return false,
+        Some(ValueOrigin::Parameter(_)) | None => return false,
     };
     let typeck = cx.typeck_results();
     let ty = typeck.expr_ty(expr);
     if ty.is_never() {
         return true;
     }
-    let mut follow = |expr| collect_targets(cx, expr, caller, named, depth + 1);
+    let mut follow = |expr| collect_targets(cx, expr, caller, targets, depth + 1);
     match expr.kind {
         ExprKind::Path(_) => match *ty.kind() {
             ty::FnDef(def_id, _)
                 if matches!(cx.tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) =>
             {
-                named.push(expr);
+                targets.named.push(expr);
                 true
             }
             _ => false,
@@ -4999,6 +5051,61 @@ fn peel_smart_pointers<'tcx>(cx: &LateContext<'tcx>, mut ty: Ty<'tcx>) -> Ty<'tc
             }
             _ => return ty,
         }
+    }
+}
+
+/// Whether a value of type `ty` (with references and smart pointers peeled,
+/// see [`peel_smart_pointers`]) is a function value whose target its type
+/// does not name: a `fn` pointer, a `dyn Fn*`, or a generic parameter or
+/// `impl Trait` bounded by `Fn*`. Called through one of the function's own
+/// parameters, it is a callback (#22).
+fn is_callback_type<'tcx>(cx: &LateContext<'tcx>, ty: Ty<'tcx>) -> bool {
+    let tcx = cx.tcx;
+    let ty = peel_smart_pointers(cx, ty);
+    matches!(ty.kind(), ty::FnPtr(..)) || bounded_by(cx, ty, |trait_id| tcx.is_fn_trait(trait_id))
+}
+
+/// Whether a value of type `ty`, with references and smart pointers
+/// peeled, is a stream whose type the function does not know: a `dyn` or a
+/// generic parameter (`impl Trait` in argument position included) bounded
+/// by `std::io::Read`, `Write`, `BufRead` or `Seek` (see [`is_io_trait`]).
+/// Called through, or handed on, it is checked against the trait's entries,
+/// and the caller is charged where it supplies a concrete one (*A stream the
+/// function is handed*). `fmt::Write`, `fmt::Formatter` and `Hasher` are
+/// not I/O traits, so not streams here.
+fn is_stream_type<'tcx>(cx: &LateContext<'tcx>, ty: Ty<'tcx>) -> bool {
+    let ty = peel_smart_pointers(cx, ty);
+    bounded_by(cx, ty, |trait_id| is_io_trait(cx.tcx, trait_id))
+}
+
+/// Whether `ty` is a `dyn` whose principal trait, or a generic parameter or
+/// opaque type with a bound on a trait, that `is_trait` accepts.
+fn bounded_by<'tcx>(
+    cx: &LateContext<'tcx>,
+    ty: Ty<'tcx>,
+    is_trait: impl Fn(DefId) -> bool,
+) -> bool {
+    let tcx = cx.tcx;
+    match *ty.kind() {
+        ty::Dynamic(predicates, ..) => predicates.principal_def_id().is_some_and(is_trait),
+        ty::Param(_) => cx.param_env.caller_bounds().any(|clause| {
+            clause.as_trait_clause().is_some_and(|bound| {
+                let bound = bound.skip_binder();
+                bound.self_ty() == ty && is_trait(bound.def_id())
+            })
+        }),
+        ty::Alias(
+            _,
+            ty::AliasTy {
+                kind: ty::AliasTyKind::Opaque { def_id },
+                ..
+            },
+        ) => tcx.item_bounds(def_id).skip_binder().iter().any(|clause| {
+            clause
+                .as_trait_clause()
+                .is_some_and(|bound| is_trait(bound.skip_binder().def_id()))
+        }),
+        _ => false,
     }
 }
 

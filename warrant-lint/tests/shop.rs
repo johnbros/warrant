@@ -25,7 +25,10 @@
 //! (`taxed_note`), on a trait impl method that claims more than its trait
 //! method (`mailer::Pager`'s `notify`), on a function a default covers
 //! (`sim::tick`), and on one statement in a closure in one
-//! (`sim::sway_all`).
+//! (`sim::sway_all`). A function that calls through a stream or a callback
+//! it is handed names it on its line (#36): `sim::read_byte` and its
+//! callers, `sim::apply_with`, `store::pricing::each_line_price`; a
+//! `Formatter` or `Hasher` is not named (`sim::Score`'s impls).
 //!
 //! Needs `cargo-dylint` and `dylint-link` on `PATH`.
 

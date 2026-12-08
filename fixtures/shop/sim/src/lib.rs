@@ -63,3 +63,55 @@ pub fn sway_all(times: &[f64]) -> Vec<f64> {
         })
         .collect()
 }
+
+/// Reads one byte of a saved game. The default holds apart from the stream
+/// it is handed: whoever passes a `File` answers for the read. So its line
+/// says ``apart from `r` `` (#36).
+pub fn read_byte(r: &mut impl std::io::Read) -> u8 {
+    let mut byte = [0u8; 1];
+    let _ = r.read_exact(&mut byte);
+    byte[0]
+}
+
+/// Reads a position, handing its stream on to `read_byte`, which counts
+/// as using it.
+pub fn read_pos(source: &mut impl std::io::Read) -> Pos {
+    let high = read_byte(source);
+    let low = read_byte(source);
+    Pos(i64::from(high) << 8 | i64::from(low))
+}
+
+/// A stream in a `mut` parameter, which a `Box<dyn Read>` needs to be read.
+pub fn read_boxed(mut input: Box<dyn std::io::Read>) -> u8 {
+    read_byte(&mut input)
+}
+
+/// Applies `rule`, then `settle`, to a position. The default holds apart
+/// from both, since whoever passes them answers for them; `_unused` is
+/// never called, so it adds nothing: ``apart from `rule`, `settle` ``.
+pub fn apply_with<F: Fn(Pos) -> Pos>(
+    pos: Pos,
+    rule: F,
+    _unused: &dyn Fn(),
+    settle: fn(Pos) -> Pos,
+) -> Pos {
+    settle(rule(pos))
+}
+
+/// A score.
+pub struct Score(pub u32);
+
+/// A hand-written `Display`, covered by the default. The `Formatter` it
+/// writes to is not a stream it is handed, so its line has no `apart from`.
+impl std::fmt::Display for Score {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} points", self.0)
+    }
+}
+
+/// Nor is the `Hasher` a hand-written `Hash` is given.
+impl std::hash::Hash for Score {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u32(self.0);
+    }
+}
