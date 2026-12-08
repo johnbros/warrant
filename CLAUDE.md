@@ -19,9 +19,13 @@ being asked.
 - `warrant-core/`: claim vocabulary and marker encoding. No dependencies. The
   only place the vocabulary is defined.
 - `warrant-macros/`: the `#[warrant(...)]` attribute. Must build on stable.
-- `cargo-warrant/`: the CLI. `cargo warrant diff` (M2a) compares committed snapshots between two revisions; `--consumers` and `check` come in M2b and M2c.
-  Stable, no rustc dependency, a member of the root workspace; the parsing
-  and diff logic it calls live in `warrant-core`.
+- `cargo-warrant/`: the CLI. `cargo warrant diff` (M2a) compares committed
+  snapshots between two revisions; `--consumers` (M2b) runs `cargo dylint`
+  and joins the facts files the lint writes beside each unit's output in
+  `target/` (`warrant-core/src/facts.rs` is the format, `consumers.rs` the
+  join); `check` comes in M2c. Stable, no rustc dependency, a member of the
+  root workspace; the parsing, diff and join logic it calls live in
+  `warrant-core`.
 - `warrant-lint/`: the Dylint library. Its own workspace, on the nightly pinned
   in `warrant-lint/rust-toolchain.toml`.
 - `warrant-lint/ui/`: UI fixtures, each an example target in
@@ -52,6 +56,11 @@ being asked.
   lint to reproduce `fixtures/shop/warrant/*.claims` byte for byte. When a
   fixture's claims change on purpose, the failing test leaves the new files
   in place: read the `git diff` and commit them.
+  `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with
+  the lint: `cargo warrant facts` on the shop must print
+  `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new dump
+  in place, to review and commit the same way), and `diff --consumers` runs on
+  a voiding change to a temporary copy of the shop, never the fixture itself.
 
 ## Commands
 

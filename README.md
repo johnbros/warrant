@@ -384,7 +384,43 @@ Each changed line is listed once, under the most severe class among its changes,
 
 Run it anywhere in the workspace. It reads each revision's files with `git`, from the directory that revision's own `dylint.toml` names (`--dir` overrides it), and builds nothing, so it needs neither the nightly nor `cargo dylint`; the working tree's files are as fresh as your last `cargo dylint` run. It reads the current snapshot format and the one before it (v5, from before the `trait` mark), so a diff across the bump reports nothing. The exit status is 0 when nothing is voided, 1 when something is, and 2 when the diff could not be made (a bad revision, a file it can't read), so it can gate a merge; a deliberate widening is accepted by the reviewer who lets it through.
 
-Which callers a voided claim reaches (`--consumers`) and a check that the committed snapshot is current (`cargo warrant check`) are designed but not built yet ([docs/DESIGN.md](docs/DESIGN.md#milestone-2-contract-diff-design)).
+### Who a voided claim affects
+
+`--consumers` (#49, provisional) also lists, under each voided line, the functions that call it at head and what each of them now relies on. On a copy of `fixtures/shop` with a few more callers of `pricing::quote`, after `quote` starts writing:
+
+```sh
+cargo warrant diff --consumers main                         # runs `cargo dylint --all`
+cargo warrant diff --consumers main -- --path ../warrant-lint # or with these `cargo dylint` arguments
+```
+
+```text
+store (lib)
+  voided:
+    pricing::quote = effects(db_read) -> effects(db_read, db_write)
+      effect added: db_write
+      consumers:
+        app (bin)
+          breaks: quote_and_log = effects(db_read, fs)
+          propagated: quote_with_tax = effects(db_read, db_write)
+          absorbed: quotes::quote_and_save = effects(db_read, db_write)
+          silenced: quotes::quote_quietly = effects(db_read)  # allow(warrant_effects)
+          unclaimed: quotes::quote_twice
+          asserted: quotes::requote = assert(idempotent), effects(db_read, db_write)
+          absorbed: quotes::twice_and_save = effects(db_read, db_write)  (through quotes::quote_twice)
+```
+
+- **propagated**: the caller's own claim is voided in the same diff; its consumers are listed under its own line.
+- **absorbed**: its claims already cover the callee's new ones, so its own callers are unaffected.
+- **asserted**: it asserts a property the callee no longer has (`assert(idempotent)` over a callee that now writes), so the lint passes it and the assertion is now in doubt. Only the diff shows these.
+- **silenced**: an `allow` or `expect` on it covers the new finding.
+- **breaks**: its claims don't cover the callee's; the lint reports it.
+- **unclaimed**: it claims nothing, so nothing checks what it relies on. Its callers are followed in turn, and shown with the chain that reaches them (`through ...`); the callers of a function with claims are not, since the lint checks them against that function's claims.
+
+A trait method's declaration whose claims narrowed lists its implementors instead (`absorbed`, `breaks`, `silenced`, or `inherits` for an impl with no claims of its own). A removed line whose function still exists lost its claim or its coverage, so it is voided and lists its callers.
+
+The callers come from building the working tree, so the head must be the working tree. `cargo warrant` runs `cargo dylint` on the whole workspace (its diagnostics are printed), and reads what warrant-lint found out about each crate (who calls whom) from files it writes beside cargo's output in `target/`; nothing is committed. A crate last checked by another version of the lint is checked again. A crate cargo never got to (because one it depends on failed) is named in a warning, since its callers are missing. `cargo warrant facts` prints that call graph by path, for debugging. Calls in tests and examples, and callers outside the workspace, are not seen.
+
+A check that the committed snapshot is current (`cargo warrant check`) is designed but not built yet ([docs/DESIGN.md](docs/DESIGN.md#milestone-2-contract-diff-design)).
 
 ## Layout
 
@@ -393,7 +429,7 @@ Which callers a voided claim reaches (`--consumers`) and a check that the commit
 | `warrant-core` | claim vocabulary and grammar, the marker format, claims tables, the snapshot format and the contract diff | stable |
 | `warrant-macros` | the `#[warrant(...)]` attribute | stable |
 | `warrant-lint` | the [Dylint](https://github.com/trailofbits/dylint) library that checks claims | pinned nightly |
-| `cargo-warrant` | the command line, `cargo warrant diff` | stable |
+| `cargo-warrant` | the command line, `cargo warrant diff` (`--consumers` runs `cargo dylint`) | stable |
 
 ## Development
 
@@ -406,12 +442,12 @@ cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
 cd warrant-lint && cargo test
 ```
 
-`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status; it needs `git`.
+`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status; it needs `git`. `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with the lint: it checks `cargo warrant facts` on `fixtures/shop/` against `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new one in place, to review with `git diff`), and `cargo warrant diff --consumers` on a voiding change to a temporary copy of the shop.
 
 ## Roadmap
 
 1. **Effects within one crate** (done)
-2. **Contract diff** between two git revisions: which warrants are voided, which consumers are affected (in progress: [`cargo warrant diff`](#contract-diff) works; consumers and `cargo warrant check` are designed in [docs/DESIGN.md](docs/DESIGN.md#milestone-2-contract-diff-design))
+2. **Contract diff** between two git revisions: which warrants are voided, which consumers are affected (in progress: [`cargo warrant diff`](#contract-diff) works, with [`--consumers`](#who-a-voided-claim-affects); `cargo warrant check` is designed in [docs/DESIGN.md](docs/DESIGN.md#milestone-2-contract-diff-design))
 3. Warrant metadata: proven / tested / monitored / asserted per claim, and the risk map of unwarranted claims
 4. Claims that survive serialization, with runtime validators at trust boundaries
 5. Agents open the follow-up PRs on affected consumers
