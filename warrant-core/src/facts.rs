@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v1: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v2: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -40,8 +40,28 @@
 //!   `Deref`, a function passed as a value; and, where the lint computes
 //!   them for a function with claims, the destructors it runs and the impls
 //!   it reaches through generic code.
+//! - `exceeds <impl> <trait method> <entry> <treated> <entry note> <does>...`
+//!   (v2, M2c) for each impl method of the unit with no `#[warrant]` that
+//!   the lint checked quietly against a table entry for its trait method
+//!   and that does not keep to it: the trait method as the table names it,
+//!   the entry's claims, the claims calls to it in its own crate are
+//!   checked against (the entry's less the properties it misses, or
+//!   `(unknown)` when it has an effect the entry does not allow or an
+//!   unknown call), the note saying where the entry comes from, and what it
+//!   does beyond the entry, each completing "it ...", in the order found.
+//! - `vouched <caller> <held> <claims> <impl> <used> <via>` (v2, M2c) for
+//!   each place a function with claims took a table entry's word for an
+//!   impl method with no `#[warrant]` of a workspace crate, its own or
+//!   another: `held` says how the caller holds its claims (`declared`,
+//!   `default`, `trait <trait method>` for an impl held to its trait
+//!   method's declared contract, `quiet <trait method>` for an impl checked
+//!   quietly against a table entry), `claims` are what its body is checked
+//!   against, `used` the claims the check took for the impl, and `via` what
+//!   the caller does, completing "`caller` ...".
 //! - `snapshot <line>`, once per line of the unit's rendered claims
 //!   snapshot, in order; none when the unit has no snapshot file.
+//!
+//! Claims that are empty are written `(none)`.
 //!
 //! The text depends only on the facts: no spans, timestamps or absolute
 //! paths, and [`Facts::render`] sorts what it is given.
@@ -52,7 +72,7 @@ use crate::{Claims, Marks};
 
 /// The version in a facts file's first line. A reader rejects any other,
 /// and `cargo-warrant` rechecks a unit whose facts carry another.
-pub const FACTS_VERSION: u32 = 1;
+pub const FACTS_VERSION: u32 = 2;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -103,6 +123,90 @@ pub struct ImplOf {
     pub inherits: bool,
 }
 
+/// A local impl method with no `#[warrant]` that does more than the table's
+/// entry for its trait method (M2c): what its own crate's check found when
+/// it checked the body quietly against the entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exceeds {
+    /// The impl method.
+    pub impl_fn: DefHash,
+    /// The trait method, as the table names it (`std::iter::Iterator::next`).
+    pub trait_fn: String,
+    /// The entry's claims, without assertions: what the body was checked
+    /// against.
+    pub entry: Claims,
+    /// What calls to the impl in its own crate are checked against: the
+    /// entry's claims less the properties the body misses, or `None`
+    /// (unknown) if it has an effect the entry does not allow or calls
+    /// something unknown.
+    pub treated: Option<Claims>,
+    /// Where the entry comes from, as the lint's notes say it.
+    pub entry_note: String,
+    /// What the body does beyond the entry, each completing "it ...": "calls
+    /// `std::time::Instant::now`, which has effect `clock`".
+    pub does: Vec<String>,
+}
+
+/// How a function with claims holds them, as [`Vouched::held`] says.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Held {
+    /// Its own `#[warrant]`.
+    Declared,
+    /// A default from `[warrant_lint.default]` that covers it.
+    Default,
+    /// An impl method with no claims of its own, held to its trait method's
+    /// declared contract, named here.
+    Trait(String),
+    /// An impl method with no claims of its own, checked quietly against the
+    /// table's entry for its trait method, named here.
+    Quiet(String),
+}
+
+impl fmt::Display for Held {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Held::Declared => f.write_str("declared"),
+            Held::Default => f.write_str("default"),
+            Held::Trait(name) => write!(f, "trait {name}"),
+            Held::Quiet(name) => write!(f, "quiet {name}"),
+        }
+    }
+}
+
+impl Held {
+    fn parse(text: &str) -> Option<Held> {
+        match text {
+            "declared" => Some(Held::Declared),
+            "default" => Some(Held::Default),
+            _ => match text.split_once(' ')? {
+                ("trait", name) if !name.is_empty() => Some(Held::Trait(name.to_owned())),
+                ("quiet", name) if !name.is_empty() => Some(Held::Quiet(name.to_owned())),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// A place where a function with claims took a table entry's word for an
+/// impl method with no `#[warrant]` in the workspace (M2c).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Vouched {
+    /// The function, in this unit.
+    pub caller: DefHash,
+    /// How it holds its claims.
+    pub held: Held,
+    /// What its body is checked against.
+    pub claims: Claims,
+    /// The impl method, in this unit or another workspace crate's.
+    pub impl_fn: DefHash,
+    /// The claims the check took for it.
+    pub used: Claims,
+    /// What the caller does, completing "`caller` ...": "calls
+    /// `std::iter::Iterator::count`, which may call
+    /// `<store::ticks::Ticks as std::iter::Iterator>::next`".
+    pub via: String,
+}
+
 /// What the lint knows about one compiled unit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -118,6 +222,12 @@ pub struct Facts {
     pub impls: Vec<ImplOf>,
     /// `(caller, callee)`.
     pub calls: Vec<(DefHash, DefHash)>,
+    /// Each local impl method with no `#[warrant]` that does more than the
+    /// table's entry for its trait method.
+    pub exceeds: Vec<Exceeds>,
+    /// Each place a function with claims took a table entry's word for an
+    /// impl method with no `#[warrant]` in the workspace.
+    pub vouched: Vec<Vouched>,
     /// The unit's rendered claims snapshot, `None` if it has none (its file
     /// would be removed).
     pub snapshot: Option<String>,
@@ -202,6 +312,51 @@ impl Facts {
         for (caller, callee) in calls {
             text.push_str(&format!("call\t{caller}\t{callee}\n"));
         }
+        let mut records: Vec<String> = self
+            .exceeds
+            .iter()
+            .map(|exceeds| {
+                let mut record = format!(
+                    "exceeds\t{}\t{}\t{}\t{}\t{}",
+                    exceeds.impl_fn,
+                    exceeds.trait_fn,
+                    claims_field(&exceeds.entry),
+                    exceeds
+                        .treated
+                        .as_ref()
+                        .map_or_else(|| UNKNOWN.to_owned(), claims_field),
+                    exceeds.entry_note
+                );
+                for does in &exceeds.does {
+                    record.push('\t');
+                    record.push_str(does);
+                }
+                record
+            })
+            .collect();
+        records.sort();
+        records.dedup();
+        let mut vouched: Vec<String> = self
+            .vouched
+            .iter()
+            .map(|vouched| {
+                format!(
+                    "vouched\t{}\t{}\t{}\t{}\t{}\t{}",
+                    vouched.caller,
+                    vouched.held,
+                    claims_field(&vouched.claims),
+                    vouched.impl_fn,
+                    claims_field(&vouched.used),
+                    vouched.via
+                )
+            })
+            .collect();
+        vouched.sort();
+        vouched.dedup();
+        for record in records.into_iter().chain(vouched) {
+            text.push_str(&record);
+            text.push('\n');
+        }
         if let Some(snapshot) = &self.snapshot {
             for line in snapshot.lines() {
                 text.push_str("snapshot\t");
@@ -250,6 +405,37 @@ impl Facts {
                     })
                 }
                 ["call", caller, callee] => facts.calls.push((hash(caller)?, hash(callee)?)),
+                [
+                    "exceeds",
+                    impl_fn,
+                    trait_fn,
+                    entry,
+                    treated,
+                    entry_note,
+                    ref does @ ..,
+                ] if !trait_fn.is_empty() && !entry_note.is_empty() => {
+                    facts.exceeds.push(Exceeds {
+                        impl_fn: hash(impl_fn)?,
+                        trait_fn: trait_fn.to_owned(),
+                        entry: parse_claims(entry).ok_or_else(bad)?,
+                        treated: match treated {
+                            UNKNOWN => None,
+                            claims => Some(parse_claims(claims).ok_or_else(bad)?),
+                        },
+                        entry_note: entry_note.to_owned(),
+                        does: does.iter().map(|does| (*does).to_owned()).collect(),
+                    })
+                }
+                ["vouched", caller, held, claims, impl_fn, used, via] if !via.is_empty() => {
+                    facts.vouched.push(Vouched {
+                        caller: hash(caller)?,
+                        held: Held::parse(held).ok_or_else(bad)?,
+                        claims: parse_claims(claims).ok_or_else(bad)?,
+                        impl_fn: hash(impl_fn)?,
+                        used: parse_claims(used).ok_or_else(bad)?,
+                        via: via.to_owned(),
+                    })
+                }
                 _ => match line.strip_prefix("snapshot\t") {
                     Some(rest) => {
                         let text = snapshot.get_or_insert_with(String::new);
@@ -265,7 +451,31 @@ impl Facts {
     }
 }
 
-/// Reads ``# warrant facts v1: crate `store` (lib), warrant-lint 0.0.0``.
+/// How a field holds claims that may be unknown.
+const UNKNOWN: &str = "(unknown)";
+
+/// How a field holds empty claims, which `Claims::parse` does not read.
+const NO_CLAIMS: &str = "(none)";
+
+/// Claims as a field: their text, or [`NO_CLAIMS`].
+fn claims_field(claims: &Claims) -> String {
+    if *claims == Claims::default() {
+        NO_CLAIMS.to_owned()
+    } else {
+        claims.to_string()
+    }
+}
+
+/// Reads a field [`claims_field`] wrote.
+fn parse_claims(field: &str) -> Option<Claims> {
+    if field == NO_CLAIMS {
+        Some(Claims::default())
+    } else {
+        Claims::parse(field).ok()
+    }
+}
+
+/// Reads ``# warrant facts v2: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -334,6 +544,36 @@ mod tests {
                 inherits: true,
             }],
             calls: vec![(h(2), h(1)), (h(1), h(2)), (h(2), h(1))],
+            exceeds: vec![Exceeds {
+                impl_fn: h(5),
+                trait_fn: "std::iter::Iterator::next".to_owned(),
+                entry: Claims::parse("pure, deterministic").unwrap(),
+                treated: None,
+                entry_note: "the claims on `std::iter::Iterator::next` come from the table"
+                    .to_owned(),
+                does: vec![
+                    "calls `std::time::Instant::now`, which has effect `clock`".to_owned(),
+                    "calls `f`, whose claims are unknown".to_owned(),
+                ],
+            }],
+            vouched: vec![
+                Vouched {
+                    caller: h(2),
+                    held: Held::Quiet("std::clone::Clone::clone".to_owned()),
+                    claims: Claims::parse("deterministic").unwrap(),
+                    impl_fn: h(5),
+                    used: Claims::default(),
+                    via: "calls `<T as std::iter::Iterator>::next`".to_owned(),
+                },
+                Vouched {
+                    caller: h(1),
+                    held: Held::Declared,
+                    claims: Claims::parse("pure").unwrap(),
+                    impl_fn: h(5),
+                    used: Claims::parse("pure, deterministic").unwrap(),
+                    via: "calls `<T as std::iter::Iterator>::next`".to_owned(),
+                },
+            ],
             snapshot: Some(
                 "# header\norders::Notifier::notify = effects(network)  # trait\n".into(),
             ),
@@ -345,13 +585,16 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v1: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v2: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
              impl\t00000000000000000000000000000004\t00000000000000000000000000000003\tinherits\n\
              call\t00000000000000000000000000000001\t00000000000000000000000000000002\n\
              call\t00000000000000000000000000000002\t00000000000000000000000000000001\n\
+             exceeds\t00000000000000000000000000000005\tstd::iter::Iterator::next\tdeterministic, pure\t(unknown)\tthe claims on `std::iter::Iterator::next` come from the table\tcalls `std::time::Instant::now`, which has effect `clock`\tcalls `f`, whose claims are unknown\n\
+             vouched\t00000000000000000000000000000001\tdeclared\tpure\t00000000000000000000000000000005\tdeterministic, pure\tcalls `<T as std::iter::Iterator>::next`\n\
+             vouched\t00000000000000000000000000000002\tquiet std::clone::Clone::clone\tdeterministic\t00000000000000000000000000000005\t(none)\tcalls `<T as std::iter::Iterator>::next`\n\
              snapshot\t# header\n\
              snapshot\torders::Notifier::notify = effects(network)  # trait\n"
         );
@@ -359,6 +602,9 @@ mod tests {
         assert_eq!(read.render(), text);
         assert_eq!(read.functions.len(), 3);
         assert_eq!(read.calls.len(), 2);
+        assert_eq!(read.exceeds, sample().exceeds);
+        assert_eq!(read.vouched.len(), 2);
+        assert!(read.vouched.contains(&sample().vouched[0]));
         assert_eq!(read.snapshot_file(), "store.lib.claims");
         assert_eq!(read.snapshot, sample().snapshot);
     }
@@ -374,7 +620,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v1: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v2: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -391,10 +637,10 @@ mod tests {
             Err(FactsError::Version(0))
         );
         assert_eq!(
-            Facts::parse("# warrant facts v2: anything\n"),
-            Err(FactsError::Version(2))
+            Facts::parse("# warrant facts v3: anything\n"),
+            Err(FactsError::Version(3))
         );
-        let header = "# warrant facts v1: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v2: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -402,6 +648,12 @@ mod tests {
             "fn\t00000000000000000000000000000001\tf\tpure\tnot marks",
             "impl\t00000000000000000000000000000001",
             "call\t00000000000000000000000000000001\tx",
+            "exceeds\t00000000000000000000000000000001\tT::m\tpure\tpure",
+            "exceeds\t00000000000000000000000000000001\tT::m\tnot claims\tpure\tnote",
+            "vouched\t00000000000000000000000000000001\tdeclared\tpure\t\
+             00000000000000000000000000000002\tpure",
+            "vouched\t00000000000000000000000000000001\tquiet\tpure\t\
+             00000000000000000000000000000002\tpure\tcalls `x`",
             "other",
         ] {
             assert_eq!(
@@ -411,8 +663,8 @@ mod tests {
             );
         }
         assert_eq!(
-            FactsError::Version(2).to_string(),
-            "line 1: the facts are format v2, and this reader reads v1"
+            FactsError::Version(1).to_string(),
+            "line 1: the facts are format v1, and this reader reads v2"
         );
     }
 }

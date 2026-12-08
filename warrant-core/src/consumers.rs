@@ -135,8 +135,10 @@ impl Graph {
 
     /// The joined graph printed by paths, never hashes, which depend on the
     /// machine: one section per unit, by heading, with its functions (and
-    /// their lines), its impl methods' trait methods, its calls, and the
-    /// length of its snapshot. A function in another unit is followed by
+    /// their lines), its impl methods' trait methods, its calls, its impls
+    /// that do more than their table entries, the places it took an entry's
+    /// word for an impl in the workspace (M2c), and the length of its
+    /// snapshot. A function in another unit is followed by
     /// ` in <crate>`. Units whose sections print the same (a proc-macro
     /// crate checked and built) are printed once.
     pub fn dump(&self) -> String {
@@ -171,10 +173,37 @@ impl Graph {
         for (caller, callee) in &unit.calls {
             lines.push(format!("call {} -> {}", name(caller), name(callee)));
         }
-        // `fn` before `impl` before `call`, then by text.
+        for exceeds in &unit.exceeds {
+            let treated = exceeds
+                .treated
+                .as_ref()
+                .map_or_else(|| "unknown".to_owned(), |claims| format!("`{claims}`"));
+            let mut line = format!(
+                "exceeds {} of {} = {}, treated as {treated}",
+                name(&exceeds.impl_fn),
+                exceeds.trait_fn,
+                exceeds.entry
+            );
+            for does in &exceeds.does {
+                line.push_str(&format!("; it {does}"));
+            }
+            lines.push(line);
+        }
+        for vouched in &unit.vouched {
+            lines.push(format!(
+                "vouched {} ({}: {}) -> {}, taken as {}: {}",
+                name(&vouched.caller),
+                vouched.held,
+                vouched.claims,
+                name(&vouched.impl_fn),
+                vouched.used,
+                vouched.via
+            ));
+        }
+        // `fn`, `impl`, `call`, `exceeds`, `vouched`, then by text.
         lines.sort_by(|a, b| {
             let rank = |line: &str| {
-                ["fn ", "impl ", "call "]
+                ["fn ", "impl ", "call ", "exceeds ", "vouched "]
                     .iter()
                     .position(|prefix| line.starts_with(prefix))
             };
@@ -727,6 +756,7 @@ mod tests {
                 .map(|&(a, b)| (DefHash(a), DefHash(b)))
                 .collect(),
             snapshot: None,
+            ..Facts::default()
         }
     }
 
@@ -1005,12 +1035,28 @@ sim (lib)
             &[(1, 2)],
         );
         store.snapshot = Some("# header\nquote = effects(db_read)\n".to_owned());
-        let app = unit(
+        store.exceeds.push(crate::facts::Exceeds {
+            impl_fn: DefHash(2),
+            trait_fn: "std::iter::Iterator::next".to_owned(),
+            entry: Claims::parse("pure, deterministic").unwrap(),
+            treated: None,
+            entry_note: "the table".to_owned(),
+            does: vec!["calls `now`, which has effect `clock`".to_owned()],
+        });
+        let mut app = unit(
             "app.bin",
             &[(10, "<X as store::T>::m", ""), (11, "main", "")],
             &[(10, 3, false)],
             &[(11, 1), (11, 10)],
         );
+        app.vouched.push(crate::facts::Vouched {
+            caller: DefHash(11),
+            held: crate::facts::Held::Declared,
+            claims: Claims::parse("pure").unwrap(),
+            impl_fn: DefHash(2),
+            used: Claims::parse("pure, deterministic").unwrap(),
+            via: "calls `<store::Y as std::iter::Iterator>::next`".to_owned(),
+        });
         let graph = Graph::new([store.clone(), app, store]);
         assert_eq!(
             graph.dump(),
@@ -1021,11 +1067,13 @@ app (bin)
   impl <X as store::T>::m of (a function in no unit)
   call main -> <X as store::T>::m
   call main -> quote in store
+  vouched main (declared: pure) -> helper in store, taken as deterministic, pure: calls `<store::Y as std::iter::Iterator>::next`
   snapshot: none
 store (lib)
   fn helper
   fn quote = effects(db_read)
   call quote -> helper
+  exceeds helper of std::iter::Iterator::next = deterministic, pure, treated as unknown; it calls `now`, which has effect `clock`
   snapshot: 2 lines
 "
         );

@@ -21,7 +21,10 @@
 //! - The facts file the lint writes for each compiled unit (functions, call
 //!   edges, impl relations), which `cargo warrant diff --consumers` joins
 //!   across the workspace: [`facts`].
+//! - What `cargo warrant check` reports from the facts: impls vouched for
+//!   beyond what they do, and a stale snapshot: [`check`].
 
+pub mod check;
 pub mod consumers;
 mod defaults;
 pub mod diff;

@@ -1,0 +1,844 @@
+//! What `cargo warrant check` reports (Milestone 2, M2c, #50,
+//! provisional), from every unit's [`Facts`]: the cross-crate join that
+//! closes #34's soundness hole ([`vouched_beyond`]), and the freshness of the
+//! committed claims snapshot ([`freshness`]). Both are pure functions of the
+//! facts and the files, and their output is sorted, so it is deterministic.
+//!
+//! **The join.** Only markers cross crates, so a function with claims that
+//! reaches an impl method with no `#[warrant]` in another workspace crate
+//! takes the table's entry for the impl's trait method as given, and that
+//! crate's own check of the impl's body, which found that it does more, is
+//! never seen. Each crate's facts record both halves: `exceeds`, an impl its
+//! check found does more than the entry, and `vouched`, a place a function
+//! with claims took an entry's word for an impl. A match is what the lint
+//! would have reported had the impl been in the caller's crate, and is an
+//! error.
+//!
+//! An impl that keeps to its entry only because it takes the entry's word
+//! for another impl (a wrapper whose `next` calls another crate's `next`)
+//! is recorded by its own crate's quiet check as `vouched` too, with
+//! [`Held::Quiet`]; the join follows those to a fixed point, so the wrapper
+//! counts as doing what what it calls does, and the error shows the chain.
+//!
+//! A place is reported only where the impl does more than the check
+//! assumed and than the caller's claims allow: a caller the lint already
+//! reported for the claims it assumed is not reported again.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use crate::facts::{DefHash, Exceeds, Facts, Held, Vouched};
+use crate::{Claims, Effect, Excess, Property};
+
+/// One error `check` reports, rendered like the lint's diagnostics, with no
+/// span: `error: <message>`, then `  = note: ...` and `  = help: ...` lines.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Diagnostic {
+    /// What is wrong, after `error: `.
+    pub message: String,
+    /// Each `  = note: ` line.
+    pub notes: Vec<String>,
+    /// Each `  = help: ` line.
+    pub helps: Vec<String>,
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "error: {}", self.message)?;
+        for note in &self.notes {
+            writeln!(f, "  = note: {note}")?;
+        }
+        for help in &self.helps {
+            writeln!(f, "  = help: {help}")?;
+        }
+        Ok(())
+    }
+}
+
+/// A function as the facts name it.
+struct Node<'a> {
+    crate_name: &'a str,
+    path: &'a str,
+}
+
+/// What calls to an impl method that does more than its entry are checked
+/// against once every crate's findings are joined, and why.
+#[derive(Clone)]
+struct Effective<'a> {
+    /// The claims, or `None` for unknown.
+    treated: Option<Claims>,
+    /// What its own crate's check found, if it found it does more.
+    own: Option<&'a Exceeds>,
+    /// The last place in its body that made it worse once joined: its
+    /// crate's check took an entry's word for another impl, which does
+    /// more.
+    cause: Option<&'a Vouched>,
+}
+
+/// The places where a function with claims took a table entry's word for
+/// an impl method with no `#[warrant]` that, by its own crate's check (or,
+/// through the impls it relies on, other crates'), does more than the
+/// caller's claims allow. Sorted by the caller's unit, the caller and the
+/// impl; one diagnostic per place.
+pub fn vouched_beyond(units: &[Facts]) -> Vec<Diagnostic> {
+    let mut nodes: BTreeMap<DefHash, Node<'_>> = BTreeMap::new();
+    let mut effective: BTreeMap<DefHash, Effective<'_>> = BTreeMap::new();
+    for unit in units {
+        for function in &unit.functions {
+            nodes.entry(function.hash).or_insert_with(|| Node {
+                crate_name: &unit.crate_name,
+                path: &function.path,
+            });
+        }
+        for exceeds in &unit.exceeds {
+            effective
+                .entry(exceeds.impl_fn)
+                .or_insert_with(|| Effective {
+                    treated: exceeds.treated.clone(),
+                    own: Some(exceeds),
+                    cause: None,
+                });
+        }
+    }
+
+    // Impls checked quietly that took an entry's word for an impl that does
+    // more do more themselves, until nothing changes. Each step only makes
+    // claims weaker, so this ends.
+    let mut quiet: Vec<&Vouched> = units
+        .iter()
+        .flat_map(|unit| &unit.vouched)
+        .filter(|vouched| matches!(vouched.held, Held::Quiet(_)))
+        .collect();
+    quiet.sort_by(|a, b| (a.caller, a.impl_fn, &a.via).cmp(&(b.caller, b.impl_fn, &b.via)));
+    quiet.dedup();
+    loop {
+        let mut changed = false;
+        for &vouched in &quiet {
+            if vouched.caller == vouched.impl_fn {
+                continue;
+            }
+            let Some(reached) = effective.get(&vouched.impl_fn) else {
+                continue;
+            };
+            let current = effective
+                .get(&vouched.caller)
+                .map_or_else(|| Some(vouched.claims.clone()), |e| e.treated.clone());
+            let worse = weaken(current.clone(), reached.treated.as_ref(), &vouched.claims);
+            if worse != current {
+                let own = effective.get(&vouched.caller).and_then(|e| e.own);
+                effective.insert(
+                    vouched.caller,
+                    Effective {
+                        treated: worse,
+                        own,
+                        cause: Some(vouched),
+                    },
+                );
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut found: Vec<(String, String, String, Diagnostic)> = Vec::new();
+    for unit in units {
+        let heading = format!("{} ({})", unit.crate_name, unit.kind);
+        for vouched in &unit.vouched {
+            if matches!(vouched.held, Held::Quiet(_)) {
+                continue;
+            }
+            let Some(reached) = effective.get(&vouched.impl_fn) else {
+                continue;
+            };
+            // The lint already reports what goes beyond the claims it used.
+            if !vouched.used.excess_in_body_of(&vouched.claims).is_empty() {
+                continue;
+            }
+            let excess = match &reached.treated {
+                Some(claims) => {
+                    let excess = claims.excess_in_body_of(&vouched.claims);
+                    if excess.is_empty() {
+                        continue;
+                    }
+                    Some(excess)
+                }
+                None => None,
+            };
+            let caller = nodes
+                .get(&vouched.caller)
+                .map_or("(a function in no unit)", |node| node.path);
+            let diagnostic = report(&nodes, &effective, &heading, caller, vouched, excess);
+            found.push((
+                heading.clone(),
+                caller.to_owned(),
+                vouched.via.clone(),
+                diagnostic,
+            ));
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+        .into_iter()
+        .map(|(_, _, _, diagnostic)| diagnostic)
+        .collect()
+}
+
+/// The claims an impl checked quietly against `bound` (its entry's,
+/// without assertions) is left with, `current` so far, once it is known
+/// that something its body took the entry's word for has `reached`:
+/// unknown if that has an effect `bound` does not allow, or is unknown;
+/// otherwise `current` less the properties `reached` does not keep.
+fn weaken(current: Option<Claims>, reached: Option<&Claims>, bound: &Claims) -> Option<Claims> {
+    let mut current = current?;
+    let excess = reached?.excess_in_body_of(bound);
+    if !excess.effects.is_empty() {
+        return None;
+    }
+    if excess.nondeterministic {
+        current.properties.remove(&Property::Deterministic);
+    }
+    if !excess.retry_hazards.is_empty() {
+        current.properties.remove(&Property::Idempotent);
+    }
+    Some(current)
+}
+
+/// The diagnostic for one place: `excess` is what the impl's joined claims
+/// allow beyond the caller's, `None` if they are unknown.
+fn report(
+    nodes: &BTreeMap<DefHash, Node<'_>>,
+    effective: &BTreeMap<DefHash, Effective<'_>>,
+    heading: &str,
+    caller: &str,
+    vouched: &Vouched,
+    excess: Option<Excess>,
+) -> Diagnostic {
+    let via = &vouched.via;
+    let claims = &vouched.claims;
+    let message = match &excess {
+        None => {
+            let checked = claims.checked_properties();
+            if checked.is_empty() {
+                format!(
+                    "`{caller}` {via}, whose claims are unknown, so the claim `{claims}` {} is \
+                     not fully checked",
+                    claim_owner(&vouched.held, caller)
+                )
+            } else {
+                let names: Vec<String> = checked.iter().map(|p| format!("`{p}`")).collect();
+                format!(
+                    "`{caller}` {} but {via}, whose claims are unknown",
+                    caller_is(&vouched.held, &names.join(" and "))
+                )
+            }
+        }
+        Some(excess) if !excess.effects.is_empty() => format!(
+            "`{caller}` {via}, which has {} that {}",
+            list_effects(&excess.effects),
+            caller_lacks(&vouched.held, caller)
+        ),
+        Some(excess) => {
+            let property = if excess.nondeterministic {
+                Property::Deterministic
+            } else {
+                Property::Idempotent
+            };
+            format!(
+                "`{caller}` {} but {via}, which is not",
+                caller_is(&vouched.held, &format!("`{property}`"))
+            )
+        }
+    };
+
+    let mut notes = Vec::new();
+    let mut root: Option<&Node<'_>> = None;
+    let mut seen: BTreeSet<DefHash> = BTreeSet::new();
+    let mut at = vouched.impl_fn;
+    while seen.insert(at) {
+        let Some(step) = effective.get(&at) else {
+            break;
+        };
+        let node = nodes.get(&at);
+        let (crate_name, path) = node.map_or(("(no unit)", "(a function in no unit)"), |node| {
+            (node.crate_name, node.path)
+        });
+        root = node.or(root);
+        if let Some(cause) = step.cause {
+            let trait_fn = match &cause.held {
+                Held::Quiet(trait_fn) => trait_fn.as_str(),
+                _ => "its trait method",
+            };
+            notes.push(format!(
+                "in `{crate_name}`, `{path}` has no `#[warrant]` claim, and was checked against the \
+                 claims the table gives `{trait_fn}`, `{}`, taking the table's word for what it \
+                 calls: it {}",
+                cause.claims, cause.via
+            ));
+            at = cause.impl_fn;
+            continue;
+        }
+        let Some(own) = step.own else {
+            break;
+        };
+        notes.push(format!(
+            "in `{crate_name}`, `{path}` has no `#[warrant]` claim, and does more than the claims \
+             the table gives `{}`, `{}`",
+            own.trait_fn, own.entry
+        ));
+        const SHOWN: usize = 3;
+        for does in own.does.iter().take(SHOWN) {
+            notes.push(format!("it {does}"));
+        }
+        if own.does.len() > SHOWN {
+            notes.push(format!(
+                "and {} more calls that do not keep to them",
+                own.does.len() - SHOWN
+            ));
+        }
+        notes.push(own.entry_note.clone());
+        break;
+    }
+    let treated = match effective.get(&vouched.impl_fn).map(|e| &e.treated) {
+        Some(Some(claims)) => format!("are checked as if it claimed `{claims}`"),
+        _ => "are told its claims are unknown".to_owned(),
+    };
+    notes.push(format!(
+        "only markers cross crates, so the check of `{heading}` took the table's claims for it, \
+         `{}`; joined with what each crate's check found, calls to it {treated}",
+        vouched.used
+    ));
+    let mut helps = Vec::new();
+    if let Some(root) = root {
+        helps.push(format!(
+            "declare what `{}` does with `#[warrant(...)]` in `{}`; code that calls it is then \
+             checked against that",
+            root.path, root.crate_name
+        ));
+    }
+    Diagnostic {
+        message,
+        notes,
+        helps,
+    }
+}
+
+/// "is declared `pure`", as the lint says it of a caller held the way
+/// `held` says.
+fn caller_is(held: &Held, properties: &str) -> String {
+    match held {
+        Held::Declared | Held::Quiet(_) => format!("is declared {properties}"),
+        Held::Default => format!("is held to {properties} by default"),
+        Held::Trait(trait_fn) => format!("implements `{trait_fn}`, which is {properties},"),
+    }
+}
+
+/// Whose claim is not fully checked, completing "the claim `effects(fs)`
+/// ...".
+fn claim_owner(held: &Held, caller: &str) -> String {
+    match held {
+        Held::Declared | Held::Quiet(_) => format!("on `{caller}`"),
+        Held::Default => "it has by default".to_owned(),
+        Held::Trait(trait_fn) => format!("it inherits from `{trait_fn}`"),
+    }
+}
+
+/// Who does not allow an effect, completing "has effect `fs` that ...".
+fn caller_lacks(held: &Held, caller: &str) -> String {
+    match held {
+        Held::Default => format!("the default claim on `{caller}` does not include"),
+        Held::Trait(trait_fn) => {
+            format!("`{trait_fn}`, the trait method it implements, does not declare")
+        }
+        Held::Declared | Held::Quiet(_) => format!("`{caller}` does not declare"),
+    }
+}
+
+/// "effect `fs`", "effects `fs`, `network`".
+fn list_effects(effects: &[Effect]) -> String {
+    let names: Vec<String> = effects.iter().map(|e| format!("`{e}`")).collect();
+    let noun = if effects.len() == 1 {
+        "effect"
+    } else {
+        "effects"
+    };
+    format!("{noun} {}", names.join(", "))
+}
+
+/// The committed claims snapshot against what the lint computed for each
+/// unit of this run: a file that differs (edited by hand, or not committed
+/// after a change), one that is missing, one there for a unit that claims
+/// nothing, and an orphan, a file no unit produced (a crate or binary
+/// removed or renamed). `dir` is the snapshot directory, relative to the
+/// workspace root; `before` its files, `(name, text)`, as they were before
+/// the run, which is what is compared, and `after` as the run left them,
+/// for the help (the lint rewrites a unit's file when cargo checks it
+/// again). Files of targets the run did not check (`unchecked`, as file
+/// names) are neither compared nor orphans. Sorted by file name.
+pub fn freshness(
+    units: &[Facts],
+    dir: &str,
+    before: &[(String, String)],
+    after: &[(String, String)],
+    unchecked: &[String],
+) -> Vec<Diagnostic> {
+    // A unit's snapshot, by file: a proc-macro crate is two units with the
+    // same file and the same text.
+    let mut expected: BTreeMap<String, (String, Option<&str>)> = BTreeMap::new();
+    for unit in units {
+        expected.entry(unit.snapshot_file()).or_insert_with(|| {
+            (
+                format!("{} ({})", unit.crate_name, unit.kind),
+                unit.snapshot.as_deref(),
+            )
+        });
+    }
+    let text_in = |files: &[(String, String)], name: &str| {
+        files
+            .iter()
+            .find(|(file, _)| file == name)
+            .map(|(_, text)| text.clone())
+    };
+    let mut names: BTreeSet<&str> = expected.keys().map(String::as_str).collect();
+    names.extend(before.iter().map(|(name, _)| name.as_str()));
+    let mut found = Vec::new();
+    for name in names {
+        let path = format!("{dir}/{name}");
+        let was = text_in(before, name);
+        let now = text_in(after, name);
+        let Some((heading, computed)) = expected.get(name) else {
+            if unchecked.iter().any(|file| file == name) {
+                continue;
+            }
+            found.push(Diagnostic {
+                message: format!("`{path}` belongs to no crate checked in this run"),
+                notes: vec![
+                    "a crate or binary removed from the workspace, or renamed, leaves its file \
+                     behind; warrant-lint never removes it"
+                        .to_owned(),
+                ],
+                helps: vec![format!("delete `{path}`, and commit that")],
+            });
+            continue;
+        };
+        let computed = computed.map(str::to_owned);
+        if was == computed {
+            continue;
+        }
+        let rewritten = now == computed;
+        let (message, notes) = match (&was, &computed) {
+            (None, _) => (
+                format!(
+                    "`{path}` is missing: warrant-lint computed a claims snapshot for `{heading}`"
+                ),
+                Vec::new(),
+            ),
+            (Some(_), None) => (
+                format!(
+                    "`{path}` should not exist: `{heading}` claims nothing, so warrant-lint writes \
+                     no claims snapshot for it"
+                ),
+                Vec::new(),
+            ),
+            (Some(was), Some(computed)) => (
+                format!("`{path}` is not what warrant-lint computed for `{heading}`"),
+                vec![first_difference(was, computed)],
+            ),
+        };
+        let help = match (rewritten, &computed) {
+            (true, Some(_)) => format!(
+                "warrant-lint wrote it again in this run: review the change, and commit `{path}`"
+            ),
+            (true, None) => {
+                format!("warrant-lint removed it in this run: commit the removal of `{path}`")
+            }
+            (false, computed) => format!(
+                "warrant-lint {} it when cargo checks `{heading}` again, which it did not in \
+                 this run; restore the committed file, or change a source file of the crate and \
+                 run again",
+                if computed.is_some() {
+                    "writes"
+                } else {
+                    "removes"
+                }
+            ),
+        };
+        found.push(Diagnostic {
+            message,
+            notes,
+            helps: vec![help],
+        });
+    }
+    found
+}
+
+/// Where two texts first differ, by line, as a note.
+fn first_difference(file: &str, computed: &str) -> String {
+    let mut file_lines = file.lines();
+    let mut computed_lines = computed.lines();
+    let mut number = 1;
+    loop {
+        match (file_lines.next(), computed_lines.next()) {
+            (Some(a), Some(b)) if a == b => number += 1,
+            (Some(a), Some(b)) => {
+                return format!(
+                    "line {number} is `{a}` in the file, and warrant-lint computed `{b}`"
+                );
+            }
+            (Some(a), None) => {
+                return format!(
+                    "line {number} is `{a}` in the file, and warrant-lint computed no more lines"
+                );
+            }
+            (None, Some(b)) => {
+                return format!(
+                    "the file ends before line {number}, which warrant-lint computed as `{b}`"
+                );
+            }
+            (None, None) => {
+                return "the lines are the same, but not the line endings".to_owned();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facts::Function;
+
+    fn claims(text: &str) -> Claims {
+        Claims::parse(text).unwrap()
+    }
+
+    fn unit(name: &str, functions: &[(u128, &str)]) -> Facts {
+        let (crate_name, kind) = name.split_once('.').unwrap();
+        Facts {
+            lint_version: "0.0.0".to_owned(),
+            crate_name: crate_name.to_owned(),
+            kind: kind.to_owned(),
+            functions: functions
+                .iter()
+                .map(|&(n, path)| Function {
+                    hash: DefHash(n),
+                    path: path.to_owned(),
+                    line: None,
+                })
+                .collect(),
+            ..Facts::default()
+        }
+    }
+
+    const NEXT: &str = "std::iter::Iterator::next";
+    const NOTE: &str = "the claims on `std::iter::Iterator::next` come from the table";
+
+    fn exceeds(impl_fn: u128, treated: Option<&str>, does: &[&str]) -> Exceeds {
+        Exceeds {
+            impl_fn: DefHash(impl_fn),
+            trait_fn: NEXT.to_owned(),
+            entry: claims("pure, deterministic"),
+            treated: treated.map(claims),
+            entry_note: NOTE.to_owned(),
+            does: does.iter().map(|d| (*d).to_owned()).collect(),
+        }
+    }
+
+    fn vouched(caller: u128, held: Held, by: &str, impl_fn: u128, via: &str) -> Vouched {
+        Vouched {
+            caller: DefHash(caller),
+            held,
+            claims: claims(by),
+            impl_fn: DefHash(impl_fn),
+            used: claims("pure, deterministic"),
+            via: via.to_owned(),
+        }
+    }
+
+    /// `store`'s `Ticks` reads the clock; `app` iterates it from functions
+    /// with several claims, and `store` itself from one.
+    fn shop() -> Vec<Facts> {
+        let mut store = unit(
+            "store.lib",
+            &[
+                (1, "<ticks::Ticks as std::iter::Iterator>::next"),
+                (2, "uses"),
+            ],
+        );
+        store.exceeds.push(exceeds(
+            1,
+            None,
+            &["calls `std::time::Instant::now`, which has effect `clock`"],
+        ));
+        let mut app = unit(
+            "app.bin",
+            &[
+                (10, "total"),
+                (11, "timed"),
+                (12, "unclaimed"),
+                (13, "<Wrap as std::iter::Iterator>::next"),
+                (14, "wrapped"),
+            ],
+        );
+        let ticks = "calls `<store::ticks::Ticks as std::iter::Iterator>::next`";
+        app.vouched = vec![
+            vouched(10, Held::Declared, "pure", 1, ticks),
+            vouched(
+                10,
+                Held::Declared,
+                "pure",
+                1,
+                "calls `std::iter::Iterator::count`, which may call \
+                 `<store::ticks::Ticks as std::iter::Iterator>::next`",
+            ),
+            vouched(11, Held::Default, "effects(clock)", 1, ticks),
+            vouched(
+                13,
+                Held::Quiet(NEXT.to_owned()),
+                "deterministic, pure",
+                1,
+                ticks,
+            ),
+            vouched(
+                14,
+                Held::Declared,
+                "deterministic",
+                13,
+                "calls `<Wrap as std::iter::Iterator>::next`",
+            ),
+        ];
+        vec![store, app]
+    }
+
+    #[test]
+    fn an_impl_that_does_more_reached_from_another_crate() {
+        let found: Vec<String> = vouched_beyond(&shop())
+            .iter()
+            .map(Diagnostic::to_string)
+            .collect();
+        assert_eq!(
+            found.concat(),
+            "\
+error: `timed` calls `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown, so the claim `effects(clock)` it has by default is not fully checked
+  = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
+  = note: it calls `std::time::Instant::now`, which has effect `clock`
+  = note: the claims on `std::iter::Iterator::next` come from the table
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+error: `total` is declared `pure` but calls `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
+  = note: it calls `std::time::Instant::now`, which has effect `clock`
+  = note: the claims on `std::iter::Iterator::next` come from the table
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+error: `total` is declared `pure` but calls `std::iter::Iterator::count`, which may call `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
+  = note: it calls `std::time::Instant::now`, which has effect `clock`
+  = note: the claims on `std::iter::Iterator::next` come from the table
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+error: `wrapped` is declared `deterministic` but calls `<Wrap as std::iter::Iterator>::next`, whose claims are unknown
+  = note: in `app`, `<Wrap as std::iter::Iterator>::next` has no `#[warrant]` claim, and was checked against the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`, taking the table's word for what it calls: it calls `<store::ticks::Ticks as std::iter::Iterator>::next`
+  = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
+  = note: it calls `std::time::Instant::now`, which has effect `clock`
+  = note: the claims on `std::iter::Iterator::next` come from the table
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+"
+        );
+    }
+
+    #[test]
+    fn properties_alone_and_what_the_lint_already_reports() {
+        // `Stamp`'s `clone` misses `deterministic` only: a `pure` caller is
+        // fine, a `deterministic` one is not.
+        let mut store = unit("store.lib", &[(1, "<Stamp as std::clone::Clone>::clone")]);
+        store.exceeds.push(Exceeds {
+            trait_fn: "std::clone::Clone::clone".to_owned(),
+            ..exceeds(
+                1,
+                Some("pure"),
+                &["calls `halve`, which is not `deterministic`"],
+            )
+        });
+        let mut app = unit(
+            "app.bin",
+            &[(10, "pure_one"), (11, "det_one"), (12, "both")],
+        );
+        let via = "calls `<store::Stamp as std::clone::Clone>::clone`";
+        app.vouched = vec![
+            vouched(10, Held::Declared, "pure", 1, via),
+            vouched(11, Held::Declared, "deterministic", 1, via),
+            // Asserted: its body is not checked for it.
+            vouched(12, Held::Declared, "pure, assert(deterministic)", 1, via),
+        ];
+        // A caller whose check already found the entry's claims too much
+        // was reported by the lint.
+        app.vouched.push(Vouched {
+            used: claims("effects(fs)"),
+            ..vouched(10, Held::Declared, "pure", 1, "calls `x`")
+        });
+        let found = vouched_beyond(&[store, app]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            found[0].message,
+            "`det_one` is declared `deterministic` but calls \
+             `<store::Stamp as std::clone::Clone>::clone`, which is not"
+        );
+        assert_eq!(
+            found[0].notes.last().unwrap(),
+            "only markers cross crates, so the check of `app (bin)` took the table's claims for \
+             it, `deterministic, pure`; joined with what each crate's check found, calls to it \
+             are checked as if it claimed `pure`"
+        );
+    }
+
+    #[test]
+    fn weakening_follows_wrappers_to_a_fixed_point() {
+        // `c` wraps `b`, which wraps `a`, which misses `deterministic`;
+        // listed out of order.
+        let mut lib = unit("lib.lib", &[(1, "a"), (2, "b"), (3, "c")]);
+        lib.exceeds
+            .push(exceeds(1, Some("pure"), &["calls `f`, which is not"]));
+        let quiet = || Held::Quiet(NEXT.to_owned());
+        lib.vouched = vec![
+            vouched(3, quiet(), "deterministic, pure", 2, "calls `b`"),
+            vouched(2, quiet(), "deterministic, pure", 1, "calls `a`"),
+        ];
+        let mut app = unit("app.bin", &[(10, "user")]);
+        app.vouched = vec![vouched(10, Held::Declared, "deterministic", 3, "calls `c`")];
+        let found = vouched_beyond(&[lib, app]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].message,
+            "`user` is declared `deterministic` but calls `c`, which is not"
+        );
+        assert!(found[0].notes[0].starts_with("in `lib`, `c` has no"));
+        assert!(found[0].notes[1].starts_with("in `lib`, `b` has no"));
+        assert!(found[0].notes[2].starts_with("in `lib`, `a` has no"));
+        assert_eq!(
+            found[0].helps,
+            [
+                "declare what `a` does with `#[warrant(...)]` in `lib`; code that calls it is then \
+              checked against that"
+            ]
+        );
+        // A cycle of wrappers ends.
+        let mut lib = unit("lib.lib", &[(1, "a"), (2, "b")]);
+        lib.vouched = vec![
+            vouched(1, Held::Quiet(NEXT.to_owned()), "pure", 2, "calls `b`"),
+            vouched(2, Held::Quiet(NEXT.to_owned()), "pure", 1, "calls `a`"),
+        ];
+        assert!(vouched_beyond(&[lib]).is_empty());
+    }
+
+    #[test]
+    fn under_effects_and_inherited_claims() {
+        let mut store = unit("store.lib", &[(1, "t")]);
+        store
+            .exceeds
+            .push(exceeds(1, Some("pure"), &["calls `g`, which is not"]));
+        let mut app = unit("app.bin", &[(10, "<M as store::N>::n")]);
+        app.vouched = vec![Vouched {
+            used: claims("effects(fs)"),
+            ..vouched(
+                10,
+                Held::Trait("store::N::n".to_owned()),
+                "effects(fs)",
+                1,
+                "calls `t`",
+            )
+        }];
+        app.exceeds.push(Exceeds {
+            treated: Some(claims("effects(network)")),
+            ..exceeds(2, None, &[])
+        });
+        app.vouched.push(vouched(
+            10,
+            Held::Trait("store::N::n".to_owned()),
+            "idempotent, effects(fs)",
+            2,
+            "calls `u`",
+        ));
+        let found = vouched_beyond(&[store, app]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            found[0].message,
+            "`<M as store::N>::n` calls `u`, which has effect `network` that `store::N::n`, the \
+             trait method it implements, does not declare"
+        );
+    }
+
+    fn files(files: &[(&str, &str)]) -> Vec<(String, String)> {
+        files
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn freshness_of_the_snapshot() {
+        let mut store = unit("store.lib", &[]);
+        store.snapshot = Some("# h\na = pure\nb = pure\n".to_owned());
+        let mut sim = unit("sim.lib", &[]);
+        sim.snapshot = Some("# h\ns = pure\n".to_owned());
+        let mut app = unit("app.bin", &[]);
+        app.snapshot = Some("# h\n".to_owned());
+        let labels = unit("labels.lib", &[]);
+        let units = [store, sim, app, labels.clone(), labels];
+        let fresh = files(&[
+            ("store.lib.claims", "# h\na = pure\nb = pure\n"),
+            ("sim.lib.claims", "# h\ns = pure\n"),
+            ("app.bin.claims", "# h\n"),
+        ]);
+        assert!(freshness(&units, "warrant", &fresh, &fresh, &[]).is_empty());
+
+        let before = files(&[
+            ("store.lib.claims", "# h\na = pure\nb = effects(fs)\n"),
+            ("labels.lib.claims", "# h\n"),
+            ("old.lib.claims", "# h\n"),
+            ("gone.bin.claims", "# h\n"),
+            ("app.bin.claims", "# h\nx = pure\n"),
+        ]);
+        let after = files(&[
+            ("store.lib.claims", "# h\na = pure\nb = pure\n"),
+            ("labels.lib.claims", "# h\n"),
+            ("old.lib.claims", "# h\n"),
+            ("gone.bin.claims", "# h\n"),
+            ("app.bin.claims", "# h\nx = pure\n"),
+        ]);
+        let found: Vec<String> = freshness(
+            &units,
+            "warrant",
+            &before,
+            &after,
+            &["gone.bin.claims".to_owned()],
+        )
+        .iter()
+        .map(Diagnostic::to_string)
+        .collect();
+        assert_eq!(
+            found.concat(),
+            "\
+error: `warrant/app.bin.claims` is not what warrant-lint computed for `app (bin)`
+  = note: line 2 is `x = pure` in the file, and warrant-lint computed no more lines
+  = help: warrant-lint writes it when cargo checks `app (bin)` again, which it did not in this run; restore the committed file, or change a source file of the crate and run again
+error: `warrant/labels.lib.claims` should not exist: `labels (lib)` claims nothing, so warrant-lint writes no claims snapshot for it
+  = help: warrant-lint removes it when cargo checks `labels (lib)` again, which it did not in this run; restore the committed file, or change a source file of the crate and run again
+error: `warrant/old.lib.claims` belongs to no crate checked in this run
+  = note: a crate or binary removed from the workspace, or renamed, leaves its file behind; warrant-lint never removes it
+  = help: delete `warrant/old.lib.claims`, and commit that
+error: `warrant/sim.lib.claims` is missing: warrant-lint computed a claims snapshot for `sim (lib)`
+  = help: warrant-lint writes it when cargo checks `sim (lib)` again, which it did not in this run; restore the committed file, or change a source file of the crate and run again
+error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (lib)`
+  = note: line 3 is `b = effects(fs)` in the file, and warrant-lint computed `b = pure`
+  = help: warrant-lint wrote it again in this run: review the change, and commit `warrant/store.lib.claims`
+"
+        );
+        assert_eq!(
+            first_difference("a\n", "a\nb\n"),
+            "the file ends before line 2, which warrant-lint computed as `b`"
+        );
+    }
+}
