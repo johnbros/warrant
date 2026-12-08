@@ -45,7 +45,8 @@
 //!   `Display::fmt`). That is an assumption about impls the lint can't see,
 //!   not a contract on the ones it can. An impl with its own `#[warrant]` may
 //!   claim anything, and a call that resolves to it uses those claims. One
-//!   without is checked quietly against the entry: if it keeps to it, calls
+//!   without is checked quietly against the entry, following calls into the
+//!   crate's own functions with no claims (#54): if it keeps to it, calls
 //!   that resolve to it get the entry's claims; if it falls short only of a
 //!   property (`deterministic`), they get the entry's claims less that
 //!   property, and nothing is said at the impl; otherwise it gets one warning
@@ -336,10 +337,13 @@ declare_lint! {
     /// can't see, used for calls through generic code and `dyn`. It does not
     /// bind the crate's own impls: an impl with its own `#[warrant]` may
     /// claim anything, and calls that resolve to it are checked against
-    /// that. An impl without one is checked quietly against the entry. If it
-    /// keeps to it, nothing is reported and calls that resolve to it get the
-    /// entry's claims. If it does not, this warning is reported once, at the
-    /// impl, and every call with a claim in the same crate that resolves to
+    /// that. An impl without one is checked quietly against the entry,
+    /// following calls into the crate's own functions with no claims of
+    /// their own (#54). If it keeps to it, nothing is reported and calls that
+    /// resolve to it get the entry's claims. If it does not, this warning is
+    /// reported once, at the impl (saying it *may* do more when all it was
+    /// found to do beyond the entry is calls whose claims are unknown), and
+    /// every call with a claim in the same crate that resolves to
     /// the impl, or passes its type to generic code that may call it, is
     /// reported as a call with unknown claims (`warrant_unverified` or
     /// `warrant_unknown_callee`). Crates that depend on this one never check
@@ -422,11 +426,20 @@ struct Warrant {
     /// For each impl method checked quietly against a table entry, what its
     /// body does beyond the entry; empty if it keeps to it. Only looked up,
     /// never iterated, so its order can't reach the output.
-    quiet: RefCell<HashMap<DefId, Rc<Vec<Finding>>>>,
-    /// The quiet checks under way, innermost last, each with whether its
-    /// result so far relied on assuming that one further down keeps to its
-    /// entry (a cycle), in which case it is not cached.
-    in_progress: RefCell<Vec<(DefId, bool)>>,
+    quiet: RefCell<HashMap<DefId, Rc<Quiet>>>,
+    /// For each local function with no claims of its own that a quiet check
+    /// followed a call into, by the claims it was walked against (written
+    /// out), what its body does beyond them (see [`Warrant::follow`]). Only
+    /// looked up, never iterated.
+    followed: RefCell<HashMap<(DefId, String), Rc<Quiet>>>,
+    /// The quiet checks under way, innermost last (see
+    /// [`Warrant::quietly`]).
+    in_progress: RefCell<Vec<Frame>>,
+    /// Results of quiet checks that relied on assuming that one further
+    /// down the stack, still under way, keeps to its claims (a cycle), with
+    /// the position of the lowest such one: kept only while it is under way.
+    /// Only searched by key.
+    provisional: RefCell<Vec<(QuietKey, usize, Rc<Quiet>)>>,
     /// Diagnostics about calls, held until the end of the calling
     /// function's body, so that repeats can be shortened and the calls one
     /// macro makes merged (see [`flush`]).
@@ -458,6 +471,7 @@ struct Warrant {
 /// that resolves to it, generic code given its type, a conversion of its
 /// type to `dyn`, or drop glue that runs it. `cargo warrant check` joins
 /// these with what the impl's own crate's check found (M2c, #34).
+#[derive(Clone)]
 struct VouchedAt {
     caller: DefId,
     held: warrant_core::facts::Held,
@@ -468,6 +482,33 @@ struct VouchedAt {
     used: Claims,
     /// What the caller does, completing "`caller` ...".
     via: String,
+}
+
+/// What a quiet check of a body found it does beyond the claims it was
+/// checked against, and where it took a table entry's word for an impl.
+#[derive(Default)]
+struct Quiet {
+    findings: Vec<Finding>,
+    vouched: Vec<VouchedAt>,
+}
+
+/// What a quiet check is of: a local trait impl method with no `#[warrant]`,
+/// against the table's entry for its trait method, or a local function with
+/// no claims of its own that one follows a call into, against the claims it
+/// is walked with (written out).
+#[derive(Clone, PartialEq, Eq)]
+enum QuietKey {
+    Impl(DefId),
+    Helper(DefId, String),
+}
+
+/// A quiet check under way.
+struct Frame {
+    key: QuietKey,
+    /// The lowest position in the stack of a check under way that this one
+    /// relied on assuming keeps to its claims (a cycle back to it); its own
+    /// position if none.
+    low: usize,
 }
 
 /// A trait impl method a call reaches through a type it is given, with no
@@ -521,7 +562,9 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
         Box::new(Warrant {
             config: Arc::clone(&config),
             quiet: RefCell::default(),
+            followed: RefCell::default(),
             in_progress: RefCell::default(),
+            provisional: RefCell::default(),
             out: Sink::Emit(RefCell::default()),
             drops_reported: RefCell::default(),
             has_claims: OnceCell::new(),
@@ -735,24 +778,23 @@ impl Warrant {
         used: &Claims,
         via: String,
     ) {
-        use warrant_core::facts::Held;
         if !self.in_workspace(cx, impl_fn) {
             return;
         }
-        let held = match (site.sink, site.inherited, site.default) {
-            (Sink::Collect(_), Some(trait_fn), _) => Held::Quiet(trait_fn.name.clone()),
-            (_, Some(trait_fn), _) => Held::Trait(trait_fn.name.clone()),
-            (_, None, Some(_)) => Held::Default,
-            _ => Held::Declared,
-        };
-        self.vouched.borrow_mut().push(VouchedAt {
+        let vouched = VouchedAt {
             caller: site.caller,
-            held,
+            held: held_at(site),
             claims: site.caller_claims.clone(),
             impl_fn,
             used: used.clone(),
             via,
-        });
+        };
+        // A quiet check keeps them with its result, recorded when it ends,
+        // or, in a helper it follows, for each check that follows it there.
+        match site.sink {
+            Sink::Collect(quiet) => quiet.borrow_mut().vouched.push(vouched),
+            Sink::Emit(_) => self.vouched.borrow_mut().push(vouched),
+        }
     }
 
     /// Records, for the facts file, each impl in `vouched` that the call
@@ -806,19 +848,25 @@ impl Warrant {
 
     /// Runs every check on one call ([`check_call`]), noting for the facts
     /// file a callee taken at a table entry's word (see
-    /// [`Self::vouched_callee`]).
+    /// [`Self::vouched_callee`]). In a quiet check, a call to a local
+    /// function with no claims is followed into its body instead (see
+    /// [`Self::follow`]), and this returns `true`.
     fn check_callee(
         &self,
         cx: &LateContext<'_>,
         site: &Site<'_>,
         callee: &Callee<'_>,
         why: Option<&str>,
-    ) {
+    ) -> bool {
+        if self.follow(cx, site, callee) {
+            return true;
+        }
         if let Some((impl_fn, used)) = self.vouched_callee(cx, callee) {
             let via = format!("{} `{}`", site.calls, fn_name(cx.tcx, impl_fn));
             self.note_vouched(cx, site, impl_fn, &used, via);
         }
         check_call(cx, site, callee, why);
+        false
     }
 }
 
@@ -965,7 +1013,15 @@ impl Warrant {
         }
         let mut callee = self.resolve(cx, call.def_id, Some(call.args), call.self_type(cx));
         let precondition = precondition_holds(cx, &call, &mut callee);
-        self.check_callee(cx, site, &callee, precondition.as_deref());
+        let followed = self.check_callee(cx, site, &callee, precondition.as_deref());
+        // A helper a quiet check followed was walked against the claims of
+        // the body that calls it, and is treated here as claiming them, as
+        // a local function with that claim would be (#54).
+        let claims = match &callee.claims {
+            Some((claims, source)) => Some((claims.as_ref(), matches!(source, Source::Table(_)))),
+            None if followed => Some((site.caller_claims, false)),
+            None => None,
+        };
 
         // Claims, from a table entry or a `#[warrant]`, vouch for the
         // function they name, not for functions handed to it:
@@ -975,7 +1031,7 @@ impl Warrant {
         // same for a callee in another crate. Closures written inline are
         // already covered, because the calls in their bodies count against
         // the enclosing function.
-        if callee.claims.is_some() {
+        if claims.is_some() {
             for arg in &call.arg_exprs {
                 self.check_function_value(cx, site, &callee, arg);
             }
@@ -984,8 +1040,7 @@ impl Warrant {
         // The types the call is instantiated with may bring trait impls
         // that claim more than the table entries the callee was given claims
         // under.
-        if let Some((claims, source)) = &callee.claims {
-            let lazy = matches!(source, Source::Table(_));
+        if let Some((claims, lazy)) = claims {
             let reach =
                 self.reached_by_call(cx, site.caller, call.def_id, call.args, &callee, lazy);
             let through = Through::Call(site.calls, &callee.name);
@@ -1281,11 +1336,9 @@ impl Warrant {
     /// The body is checked quietly, with nothing reported, the first time
     /// this is asked, whether by the impl itself or by a call that resolves
     /// to it, and the result is kept, so it does not depend on the order
-    /// items are visited in. An impl reached again while its own check is
-    /// under way (a recursive `clone`) is assumed to keep to the entry,
-    /// which holds if nothing else in the cycle breaks it; results that
-    /// relied on such an assumption are not kept, and are worked out again
-    /// when next asked.
+    /// items are visited in. Calls into local functions with no claims of
+    /// their own are followed (#54, see [`Self::follow`]); cycles are
+    /// handled by [`Self::quietly`].
     fn table_default<'a>(
         &'a self,
         cx: &LateContext<'_>,
@@ -1300,58 +1353,128 @@ impl Warrant {
         let Some((claims, Source::Table(_))) = &bound.claims else {
             return None;
         };
-        let claims = claims.without_assertions();
+        let governing = Governing {
+            claims: claims.without_assertions(),
+            inherited: Some(bound.clone()),
+            default: None,
+        };
+        let quiet = self.quietly(QuietKey::Impl(impl_fn), || {
+            let quiet = self.walk_quietly(cx, impl_fn, &governing);
+            // What the check took the table's word for is recorded each
+            // time it runs; the facts file drops repeats.
+            self.vouched
+                .borrow_mut()
+                .extend(quiet.vouched.iter().cloned());
+            quiet
+        });
+        Some(TableDefault {
+            trait_fn: bound,
+            quiet,
+        })
+    }
 
-        if let Some(done) = self.quiet.borrow().get(&impl_fn) {
-            return Some(TableDefault {
-                trait_fn: bound,
-                findings: Rc::clone(done),
-            });
+    /// The result of the quiet check `key`, worked out with `walk` unless it
+    /// is known. Results are kept, so a body is walked once per claims it is
+    /// checked against.
+    ///
+    /// A check asked for again while it is under way (a recursive `clone`,
+    /// helpers that call each other) is assumed to find nothing more there:
+    /// the check under way finds what its own body does, and gathers what
+    /// the others in the cycle do through the calls it follows, so its
+    /// result is complete once it ends. The results of the others, which
+    /// relied on that assumption, may not be: they are kept only until the
+    /// check they relied on ends, so that a cycle is walked once while it
+    /// is under way, and are worked out again, complete, when next asked.
+    fn quietly(&self, key: QuietKey, walk: impl FnOnce() -> Quiet) -> Rc<Quiet> {
+        let done = match &key {
+            QuietKey::Impl(impl_fn) => self.quiet.borrow().get(impl_fn).cloned(),
+            QuietKey::Helper(def_id, claims) => self
+                .followed
+                .borrow()
+                .get(&(*def_id, claims.clone()))
+                .cloned(),
+        };
+        if let Some(done) = done {
+            return done;
         }
-        {
+        let kept = self
+            .provisional
+            .borrow()
+            .iter()
+            .find(|(k, ..)| *k == key)
+            .map(|(_, low, quiet)| (*low, Rc::clone(quiet)));
+        if let Some((low, quiet)) = kept {
+            self.relies_on(low);
+            return quiet;
+        }
+        let under_way = self
+            .in_progress
+            .borrow()
+            .iter()
+            .position(|frame| frame.key == key);
+        if let Some(at) = under_way {
+            self.relies_on(at);
+            return Rc::default();
+        }
+        let at = {
             let mut stack = self.in_progress.borrow_mut();
-            if let Some(at) = stack.iter().position(|&(def_id, _)| def_id == impl_fn) {
-                for frame in &mut stack[at + 1..] {
-                    frame.1 = true;
-                }
-                return Some(TableDefault {
-                    trait_fn: bound,
-                    findings: Rc::default(),
-                });
-            }
-            stack.push((impl_fn, false));
-        }
-        let findings = Rc::new(self.check_quietly(cx, impl_fn, &bound, claims));
-        let (_, provisional) = self
+            let at = stack.len();
+            stack.push(Frame {
+                key: key.clone(),
+                low: at,
+            });
+            at
+        };
+        let quiet = Rc::new(walk());
+        let frame = self
             .in_progress
             .borrow_mut()
             .pop()
             .expect("the quiet check pushed its frame");
-        if !provisional {
-            self.quiet
+        // What relied on this check, or on one above it, may be incomplete.
+        self.provisional
+            .borrow_mut()
+            .retain(|(_, low, _)| *low < at);
+        if frame.low < at {
+            self.provisional
                 .borrow_mut()
-                .insert(impl_fn, Rc::clone(&findings));
+                .push((key, frame.low, Rc::clone(&quiet)));
+            self.relies_on(frame.low);
+        } else {
+            match key {
+                QuietKey::Impl(impl_fn) => {
+                    self.quiet.borrow_mut().insert(impl_fn, Rc::clone(&quiet));
+                }
+                QuietKey::Helper(def_id, claims) => {
+                    self.followed
+                        .borrow_mut()
+                        .insert((def_id, claims), Rc::clone(&quiet));
+                }
+            }
         }
-        Some(TableDefault {
-            trait_fn: bound,
-            findings,
-        })
+        quiet
     }
 
-    /// Checks the body of local impl method `impl_fn` against `claims`, the
-    /// table's claims for `trait_fn`, collecting what it finds instead of
-    /// reporting it.
-    fn check_quietly(
+    /// Notes that the quiet check under way relied on assuming that the one
+    /// at position `at` in the stack finds nothing more.
+    fn relies_on(&self, at: usize) {
+        if let Some(top) = self.in_progress.borrow_mut().last_mut() {
+            top.low = top.low.min(at);
+        }
+    }
+
+    /// Checks the body of local function `def_id` against `governing`,
+    /// collecting what it finds instead of reporting it.
+    fn walk_quietly(
         &self,
         cx: &LateContext<'_>,
-        impl_fn: DefId,
-        trait_fn: &Callee<'_>,
-        claims: Claims,
-    ) -> Vec<Finding> {
+        def_id: DefId,
+        governing: &Governing<'_>,
+    ) -> Quiet {
         let tcx = cx.tcx;
-        let local = impl_fn.expect_local();
+        let local = def_id.expect_local();
         let Some(body) = tcx.hir_maybe_body_owned_by(local) else {
-            return Vec::new();
+            return Quiet::default();
         };
         // The same checks as in the lint pass, with this body's type
         // information in place of the one being visited.
@@ -1359,33 +1482,139 @@ impl Warrant {
             tcx,
             enclosing_body: Some(body.id()),
             typeck_results: Some(tcx.typeck(local)),
-            param_env: tcx.param_env(impl_fn),
+            param_env: tcx.param_env(def_id),
             effective_visibilities: cx.effective_visibilities,
             last_node_with_lint_attrs: tcx.local_def_id_to_hir_id(local),
             generics: None,
             only_module: false,
         };
-        let governing = Governing {
-            claims,
-            inherited: Some(trait_fn.clone()),
-            default: None,
-        };
         let sink = Sink::Collect(RefCell::default());
         let mut walker = BodyWalker {
             tcx,
-            visit: |expr| self.check_in_body(&inner, expr, impl_fn, Some(&governing), &sink),
+            visit: |expr| self.check_in_body(&inner, expr, def_id, Some(governing), &sink),
         };
-        // Destructors reported in an earlier quiet check of this impl,
-        // whose result was not kept, are reported again.
+        // Destructors reported in an earlier quiet check of this body are
+        // reported again.
         self.drops_reported
             .borrow_mut()
-            .retain(|(caller, _)| *caller != impl_fn);
+            .retain(|(caller, _)| *caller != def_id);
         walker.visit_body(body);
-        self.check_drops(&inner, impl_fn, &governing, &sink);
+        self.check_drops(&inner, def_id, governing, &sink);
         match sink {
-            Sink::Collect(findings) => findings.into_inner(),
+            Sink::Collect(quiet) => quiet.into_inner(),
             Sink::Emit(_) => unreachable!("the sink collects"),
         }
+    }
+
+    /// The local function a call to `callee` runs, if a quiet check follows
+    /// the call into its body (#54): `callee` has no claims, and what runs
+    /// is a function of this crate, written in it (not by a macro from
+    /// another crate), with a body and no claims of its own (no
+    /// `#[warrant]`, no default; table entries do not apply to it): a plain
+    /// function or inherent method, or the impl method a call of a trait
+    /// method with no claims resolves to. Not followed: calls through a
+    /// function value, `dyn` or a type parameter (which impl runs is not
+    /// known), functions in other crates or in `extern` blocks, and impl
+    /// methods of traits with a table entry or a declared contract, which
+    /// have claims (an impl that does more than its entry is unknown).
+    fn followable(&self, cx: &LateContext<'_>, callee: &Callee<'_>) -> Option<DefId> {
+        let tcx = cx.tcx;
+        if callee.claims.is_some()
+            || callee.exceeds_default.is_some()
+            || callee.unlisted_stream.is_some()
+        {
+            return None;
+        }
+        let target = if is_trait_method(cx, callee.def_id) {
+            callee.impl_fn?
+        } else {
+            callee.def_id
+        };
+        let local = target.as_local()?;
+        if !matches!(tcx.def_kind(target), DefKind::Fn | DefKind::AssocFn)
+            || tcx.is_foreign_item(target)
+            || generated_elsewhere(tcx, target)
+            || self.declared(cx, target).is_some()
+            || tcx.hir_maybe_body_owned_by(local).is_none()
+        {
+            return None;
+        }
+        Some(target)
+    }
+
+    /// In a quiet check, follows a call to `callee`, a local function with
+    /// no claims of its own (see [`Self::followable`]), into its body (#54):
+    /// the body is walked against the same claims as the one being checked,
+    /// once per claims, and what it does beyond them counts as done here,
+    /// with the chain that leads to it ("calls `halt`, which calls
+    /// `std::net::TcpStream::shutdown`, which has effect `network`"). A
+    /// helper that keeps to them adds nothing. Of what a helper does, the
+    /// first finding of each kind (its lint, and the effects or property it
+    /// misses) is kept, so a chain of helpers does not multiply findings.
+    /// Returns whether the call was followed: never outside a quiet check,
+    /// where a callee with no claims stays unknown.
+    fn follow(&self, cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>) -> bool {
+        let Sink::Collect(collected) = site.sink else {
+            return false;
+        };
+        let Some(target) = self.followable(cx, callee) else {
+            return false;
+        };
+        let governing = Governing {
+            claims: site.caller_claims.clone(),
+            inherited: site.inherited.cloned(),
+            default: site.default,
+        };
+        let key = QuietKey::Helper(target, site.caller_claims.to_string());
+        let quiet = self.quietly(key, || {
+            let quiet = self.walk_quietly(cx, target, &governing);
+            let mut findings: Vec<Finding> = Vec::new();
+            for finding in quiet.findings {
+                if !findings.iter().any(|kept| kept.class == finding.class) {
+                    findings.push(finding);
+                }
+            }
+            let mut vouched: Vec<VouchedAt> = Vec::new();
+            for vouch in quiet.vouched {
+                if !vouched
+                    .iter()
+                    .any(|kept| kept.impl_fn == vouch.impl_fn && kept.used == vouch.used)
+                {
+                    vouched.push(vouch);
+                }
+            }
+            Quiet { findings, vouched }
+        });
+        let name = fn_name(cx.tcx, target);
+        let held = held_at(site);
+        let mut collected = collected.borrow_mut();
+        for finding in &quiet.findings {
+            // An `allow` at the call accepts what the helper does, as it
+            // would a finding made here.
+            if cx
+                .tcx
+                .lint_level_spec_at_node(finding.lint, site.hir_id)
+                .is_allow()
+            {
+                continue;
+            }
+            collected.findings.push(Finding {
+                span: site.span,
+                short: format!("{} `{name}`, which {}", site.calls, finding.short),
+                through: Some(name.clone()),
+                ..finding.clone()
+            });
+        }
+        for vouch in &quiet.vouched {
+            collected.vouched.push(VouchedAt {
+                caller: site.caller,
+                held: held.clone(),
+                claims: site.caller_claims.clone(),
+                via: format!("{} `{name}`, which {}", site.calls, vouch.via),
+                ..vouch.clone()
+            });
+        }
+        true
     }
 
     /// For the facts file: what the quiet check of `impl_fn`, a local trait
@@ -1413,7 +1642,12 @@ impl Warrant {
             entry: claims.without_assertions(),
             treated: default.claims(),
             entry_note: table_note(name, entries),
-            does: default.findings.iter().map(|f| f.short.clone()).collect(),
+            does: default
+                .quiet
+                .findings
+                .iter()
+                .map(|f| f.short.clone())
+                .collect(),
         })
     }
 
@@ -1440,7 +1674,8 @@ impl Warrant {
         if default.claims().is_some() {
             return;
         }
-        let TableDefault { trait_fn, findings } = &default;
+        let TableDefault { trait_fn, quiet } = &default;
+        let findings = &quiet.findings;
         let name = fn_name(tcx, impl_fn);
         let trait_name = &trait_fn.name;
         const SHOWN: usize = 3;
@@ -1461,10 +1696,16 @@ impl Warrant {
         if let Some((_, Source::Table(entries))) = &trait_fn.claims {
             notes.push(table_note(trait_name, entries));
         }
+        let may = default.may_keep();
         if findings.len() > SHOWN {
             notes.push(format!(
-                "and {} more calls that do not keep to them",
-                findings.len() - SHOWN
+                "and {} more calls {}",
+                findings.len() - SHOWN,
+                if may {
+                    "whose claims are unknown"
+                } else {
+                    "that do not keep to them"
+                }
             ));
         }
         let treated = match default.claims() {
@@ -1506,10 +1747,21 @@ impl Warrant {
             WARRANT_IMPL_EXCEEDS_DEFAULT,
             span,
             ClaimDiag {
-                message: format!(
-                    "`{name}` has no `#[warrant]` claim, and does more than the claims the table \
-                     gives `{trait_name}`"
-                ),
+                message: if may {
+                    // All it was found to do is call something whose claims
+                    // are unknown (#54).
+                    format!(
+                        "`{name}` has no `#[warrant]` claim, and calls {}, whose claims are \
+                         unknown, so it may do more than the claims the table gives \
+                         `{trait_name}`",
+                        unknown_callees(findings)
+                    )
+                } else {
+                    format!(
+                        "`{name}` has no `#[warrant]` claim, and does more than the claims the \
+                         table gives `{trait_name}`"
+                    )
+                },
                 span_notes,
                 notes,
                 helps,
@@ -1792,7 +2044,7 @@ impl Warrant {
                     claims: None,
                     keys: Vec::new(),
                     impl_fn: None,
-                    exceeds_default: Some(Box::new(default.trait_fn)),
+                    exceeds_default: Some((Box::new(default.trait_fn.clone()), default.may_keep())),
                     hand_written_entry: None,
                     unlisted_stream: None,
                 },
@@ -2152,11 +2404,12 @@ impl Warrant {
                 None if impl_fn.is_local() => match self.table_default(cx, impl_fn) {
                     Some(default) if !default.keeps() => {
                         let why = default.shortfall();
+                        let may = default.may_keep();
                         let claims = default.claims();
                         if let Some(claims) = &claims {
                             vouch(impl_fn, trait_fn, claims);
                         }
-                        (claims, ReachedKind::Quiet { why }, None)
+                        (claims, ReachedKind::Quiet { why, may }, None)
                     }
                     Some(_) => {
                         vouch(impl_fn, trait_fn, table_claims);
@@ -2291,6 +2544,7 @@ impl Warrant {
                     "await the call that makes the future in this function, or, once you have \
                      checked every future this can be, allow `{lint}` here"
                 ),
+                callee: format!("`std::future::Future::poll` on a future of type `{ty}`"),
             },
             None,
         );
@@ -2405,6 +2659,7 @@ impl Warrant {
                         "pass a function with a `#[warrant(...)]` claim by name instead, or, once \
                          you have checked every function this can be, allow `{lint}` here"
                     ),
+                    callee: format!("a function value it passes to `{}`", outer.name),
                 },
                 None,
             );
@@ -2701,7 +2956,9 @@ impl Warrant {
         // The unknown ones, each on its own: each needs its own claim.
         for part in parts.iter().filter(|part| part.claims().is_none()) {
             match (&part.callee, &part.reached) {
-                (Some(callee), _) => self.check_callee(cx, &site, callee, None),
+                (Some(callee), _) => {
+                    self.check_callee(cx, &site, callee, None);
+                }
                 (None, Some(reached)) => {
                     let baseline = reached.table_claims.clone();
                     let via = format!("<{} as std::ops::Drop>::drop", part.owner);
@@ -3722,19 +3979,32 @@ enum Sink {
     Emit(RefCell<Vec<Pending>>),
     /// Collected, unreported: the quiet check of an impl against a table
     /// entry, which only needs to know whether, and where, it does more.
-    Collect(RefCell<Vec<Finding>>),
+    Collect(RefCell<Quiet>),
 }
 
 /// One thing a quiet check found.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct Finding {
     span: Span,
     /// What the function does there, completing "it ...": "calls `send`,
     /// which has effect `network`".
     short: String,
+    /// The lint it would be reported under, were the body checked aloud.
+    lint: &'static Lint,
     /// The property the function does not keep there, if that is all;
     /// `None` for an effect or a call with unknown claims.
     property: Option<Property>,
+    /// For a call with unknown claims, what it calls, as a warning names it
+    /// ("`ext::send`", "a function value of type `fn()`"); `None` for an
+    /// effect or a property.
+    unknown: Option<String>,
+    /// For a finding in a helper a quiet check followed a call into (see
+    /// [`Warrant::follow`]), the helper called from the body checked.
+    through: Option<String>,
+    /// What kind of finding it is: its lint, and the effects it says are
+    /// missing or unsafe to repeat. Findings followed from a helper are kept
+    /// one per kind (see [`Warrant::follow`]).
+    class: String,
 }
 
 /// A diagnostic about a call, waiting for the end of the calling function's
@@ -3764,6 +4034,9 @@ struct Grouping {
     /// the same function says the same, since the same change to the claim
     /// fixes both.
     problem: Option<String>,
+    /// For a call with unknown claims, what it calls, as a warning about an
+    /// impl that makes it names it (see [`Finding::unknown`]).
+    unknown: Option<String>,
 }
 
 /// A call in a macro call whose diagnostic says what others from the same
@@ -3828,7 +4101,7 @@ fn emit(
             grouping,
             secondary: site.secondary,
         }),
-        Sink::Collect(findings) => {
+        Sink::Collect(quiet) => {
             if cx.tcx.lint_level_spec_at_node(lint, site.hir_id).is_allow() {
                 return;
             }
@@ -3839,12 +4112,33 @@ fn emit(
             } else {
                 None
             };
-            findings.borrow_mut().push(Finding {
+            let class = format!(
+                "{}: {}",
+                lint.name,
+                grouping.problem.as_deref().unwrap_or_default()
+            );
+            quiet.borrow_mut().findings.push(Finding {
                 span,
                 short,
+                lint,
                 property,
+                unknown: grouping.unknown,
+                through: None,
+                class,
             });
         }
+    }
+}
+
+/// How the function at `site` holds its claims, for a `vouched` record in
+/// the facts file.
+fn held_at(site: &Site<'_>) -> warrant_core::facts::Held {
+    use warrant_core::facts::Held;
+    match (site.sink, site.inherited, site.default) {
+        (Sink::Collect(_), Some(trait_fn), _) => Held::Quiet(trait_fn.name.clone()),
+        (_, Some(trait_fn), _) => Held::Trait(trait_fn.name.clone()),
+        (_, None, Some(_)) => Held::Default,
+        _ => Held::Declared,
     }
 }
 
@@ -3866,6 +4160,7 @@ fn merge(site: &Site<'_>, key: String, callee: &str, same: [String; 2]) -> Group
             same,
         }),
         repeat: None,
+        unknown: None,
     }
 }
 
@@ -4147,8 +4442,10 @@ struct Callee<'a> {
     impl_fn: Option<DefId>,
     /// For a local impl method without a `#[warrant]` that does more than
     /// the table's entry for its trait method assumes, so its claims are
-    /// unknown: that trait method, with the entry.
-    exceeds_default: Option<Box<Callee<'a>>>,
+    /// unknown: that trait method, with the entry, and whether everything
+    /// the impl was found to do beyond it is a call whose claims are
+    /// unknown, so that it only may do more (#54).
+    exceeds_default: Option<(Box<Callee<'a>>, bool)>,
     /// For a hand-written local function with no `#[warrant]`, a table
     /// entry that matches its path but does not apply to it: table entries
     /// cover code the user can't annotate.
@@ -4188,21 +4485,32 @@ enum Source<'a> {
 struct TableDefault<'a> {
     /// The trait method, with the table's claims.
     trait_fn: Callee<'a>,
-    /// What the impl's body does beyond them; none if it keeps to them.
-    findings: Rc<Vec<Finding>>,
+    /// What the impl's body does beyond them; no findings if it keeps to
+    /// them.
+    quiet: Rc<Quiet>,
 }
 
 impl TableDefault<'_> {
     /// Whether the impl keeps to the table's claims.
     fn keeps(&self) -> bool {
-        self.findings.is_empty()
+        self.quiet.findings.is_empty()
+    }
+
+    /// Whether everything the impl's body does beyond the table's claims is
+    /// a call whose claims are unknown, so that it may yet keep to them
+    /// (#54).
+    fn may_keep(&self) -> bool {
+        !self.keeps() && self.quiet.findings.iter().all(|f| f.unknown.is_some())
     }
 
     /// For an impl that misses only a property, and so has no warning on
     /// it, what its first call that misses it does, completing "it ...".
     fn shortfall(&self) -> Option<String> {
         self.claims()?;
-        self.findings.first().map(|finding| finding.short.clone())
+        self.quiet
+            .findings
+            .first()
+            .map(|finding| finding.short.clone())
     }
 
     /// The claims calls that resolve to the impl are checked against: the
@@ -4212,11 +4520,36 @@ impl TableDefault<'_> {
     fn claims(&self) -> Option<Claims> {
         let (table, _) = self.trait_fn.claims.as_ref()?;
         let mut claims = table.without_assertions();
-        for finding in self.findings.iter() {
+        for finding in &self.quiet.findings {
             claims.properties.remove(&finding.property?);
         }
         Some(claims)
     }
+}
+
+/// What the calls with unknown claims among `findings` call, for a warning
+/// that names them: "`ext::send`", "`ext::send` (through `halt`)", the
+/// first three, then "and others".
+fn unknown_callees(findings: &[Finding]) -> String {
+    const SHOWN: usize = 3;
+    let mut names: Vec<String> = Vec::new();
+    for finding in findings {
+        let Some(unknown) = &finding.unknown else {
+            continue;
+        };
+        let name = match &finding.through {
+            Some(helper) => format!("{unknown} (through `{helper}`)"),
+            None => unknown.clone(),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if names.len() > SHOWN {
+        names.truncate(SHOWN);
+        names.push("others".into());
+    }
+    join_list(names)
 }
 
 /// The note saying which table entries a callee's claims come from.
@@ -4281,10 +4614,12 @@ enum ReachedKind {
     Covered,
     /// None: it is local, and was checked quietly against the table's entry
     /// for its trait method.
-    /// The field, for an impl that falls short only of a property (and so
-    /// has no warning on it), says why, completing "it ..."; others have a
-    /// warning on them that says so.
-    Quiet { why: Option<String> },
+    /// `why`, for an impl that falls short only of a property (and so has
+    /// no warning on it), says why, completing "it ..."; others have a
+    /// warning on them that says so. `may` is set when everything it was
+    /// found to do beyond the entry is a call whose claims are unknown, so
+    /// that it only may do more (#54).
+    Quiet { why: Option<String>, may: bool },
     /// None: it is in another crate, and the table has entries for its type
     /// under this key (`std::fs::File::read`), combined with the trait's.
     Table { key: String },
@@ -4617,6 +4952,7 @@ fn check_reached(
                         .into(),
                 ],
                 help,
+                callee: join_names(by.iter().map(|reached| reached.name.as_str())),
             },
             None,
         );
@@ -4628,7 +4964,14 @@ fn check_reached(
         .collect();
     if let Some(first) = unknown.first() {
         let context = context_for(&unknown);
-        let does = if unknown.len() == 1 { "does" } else { "do" };
+        let may = unknown
+            .iter()
+            .all(|reached| matches!(reached.kind, ReachedKind::Quiet { may: true, .. }));
+        let does = match (may, unknown.len() == 1) {
+            (true, _) => "may do",
+            (false, true) => "does",
+            (false, false) => "do",
+        };
         let trait_fns = join_names(unknown.iter().map(|reached| reached.trait_fn.as_str()));
         let help = if unknown.len() == 1 {
             impl_claim_help(cx, site, first.impl_fn, &first.name)
@@ -4653,6 +4996,7 @@ fn check_reached(
                 ),
                 notes: Vec::new(),
                 help,
+                callee: join_names(unknown.iter().map(|reached| reached.name.as_str())),
             },
             None,
         );
@@ -4669,7 +5013,7 @@ fn reached_has(cx: &LateContext<'_>, reached: &Reached) -> String {
         (Some(claims), ReachedKind::Table { key }) => {
             format!("has `{claims}` from the table, under `{key}`")
         }
-        (Some(claims), ReachedKind::Quiet { why: Some(why) }) => {
+        (Some(claims), ReachedKind::Quiet { why: Some(why), .. }) => {
             if is_derived(cx.tcx, reached.impl_fn) {
                 format!("is derived and keeps only to `{claims}` (it {why})")
             } else {
@@ -4683,6 +5027,9 @@ fn reached_has(cx: &LateContext<'_>, reached: &Reached) -> String {
             "has no table entry for its type (`{key}`), so what it does with the stream is \
              unknown"
         ),
+        (None, ReachedKind::Quiet { may: true, .. }) => {
+            "has no `#[warrant]` claim and may do more (see the warning on it)".into()
+        }
         (None, _) => "has no `#[warrant]` claim and does more (see the warning on it)".into(),
     }
 }
@@ -5148,14 +5495,20 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
         })
     };
     let local_impl = callee.impl_fn.filter(|impl_fn| impl_fn.is_local());
-    if let Some(trait_fn) = &callee.exceeds_default {
-        // A local impl with no claim that does more than the table assumes.
+    if let Some((trait_fn, may)) = &callee.exceeds_default {
+        // A local impl with no claim that does more than the table assumes,
+        // or, calling something whose claims are unknown, may.
         let mut notes = Vec::new();
         if let Some((_, Source::Table(entries))) = &trait_fn.claims {
             notes.push(table_note(&trait_fn.name, entries));
         }
+        let (does, does_not) = if *may {
+            ("may do", "may not")
+        } else {
+            ("does", "does not")
+        };
         notes.push(format!(
-            "those claims hold for implementations that keep to them; `{name}` does not (see \
+            "those claims hold for implementations that keep to them; `{name}` {does_not} (see \
              the warning on it), so what it does is unknown"
         ));
         let help = impl_claim_help(cx, site, callee.def_id, name);
@@ -5166,12 +5519,13 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
             context,
             UnknownCall {
                 what: format!(
-                    "{} `{name}`, which has no `#[warrant]` claim and does more than the claims \
-                     the table gives `{}`",
+                    "{} `{name}`, which has no `#[warrant]` claim and {does} more than the \
+                     claims the table gives `{}`",
                     site.calls, trait_fn.name
                 ),
                 notes,
                 help,
+                callee: format!("`{name}`"),
             },
             named(name, None),
         );
@@ -5207,6 +5561,7 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
                 ),
                 notes: Vec::new(),
                 help,
+                callee: format!("`{name}`"),
             },
             named(name, callee.keys.last()),
         );
@@ -5279,6 +5634,10 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
             named(name, callee.keys.last()),
         )
     };
+    let unknown = named.as_ref().map_or_else(
+        || format!("`{name}`"),
+        |named| format!("`{}`", named.callee),
+    );
     report_unknown_call(
         cx,
         site,
@@ -5288,6 +5647,7 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
             what,
             notes: Vec::new(),
             help,
+            callee: unknown,
         },
         named,
     );
@@ -5760,6 +6120,7 @@ fn report_value_call(cx: &LateContext<'_>, site: &Site<'_>, ty: Ty<'_>) {
                  function value as a parameter so that callers answer for it, or, once you have \
                  checked every function this can be, allow `{lint}` here"
             ),
+            callee: format!("a function value of type `{ty}`"),
         },
         None,
     );
@@ -5774,6 +6135,9 @@ struct UnknownCall {
     notes: Vec<String>,
     /// How to give the call claims, or to avoid it.
     help: String,
+    /// What it calls whose claims are unknown, as the warning about an impl
+    /// whose quiet check finds the call names it: "`ext::send`".
+    callee: String,
 }
 
 /// The lint an unknown call from `site` is reported under:
@@ -5875,6 +6239,7 @@ fn report_unknown_call(
             merge: None,
             repeat,
             problem: None,
+            unknown: Some(call.callee),
         },
     );
 }

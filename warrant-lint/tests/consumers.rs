@@ -273,10 +273,10 @@ fn check_the_shop() {
 
 /// Added to a copy of the shop's `store`: impls with no `#[warrant]` that do
 /// more than the table's entries for their trait methods.
-const TICKS: &str = r#"//! A clock read one tick per step, a bell that rings when dropped, and a
-//! weight cloned with `f64::max`, by impls with no `#[warrant]` of their
-//! own: each does more than the built-in table's claims for its trait
-//! method.
+const TICKS: &str = r#"//! A clock read one tick per step, a bell that rings when dropped, a chime
+//! that rings through a helper, and a weight cloned with `f64::max`, by
+//! impls with no `#[warrant]` of their own: each does more than the
+//! built-in table's claims for its trait method.
 
 use std::time::Instant;
 use warrant_macros::warrant;
@@ -316,6 +316,20 @@ impl Drop for Bell {
     }
 }
 
+/// Chimes when dropped, through a helper with no claims, which the quiet
+/// check of `drop` follows (#54).
+pub struct Chime;
+
+fn chime() {
+    println!("chime");
+}
+
+impl Drop for Chime {
+    fn drop(&mut self) {
+        chime();
+    }
+}
+
 /// A weight whose `clone` is `pure` but not `deterministic`: `f64::max`
 /// may return either zero. All it misses is a property, so `store`'s build
 /// does not warn about it.
@@ -337,7 +351,7 @@ const TICKING: &str = r#"//! Functions with claims that use `store::ticks`, whos
 
 #![allow(dead_code)]
 
-use store::ticks::{Bell, Ticks, Weight};
+use store::ticks::{Bell, Chime, Ticks, Weight};
 use warrant_macros::warrant;
 
 #[warrant(pure)]
@@ -398,6 +412,34 @@ impl Iterator for Every {
 pub fn any_tick(ticks: Ticks) -> bool {
     Every(ticks).next().is_some()
 }
+
+/// The same through a local helper with no claims (#54): the quiet check of
+/// `Each`'s `next` follows the call into `advance`, and takes the table's
+/// word for `Ticks`'s `next` there.
+pub struct Each(pub Ticks);
+
+fn advance(ticks: &mut Ticks) -> Option<u128> {
+    ticks.next()
+}
+
+impl Iterator for Each {
+    type Item = u128;
+
+    fn next(&mut self) -> Option<u128> {
+        advance(&mut self.0)
+    }
+}
+
+#[warrant(pure, deterministic)]
+pub fn each_tick(ticks: Ticks) -> bool {
+    Each(ticks).next().is_some()
+}
+
+#[warrant(pure)]
+pub fn chime_once(chime: Chime) -> u32 {
+    let _chime = chime;
+    1
+}
 "#;
 
 /// What `cargo warrant check` reports on the copy with `TICKS` and
@@ -415,6 +457,21 @@ error: `ticking::any_tick` is declared `deterministic` and `pure` but calls `<ti
   = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 
 error: `ticking::boxed` is declared `pure` but converts `store::ticks::Ticks` to `dyn std::iter::Iterator<Item = u128>`, so calls through it may run `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
+  = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
+  = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+
+error: `ticking::chime_once` is declared `pure` but drops a value of type `store::ticks::Chime`, running `<store::ticks::Chime as std::ops::Drop>::drop`, whose claims are unknown
+  = note: in `store`, `<ticks::Chime as std::ops::Drop>::drop` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Drop::drop`, `deterministic, pure`
+  = note: it calls `ticks::chime`, which calls `std::io::_print`, which has effect `console`
+  = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Chime as std::ops::Drop>::drop` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+
+error: `ticking::each_tick` is declared `deterministic` and `pure` but calls `<ticking::Each as std::iter::Iterator>::next`, whose claims are unknown
+  = note: in `app`, `<ticking::Each as std::iter::Iterator>::next` has no `#[warrant]` claim, and was checked against the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`, taking the table's word for what it calls: it calls `ticking::advance`, which calls `<store::ticks::Ticks as std::iter::Iterator>::next`
   = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
   = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
@@ -456,7 +513,7 @@ error: `ticking::weigh` is declared `deterministic` but calls `<store::ticks::We
   = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are checked as if it claimed `pure`
   = help: declare what `<ticks::Weight as std::clone::Clone>::clone` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 
-check failed: 8 errors
+check failed: 10 errors
 "##;
 
 /// What `check` reports on the copy, without `TICKS` and `TICKING`, once
@@ -511,6 +568,7 @@ fn check_a_copy_of_the_shop() {
     for warned in [
         "warning: `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim",
         "warning: `<ticks::Bell as std::ops::Drop>::drop` has no `#[warrant]` claim",
+        "warning: `<ticks::Chime as std::ops::Drop>::drop` has no `#[warrant]` claim",
     ] {
         assert!(stderr.contains(warned), "not warned: {warned}\n{stderr}");
     }

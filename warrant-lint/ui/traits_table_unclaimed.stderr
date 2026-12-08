@@ -31,5 +31,85 @@ LL |         Some(Instant::now())
    = help: declare what `<Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
    = help: this crate has no claims of its own: if no crate with claims uses this impl, `#![allow(unknown_lints, warrant_impl_exceeds_default)]` at the crate root silences this warning, and needs no dependency on `warrant-macros`
 
-warning: 2 warnings emitted
+warning: `<Link as std::ops::Drop>::drop` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Drop::drop`
+  --> $DIR/traits_table_unclaimed.rs:80:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `halt`, which calls `std::net::TcpStream::shutdown`, which has effect `network`
+  --> $DIR/traits_table_unclaimed.rs:81:9
+   |
+LL |         halt(&self.0);
+   |         ^^^^^^^^^^^^^
+   = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
+   = note: code with a claim in this crate that calls `<Link as std::ops::Drop>::drop` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
+   = help: declare what `<Link as std::ops::Drop>::drop` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+   = help: this crate has no claims of its own: if no crate with claims uses this impl, `#![allow(unknown_lints, warrant_impl_exceeds_default)]` at the crate root silences this warning, and needs no dependency on `warrant-macros`
+
+warning: `<Profile as std::default::Default>::default` has no `#[warrant]` claim, and does more than the claims the table gives `std::default::Default::default`
+  --> $DIR/traits_table_unclaimed.rs:99:5
+   |
+LL |     fn default() -> Self {
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `profile_name`, which calls `lookup`, which calls `std::env::var`, which has effect `env`
+  --> $DIR/traits_table_unclaimed.rs:101:19
+   |
+LL |             name: profile_name(),
+   |                   ^^^^^^^^^^^^^^
+   = note: the claims on `std::default::Default::default` come from the built-in table: `"std::default::Default::default" = "pure, deterministic"`
+   = note: code with a claim in this crate that calls `<Profile as std::default::Default>::default` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
+   = help: declare what `<Profile as std::default::Default>::default` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+   = help: this crate has no claims of its own: if no crate with claims uses this impl, `#![allow(unknown_lints, warrant_impl_exceeds_default)]` at the crate root silences this warning, and needs no dependency on `warrant-macros`
+
+warning: `<Waiting as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`
+  --> $DIR/traits_table_unclaimed.rs:143:5
+   |
+LL |     fn next(&mut self) -> Option<Instant> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `wait_even`, which calls `wait_odd`, which calls `std::time::Instant::now`, which has effect `clock`
+  --> $DIR/traits_table_unclaimed.rs:144:9
+   |
+LL |         wait_even(self.0)
+   |         ^^^^^^^^^^^^^^^^^
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+   = note: code with a claim in this crate that calls `<Waiting as std::iter::Iterator>::next` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
+   = help: declare what `<Waiting as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+   = help: this crate has no claims of its own: if no crate with claims uses this impl, `#![allow(unknown_lints, warrant_impl_exceeds_default)]` at the crate root silences this warning, and needs no dependency on `warrant-macros`
+
+warning: `<Hook as std::ops::Drop>::drop` has no `#[warrant]` claim, and calls a function value of type `fn()`, whose claims are unknown, so it may do more than the claims the table gives `std::ops::Drop::drop`
+  --> $DIR/traits_table_unclaimed.rs:154:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls a function value of type `fn()`, whose effects are unknown
+  --> $DIR/traits_table_unclaimed.rs:155:9
+   |
+LL |         (self.0)();
+   |         ^^^^^^^^^^
+   = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
+   = note: code with a claim in this crate that calls `<Hook as std::ops::Drop>::drop` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
+   = help: declare what `<Hook as std::ops::Drop>::drop` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+   = help: this crate has no claims of its own: if no crate with claims uses this impl, `#![allow(unknown_lints, warrant_impl_exceeds_default)]` at the crate root silences this warning, and needs no dependency on `warrant-macros`
+
+warning: `<Alarm as std::ops::Drop>::drop` has no `#[warrant]` claim, and calls a function value of type `fn()` (through `fire`), whose claims are unknown, so it may do more than the claims the table gives `std::ops::Drop::drop`
+  --> $DIR/traits_table_unclaimed.rs:166:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `fire`, which calls a function value of type `fn()`, whose effects are unknown
+  --> $DIR/traits_table_unclaimed.rs:167:9
+   |
+LL |         fire(self);
+   |         ^^^^^^^^^^
+   = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
+   = note: code with a claim in this crate that calls `<Alarm as std::ops::Drop>::drop` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
+   = help: declare what `<Alarm as std::ops::Drop>::drop` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+   = help: this crate has no claims of its own: if no crate with claims uses this impl, `#![allow(unknown_lints, warrant_impl_exceeds_default)]` at the crate root silences this warning, and needs no dependency on `warrant-macros`
+
+warning: 7 warnings emitted
 
