@@ -122,31 +122,157 @@ impl fmt::Display for Class {
 /// with a newline.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    files: Vec<FileReport>,
+    pub(crate) files: Vec<FileReport>,
+    /// Said before everything else, each as `warning: ...`.
+    pub(crate) warnings: Vec<String>,
 }
 
 /// What changed in one crate file.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct FileReport {
+pub(crate) struct FileReport {
+    /// The file's name, `store.lib.claims`.
+    pub(crate) name: String,
     /// `crate (kind)`.
-    heading: String,
+    pub(crate) heading: String,
     /// Said under the heading, before the classes.
     note: Option<&'static str>,
     /// Sorted by class, then key.
-    entries: Vec<Entry>,
+    pub(crate) entries: Vec<Entry>,
 }
 
 /// One changed line (of a function or a default), or the file itself.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Entry {
-    class: Class,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Entry {
+    pub(crate) class: Class,
     /// What the entry is (the file, a default, a function), then its path
     /// or module: the order within a class.
-    key: (u8, String),
-    /// The entry's own line.
-    head: String,
+    pub(crate) key: (u8, String),
+    /// What changed.
+    pub(crate) what: What,
     /// One indented line per change.
-    changes: Vec<String>,
+    pub(crate) changes: Vec<Change>,
+    /// Who is affected, when asked for (`--consumers`), rendered after the
+    /// changes.
+    pub(crate) consumers: Option<crate::consumers::Affected>,
+}
+
+/// What an [`Entry`] is about, as its first line says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum What {
+    /// A crate file added or removed.
+    File { name: String, added: bool },
+    /// A default added, removed or changed. `count` says how many lines it
+    /// covers; `covered` are the paths of those whose only change is the
+    /// default's, which are not listed on their own.
+    Default {
+        module: String,
+        old: Option<Claims>,
+        new: Option<Claims>,
+        count: String,
+        covered: Vec<String>,
+    },
+    /// A function's line added, removed or changed.
+    Function {
+        path: String,
+        old: Option<SnapshotLine>,
+        new: Option<SnapshotLine>,
+    },
+    /// Lines that share a path and can't be told apart.
+    Duplicates { path: String },
+}
+
+/// One change to a line: its class (`None` for one that changes no
+/// claim), its text, and whose reliance on the claim it breaks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Change {
+    pub(crate) class: Option<Class>,
+    pub(crate) text: String,
+    pub(crate) affects: Affects,
+}
+
+/// Whose reliance on a claim a change breaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Affects {
+    /// Nobody's.
+    Nobody,
+    /// Callers' (through the trait, for a trait method's declaration).
+    Callers,
+    /// The implementors' of a trait method's declaration.
+    Implementors,
+}
+
+impl Change {
+    fn new(class: Option<Class>, text: String) -> Change {
+        Change {
+            class,
+            text,
+            affects: Affects::Nobody,
+        }
+    }
+
+    pub(crate) fn affecting(class: Class, text: String, affects: Affects) -> Change {
+        Change {
+            class: Some(class),
+            text,
+            affects,
+        }
+    }
+}
+
+impl fmt::Display for What {
+    /// The entry's first line.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            What::File { name, added: true } => write!(f, "file added: {name}"),
+            What::File { name, added: false } => write!(f, "file removed: {name}"),
+            What::Default {
+                module,
+                old,
+                new,
+                count,
+                ..
+            } => match (old, new) {
+                (Some(old), Some(new)) => {
+                    write!(f, "default `{module}` = {old} -> {new}  ({count})")
+                }
+                (None, Some(new)) => write!(f, "added: default `{module}` = {new}  ({count})"),
+                (Some(old), None) => {
+                    write!(f, "removed: default `{module}` = {old}  ({count})")
+                }
+                (None, None) => unreachable!("a default is on at least one side"),
+            },
+            What::Function { path, old, new } => match (old, new) {
+                (Some(old), Some(new)) => {
+                    let claims = if old.claims == new.claims {
+                        old.claims.to_string()
+                    } else {
+                        format!("{} -> {}", old.claims, new.claims)
+                    };
+                    let marks = if old.marks == new.marks {
+                        if old.marks.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  # {}", old.marks)
+                        }
+                    } else {
+                        format!(
+                            "  # {} -> {}",
+                            marks_text(&old.marks),
+                            marks_text(&new.marks)
+                        )
+                    };
+                    write!(f, "{path} = {claims}{marks}")
+                }
+                (None, Some(line)) => write!(f, "added: {line}"),
+                (Some(line), None) => write!(f, "removed: {line}"),
+                (None, None) => unreachable!("a line is on at least one side"),
+            },
+            What::Duplicates { path } => write!(
+                f,
+                "{path}: more than one line, can't be told apart; compare by hand"
+            ),
+        }
+    }
 }
 
 /// The kinds of entry, in the order they are listed within a class.
@@ -178,6 +304,9 @@ impl Report {
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for warning in &self.warnings {
+            writeln!(f, "warning: {warning}")?;
+        }
         if self.files.is_empty() {
             return writeln!(f, "no claims changed");
         }
@@ -193,9 +322,12 @@ impl fmt::Display for Report {
                 }
                 writeln!(f, "  {class}:")?;
                 for entry in entries {
-                    writeln!(f, "    {}", entry.head)?;
+                    writeln!(f, "    {}", entry.what)?;
                     for change in &entry.changes {
-                        writeln!(f, "      {change}")?;
+                        writeln!(f, "      {}", change.text)?;
+                    }
+                    if let Some(consumers) = &entry.consumers {
+                        write!(f, "{consumers}")?;
                     }
                 }
             }
@@ -219,7 +351,10 @@ pub fn diff(
         .into_iter()
         .filter_map(|name| diff_file(name, base.get(name), head.get(name)))
         .collect();
-    Ok(Report { files })
+    Ok(Report {
+        files,
+        warnings: Vec::new(),
+    })
 }
 
 fn read_all(
@@ -270,8 +405,8 @@ fn diff_file(
 
     let mut entries = Vec::new();
     match (base, head) {
-        (None, Some(_)) => entries.push(file_entry(format!("file added: {name}"))),
-        (Some(_), None) => entries.push(file_entry(format!("file removed: {name}"))),
+        (None, Some(_)) => entries.push(file_entry(name, true)),
+        (Some(_), None) => entries.push(file_entry(name, false)),
         _ => {}
     }
 
@@ -285,32 +420,44 @@ fn diff_file(
                 Entry {
                     class: class_of(&changes),
                     key: (DEFAULT, module.clone()),
-                    head: format!(
-                        "default `{module}` = {old} -> {new}  ({})",
-                        count_text(count, traits)
-                    ),
-                    changes: texts(changes),
+                    what: What::Default {
+                        module: module.clone(),
+                        old: Some(old.clone()),
+                        new: Some(new.clone()),
+                        count: count_text(count, traits),
+                        covered: Vec::new(),
+                    },
+                    changes,
+                    consumers: None,
                 }
             }
             (None, Some(new)) => Entry {
                 class: Class::Coverage,
                 key: (DEFAULT, module.clone()),
-                head: format!(
-                    "added: default `{module}` = {new}  ({})",
-                    count_text_at(&head_lines, module)
-                ),
+                what: What::Default {
+                    module: module.clone(),
+                    old: None,
+                    new: Some(new.clone()),
+                    count: count_text_at(&head_lines, module),
+                    covered: Vec::new(),
+                },
                 changes: Vec::new(),
+                consumers: None,
             },
             (Some(old), None) => Entry {
                 // The functions it covered usually still exist, and are no
                 // longer checked.
                 class: Class::Voided,
                 key: (DEFAULT, module.clone()),
-                head: format!(
-                    "removed: default `{module}` = {old}  ({})",
-                    count_text_at(&base_lines, module)
-                ),
+                what: What::Default {
+                    module: module.clone(),
+                    old: Some(old.clone()),
+                    new: None,
+                    count: count_text_at(&base_lines, module),
+                    covered: Vec::new(),
+                },
                 changes: Vec::new(),
+                consumers: None,
             },
             (None, None) => unreachable!("the module comes from one of the two maps"),
         };
@@ -324,28 +471,48 @@ fn diff_file(
     for line in &head_lines {
         paths.entry(&line.path).or_default().1.push(line);
     }
+    // The lines left out as exactly their default's change, by module.
+    let mut folded: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (path, (old, new)) in paths {
         if old.len() > 1 || new.len() > 1 {
             entries.extend(duplicates_entry(path, old, new));
             continue;
         }
         let (old, new) = (old.first().copied(), new.first().copied());
-        if old == new || only_the_defaults_change(old, new, &base_defaults, &head_defaults) {
+        if old == new {
+            continue;
+        }
+        if let Some(module) = only_the_defaults_change(old, new, &base_defaults, &head_defaults) {
+            folded.entry(module).or_default().push(path.to_owned());
             continue;
         }
         entries.push(line_entry(path, old, new));
+    }
+    for entry in &mut entries {
+        if let What::Default {
+            module, covered, ..
+        } = &mut entry.what
+        {
+            *covered = folded.remove(module.as_str()).unwrap_or_default();
+        }
     }
 
     if entries.is_empty() {
         return None;
     }
-    entries.sort();
+    sort_entries(&mut entries);
     let file = head.or(base).expect("a file on at least one side");
     Some(FileReport {
+        name: name.to_owned(),
         heading: format!("{} ({})", file.crate_name, file.kind),
         note,
         entries,
     })
+}
+
+/// Sorts entries by class, then key: the order the report lists them in.
+pub(crate) fn sort_entries(entries: &mut [Entry]) {
+    entries.sort_by(|a, b| (a.class, &a.key).cmp(&(b.class, &b.key)));
 }
 
 /// Marks each of `lines` that has a line marked `trait` in `from` with the
@@ -363,12 +530,16 @@ fn inherit_trait_marks(lines: &mut [SnapshotLine], from: &[SnapshotLine]) {
     }
 }
 
-fn file_entry(head: String) -> Entry {
+fn file_entry(name: &str, added: bool) -> Entry {
     Entry {
         class: Class::Coverage,
         key: (FILE, String::new()),
-        head,
+        what: What::File {
+            name: name.to_owned(),
+            added,
+        },
         changes: Vec::new(),
+        consumers: None,
     }
 }
 
@@ -401,22 +572,21 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// Whether a function's line changed only as the default it carries did:
-/// on each side the line is there exactly when the default is, carries it,
-/// and has its claims, and the line's other marks are the same (none, if it
-/// is on one side only). The default's own entry counts it.
-fn only_the_defaults_change(
-    old: Option<&SnapshotLine>,
-    new: Option<&SnapshotLine>,
+/// The default whose module a function's line carries, if the line
+/// changed only as that default did: on each side the line is there exactly
+/// when the default is, carries it, and has its claims, and the line's
+/// other marks are the same (none, if it is on one side only). The default's
+/// own entry counts it.
+fn only_the_defaults_change<'a>(
+    old: Option<&'a SnapshotLine>,
+    new: Option<&'a SnapshotLine>,
     base_defaults: &BTreeMap<String, Claims>,
     head_defaults: &BTreeMap<String, Claims>,
-) -> bool {
-    let Some(module) = new.or(old).and_then(|line| line.marks.default_module()) else {
-        return false;
-    };
+) -> Option<&'a str> {
+    let module = new.or(old).and_then(|line| line.marks.default_module())?;
     let (old_default, new_default) = (base_defaults.get(module), head_defaults.get(module));
     if old_default == new_default {
-        return false;
+        return None;
     }
     let fits = |line: Option<&SnapshotLine>, default: Option<&Claims>| match (line, default) {
         (None, None) => true,
@@ -426,9 +596,9 @@ fn only_the_defaults_change(
         _ => false,
     };
     if !fits(old, old_default) || !fits(new, new_default) {
-        return false;
+        return None;
     }
-    match (old, new) {
+    let only = match (old, new) {
         (Some(old), Some(new)) => old.marks == new.marks,
         (Some(line), None) | (None, Some(line)) => {
             line.marks.apart_from().is_empty()
@@ -436,7 +606,8 @@ fn only_the_defaults_change(
                 && line.marks.expected().next().is_none()
         }
         (None, None) => false,
-    }
+    };
+    only.then_some(module)
 }
 
 /// Lines that share a path can't be told apart. Identical ones cancel; if
@@ -462,23 +633,35 @@ fn duplicates_entry(path: &str, old: Vec<&SnapshotLine>, new: Vec<&SnapshotLine>
     Some(Entry {
         class: Class::Voided,
         key: (FUNCTION, path.to_owned()),
-        head: format!("{path}: more than one line, can't be told apart; compare by hand"),
-        changes: removed.into_iter().chain(added).collect(),
+        what: What::Duplicates {
+            path: path.to_owned(),
+        },
+        changes: removed
+            .into_iter()
+            .chain(added)
+            .map(|text| Change::affecting(Class::Voided, text, Affects::Callers))
+            .collect(),
+        consumers: None,
     })
 }
 
 /// The entry for a function's line that changed, was added or was removed.
 fn line_entry(path: &str, old: Option<&SnapshotLine>, new: Option<&SnapshotLine>) -> Entry {
     let key = (FUNCTION, path.to_owned());
+    let what = What::Function {
+        path: path.to_owned(),
+        old: old.cloned(),
+        new: new.cloned(),
+    };
     let (old, new) = match (old, new) {
         (Some(old), Some(new)) => (old, new),
-        (None, Some(line)) | (Some(line), None) => {
-            let word = if old.is_none() { "added" } else { "removed" };
+        (None, Some(_)) | (Some(_), None) => {
             return Entry {
                 class: Class::Coverage,
                 key,
-                head: format!("{word}: {line}"),
+                what,
                 changes: Vec::new(),
+                consumers: None,
             };
         }
         (None, None) => unreachable!("a path has a line on at least one side"),
@@ -490,29 +673,12 @@ fn line_entry(path: &str, old: Option<&SnapshotLine>, new: Option<&SnapshotLine>
     };
     let mut changes = claim_changes(&old.claims, &new.claims, role);
     changes.extend(mark_changes(&old.marks, &new.marks));
-    let claims = if old.claims == new.claims {
-        old.claims.to_string()
-    } else {
-        format!("{} -> {}", old.claims, new.claims)
-    };
-    let marks = if old.marks == new.marks {
-        if old.marks.is_empty() {
-            String::new()
-        } else {
-            format!("  # {}", old.marks)
-        }
-    } else {
-        format!(
-            "  # {} -> {}",
-            marks_text(&old.marks),
-            marks_text(&new.marks)
-        )
-    };
     Entry {
         class: class_of(&changes),
         key,
-        head: format!("{path} = {claims}{marks}"),
-        changes: texts(changes),
+        what,
+        changes,
+        consumers: None,
     }
 }
 
@@ -524,22 +690,14 @@ fn marks_text(marks: &Marks) -> String {
     }
 }
 
-/// One change to a line, and its class; `None` for a change that changes
-/// no claim.
-type Change = (Option<Class>, String);
-
 /// The most severe class among the changes; [`Class::Coverage`] if none
 /// has one.
 fn class_of(changes: &[Change]) -> Class {
     changes
         .iter()
-        .filter_map(|(class, _)| *class)
+        .filter_map(|change| change.class)
         .min()
         .unwrap_or(Class::Coverage)
-}
-
-fn texts(changes: Vec<Change>) -> Vec<String> {
-    changes.into_iter().map(|(_, text)| text).collect()
 }
 
 /// Whose claims a line's are, which decides what narrowing them means.
@@ -605,25 +763,30 @@ fn claim_changes(old: &Claims, new: &Claims, role: Role) -> Vec<Change> {
     // Widening breaks callers; narrowing breaks implementors of a trait
     // method, and is safe otherwise.
     let widened = |text: String| match role {
-        Role::TraitMethod => (
-            Some(Class::Voided),
+        Role::TraitMethod => Change::affecting(
+            Class::Voided,
             format!("{text} (callers through the trait)"),
+            Affects::Callers,
         ),
-        Role::Function | Role::Default { .. } => (Some(Class::Voided), text),
+        Role::Function | Role::Default { .. } => {
+            Change::affecting(Class::Voided, text, Affects::Callers)
+        }
     };
     let narrowed = |text: String| match role {
-        Role::TraitMethod => (
-            Some(Class::Voided),
+        Role::TraitMethod => Change::affecting(
+            Class::Voided,
             format!("{text} (implementors of the trait)"),
+            Affects::Implementors,
         ),
-        Role::Default { traits } if traits > 0 => (
-            Some(Class::Voided),
+        Role::Default { traits } if traits > 0 => Change::affecting(
+            Class::Voided,
             format!(
                 "{text} (implementors of {})",
                 plural(traits, "trait method", "trait methods")
             ),
+            Affects::Implementors,
         ),
-        Role::Function | Role::Default { .. } => (Some(Class::Strengthened), text),
+        Role::Function | Role::Default { .. } => Change::new(Some(Class::Strengthened), text),
     };
     let mut changes = Vec::new();
     for effect in new.effects.difference(&old.effects) {
@@ -649,7 +812,7 @@ fn claim_changes(old: &Claims, new: &Claims, role: Role) -> Vec<Change> {
                 Warrant::Asserted => Class::Weakened,
                 Warrant::Checked => Class::Strengthened,
             };
-            changes.push((
+            changes.push(Change::new(
                 Some(class),
                 format!("{property}: {} -> {}", before.name(), after.name()),
             ));
@@ -657,7 +820,10 @@ fn claim_changes(old: &Claims, new: &Claims, role: Role) -> Vec<Change> {
     }
     if changes.is_empty() && old_claims != new_claims {
         // `pure` becoming `idempotent, pure`: the closure is the same.
-        changes.push((None, "written differently; callers see the same".to_owned()));
+        changes.push(Change::new(
+            None,
+            "written differently; callers see the same".to_owned(),
+        ));
     }
     changes
 }
@@ -684,27 +850,33 @@ fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
     let names: BTreeSet<&String> = old_lints.keys().chain(new_lints.keys()).collect();
     for lint in names {
         match (old_lints.get(lint), new_lints.get(lint)) {
-            (None, Some(how)) => changes.push((
-                Some(Class::Voided),
+            (None, Some(how)) => changes.push(Change::affecting(
+                Class::Voided,
                 format!("lint silenced: {lint} ({how})"),
+                Affects::Callers,
             )),
-            (Some(_), None) => changes.push((
+            (Some(_), None) => changes.push(Change::new(
                 Some(Class::Strengthened),
                 format!("lint no longer silenced: {lint}"),
             )),
-            (Some(before), Some(after)) if before != after => {
-                changes.push((None, format!("lint moved: {lint}: {before} -> {after}")))
-            }
+            (Some(before), Some(after)) if before != after => changes.push(Change::new(
+                None,
+                format!("lint moved: {lint}: {before} -> {after}"),
+            )),
             _ => {}
         }
     }
 
     let (old_apart, new_apart) = (old.apart_from(), new.apart_from());
     for name in new_apart.iter().filter(|n| !old_apart.contains(n)) {
-        changes.push((Some(Class::Voided), format!("apart from added: `{name}`")));
+        changes.push(Change::affecting(
+            Class::Voided,
+            format!("apart from added: `{name}`"),
+            Affects::Callers,
+        ));
     }
     for name in old_apart.iter().filter(|n| !new_apart.contains(n)) {
-        changes.push((
+        changes.push(Change::new(
             Some(Class::Strengthened),
             format!("apart from removed: `{name}`"),
         ));
@@ -715,7 +887,7 @@ fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
             let names: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
             names.join(", ")
         };
-        changes.push((
+        changes.push(Change::new(
             None,
             format!(
                 "apart from reordered: {} -> {}",
@@ -726,26 +898,26 @@ fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
     }
 
     match (old.default_module(), new.default_module()) {
-        (Some(module), None) => changes.push((
+        (Some(module), None) => changes.push(Change::new(
             Some(Class::Coverage),
             format!("became an exception to default `{module}`"),
         )),
-        (None, Some(module)) => changes.push((
+        (None, Some(module)) => changes.push(Change::new(
             Some(Class::Coverage),
             format!("no longer an exception: covered by default `{module}`"),
         )),
-        (Some(before), Some(after)) if before != after => changes.push((
+        (Some(before), Some(after)) if before != after => changes.push(Change::new(
             Some(Class::Coverage),
             format!("covered by default `{before}` -> `{after}`"),
         )),
         _ => {}
     }
     match (old.is_trait(), new.is_trait()) {
-        (false, true) => changes.push((
+        (false, true) => changes.push(Change::new(
             Some(Class::Coverage),
             "now a trait method declaration".to_owned(),
         )),
-        (true, false) => changes.push((
+        (true, false) => changes.push(Change::new(
             Some(Class::Coverage),
             "no longer a trait method declaration".to_owned(),
         )),

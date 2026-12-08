@@ -18,9 +18,14 @@
 //!   back by [`SnapshotFile`].
 //! - The contract diff between two snapshots, classified by what it means
 //!   for callers: [`diff`].
+//! - The facts file the lint writes for each compiled unit (functions, call
+//!   edges, impl relations), which `cargo warrant diff --consumers` joins
+//!   across the workspace: [`facts`].
 
+pub mod consumers;
 mod defaults;
 pub mod diff;
+pub mod facts;
 mod grammar;
 mod snapshot;
 mod table;
