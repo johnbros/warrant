@@ -447,4 +447,91 @@ fn main() {
     let _ = remote_retries(&Remote(settings()));
     let _ = first_retries(&First(vec![settings()]));
     let _ = operators(&mut Grid(vec![Level(1), Level(2)]), Level(1), Level(2));
+    let _ = beacon(&mut Beacon(1));
+    let _ = shown_text(&Shown(Loud(3)));
+    let _ = bracketed("a");
+    let mut polled = Polled(|| 1);
+    let _ = poll_once(&mut polled);
+    let _ = poll_all(polled);
+}
+
+// --- Local helpers with no claims (#54) ---------------------------------------
+
+// The quiet check of an unannotated impl follows calls into local functions
+// with no claims of their own: `Beacon`'s `next` sends through `ping`, and
+// the warning shows the chain. `pure` code that calls it is told its claims
+// are unknown, as before.
+struct Beacon(u32);
+
+fn ping(id: u32) -> u32 {
+    send(id);
+    id
+}
+
+impl Iterator for Beacon {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        Some(ping(self.0))
+    }
+}
+
+#[warrant(pure)]
+fn beacon(beacon: &mut Beacon) -> Option<u32> {
+    beacon.next()
+}
+
+// A generic helper is followed, and the types the impl gives it are checked
+// as for a local generic function with the entry's claims (rule 4): `frame`
+// formats `Loud`, whose `fmt` prints.
+struct Shown(Loud);
+
+fn frame<T: fmt::Display>(f: &mut fmt::Formatter<'_>, inner: &T) -> fmt::Result {
+    write!(f, "|{inner}|")
+}
+
+impl fmt::Display for Shown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        frame(f, &self.0)
+    }
+}
+
+#[warrant(pure)]
+fn shown_text(shown: &Shown) -> String {
+    shown.to_string()
+}
+
+// Only quiet checks follow helpers: a function with a claim that calls a
+// local function with none is told its claims are unknown, however little
+// the helper does.
+fn brackets(text: &str) -> String {
+    format!("[{text}]")
+}
+
+#[warrant(pure)]
+fn bracketed(text: &str) -> String {
+    brackets(text)
+}
+
+// An impl all of whose findings are calls whose claims are unknown (here a
+// function value read from a field) may do more than the entry, or not:
+// its warning, and calls that reach it, say it may.
+struct Polled(fn() -> u32);
+
+impl Iterator for Polled {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        Some((self.0)())
+    }
+}
+
+#[warrant(pure)]
+fn poll_once(polled: &mut Polled) -> Option<u32> {
+    polled.next()
+}
+
+#[warrant(pure)]
+fn poll_all(polled: Polled) -> usize {
+    polled.count()
 }

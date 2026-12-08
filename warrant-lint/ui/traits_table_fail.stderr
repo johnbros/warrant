@@ -449,5 +449,108 @@ LL |     fn partial_cmp(&self, other: &Level) -> Option<std::cmp::Ordering> {
    = note: `Level` is passed to `std::cmp::PartialOrd::lt`, whose claims hold for implementations of `std::cmp::PartialOrd::partial_cmp` that keep to the table's; `<Level as std::cmp::PartialOrd>::partial_cmp` declares `effects(fs)`
    = note: the claims on `std::cmp::PartialOrd::partial_cmp` come from the built-in table: `"std::cmp::PartialOrd::partial_cmp" = "pure, deterministic"`
 
-error: aborting due to 30 previous errors; 3 warnings emitted
+warning: `<Beacon as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`
+  --> $DIR/traits_table_fail.rs:474:5
+   |
+LL |     fn next(&mut self) -> Option<u32> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `ping`, which calls `send`, which has effect `network`
+  --> $DIR/traits_table_fail.rs:475:14
+   |
+LL |         Some(ping(self.0))
+   |              ^^^^^^^^^^^^
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+   = note: code with a claim in this crate that calls `<Beacon as std::iter::Iterator>::next` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
+   = help: declare what `<Beacon as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+
+error: `beacon` is declared `pure` but calls `<Beacon as std::iter::Iterator>::next`, which has no `#[warrant]` claim and does more than the claims the table gives `std::iter::Iterator::next`
+  --> $DIR/traits_table_fail.rs:481:5
+   |
+LL |     beacon.next()
+   |     ^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+   = note: those claims hold for implementations that keep to them; `<Beacon as std::iter::Iterator>::next` does not (see the warning on it), so what it does is unknown
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `<Beacon as std::iter::Iterator>::next` saying what it does
+   = help: otherwise, if `beacon` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+warning: `<Shown as std::fmt::Display>::fmt` has no `#[warrant]` claim, and does more than the claims the table gives `std::fmt::Display::fmt`
+  --> $DIR/traits_table_fail.rs:494:5
+   |
+LL |     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `frame`, which may call `<Loud as std::fmt::Display>::fmt`, which has effect `console`
+  --> $DIR/traits_table_fail.rs:495:9
+   |
+LL |         frame(f, &self.0)
+   |         ^^^^^^^^^^^^^^^^^
+   = note: the claims on `std::fmt::Display::fmt` come from the built-in table: `"std::fmt::*" = "pure, deterministic"`
+   = note: code with a claim in this crate that calls `<Shown as std::fmt::Display>::fmt` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
+   = help: declare what `<Shown as std::fmt::Display>::fmt` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+
+error: `shown_text` is declared `pure` but calls `std::string::ToString::to_string`, which may call `<Shown as std::fmt::Display>::fmt`, which has no `#[warrant]` claim and does more than the claims the table gives `std::fmt::Display::fmt`
+  --> $DIR/traits_table_fail.rs:501:5
+   |
+LL |     shown.to_string()
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `Shown` is passed to `std::string::ToString::to_string`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<Shown as std::fmt::Display>::fmt` has no `#[warrant]` claim and does more (see the warning on it)
+   = note: the claims on `std::fmt::Display::fmt` come from the built-in table: `"std::fmt::*" = "pure, deterministic"`
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `<Shown as std::fmt::Display>::fmt` saying what it does
+   = help: otherwise, if `shown_text` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `bracketed` is declared `pure` but calls `brackets`, which has no `#[warrant]` claim
+  --> $DIR/traits_table_fail.rs:513:5
+   |
+LL |     brackets(text)
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `brackets`
+   = help: otherwise, if `bracketed` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+warning: `<Polled as std::iter::Iterator>::next` has no `#[warrant]` claim, and calls a function value of type `fn() -> u32`, whose claims are unknown, so it may do more than the claims the table gives `std::iter::Iterator::next`
+  --> $DIR/traits_table_fail.rs:524:5
+   |
+LL |     fn next(&mut self) -> Option<u32> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls a function value of type `fn() -> u32`, whose effects are unknown
+  --> $DIR/traits_table_fail.rs:525:14
+   |
+LL |         Some((self.0)())
+   |              ^^^^^^^^^^
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+   = note: code with a claim in this crate that calls `<Polled as std::iter::Iterator>::next` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
+   = help: declare what `<Polled as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+
+error: `poll_once` is declared `pure` but calls `<Polled as std::iter::Iterator>::next`, which has no `#[warrant]` claim and may do more than the claims the table gives `std::iter::Iterator::next`
+  --> $DIR/traits_table_fail.rs:531:5
+   |
+LL |     polled.next()
+   |     ^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+   = note: those claims hold for implementations that keep to them; `<Polled as std::iter::Iterator>::next` may not (see the warning on it), so what it does is unknown
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `<Polled as std::iter::Iterator>::next` saying what it does
+   = help: otherwise, if `poll_once` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `poll_all` is declared `pure` but calls `std::iter::Iterator::count`, which may call `<Polled as std::iter::Iterator>::next`, which has no `#[warrant]` claim and may do more than the claims the table gives `std::iter::Iterator::next`
+  --> $DIR/traits_table_fail.rs:536:5
+   |
+LL |     polled.count()
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `Polled` is passed to `std::iter::Iterator::count`, whose claims hold for implementations of `std::iter::Iterator::next` that keep to the table's; `<Polled as std::iter::Iterator>::next` has no `#[warrant]` claim and may do more (see the warning on it)
+   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `<Polled as std::iter::Iterator>::next` saying what it does
+   = help: otherwise, if `poll_all` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: aborting due to 35 previous errors; 6 warnings emitted
 

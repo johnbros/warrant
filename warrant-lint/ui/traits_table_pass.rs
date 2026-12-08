@@ -310,4 +310,74 @@ fn main() {
         &std::sync::RwLock::new(String::new()),
     );
     let _ = path_len(&std::path::PathBuf::new());
+    let _ = label_text(&Label("a".into()));
+    let _ = framed_text(&Framed(Label("b".into())));
+    let _ = fresh_level();
+}
+
+// --- Local helpers with no claims (#54) ---------------------------------------
+
+// The quiet check of an unannotated impl follows calls into local functions
+// with no claims of their own, against the same entry. `Label`'s `fmt` calls
+// `bracket`, which only formats, so it keeps to `Display::fmt`'s entry, and
+// `pure` code may format it. Code with a claim that called `bracket` itself
+// would be told its claims are unknown (`traits_table_fail.rs`).
+struct Label(String);
+
+fn bracket(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
+    write!(f, "[{text}]")
+}
+
+impl fmt::Display for Label {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        bracket(f, &self.0)
+    }
+}
+
+#[warrant(pure)]
+fn label_text(label: &Label) -> String {
+    label.to_string()
+}
+
+// A generic helper is followed too, and the types it is given here are
+// checked as for a local generic function with the entry's claims (rule 4):
+// `Label`'s `fmt` keeps to the entry, so `Framed`'s does.
+struct Framed(Label);
+
+fn frame<T: fmt::Display>(f: &mut fmt::Formatter<'_>, inner: &T) -> fmt::Result {
+    write!(f, "|{inner}|")
+}
+
+impl fmt::Display for Framed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        frame(f, &self.0)
+    }
+}
+
+#[warrant(pure)]
+fn framed_text(framed: &Framed) -> String {
+    framed.to_string()
+}
+
+// Helpers that call each other, and keep to the entry: a cycle adds nothing.
+#[derive(Debug, PartialEq)]
+struct Level(u32);
+
+fn settle(n: u32) -> u32 {
+    if n > 10 { settle_down(n - 1) } else { n }
+}
+
+fn settle_down(n: u32) -> u32 {
+    settle(n / 2)
+}
+
+impl Default for Level {
+    fn default() -> Level {
+        Level(settle(40))
+    }
+}
+
+#[warrant(pure, deterministic)]
+fn fresh_level() -> Level {
+    Level::default()
 }
