@@ -8,26 +8,50 @@
 //! snapshot`), relative to the workspace root, so the diff runs anywhere,
 //! on stable.
 //!
+//! With `--consumers` (M2b, #49), the head must be the working tree: the
+//! workspace is checked with `cargo dylint`, whose diagnostics are printed,
+//! and the facts the lint writes for each unit ([`collect`]) say who calls
+//! each function whose claims are voided (`warrant_core::consumers`).
+//!
 //! This binary only finds the root, reads the files, calls the diff,
 //! prints and exits: 0 when nothing is voided, 1 when something is, 2 when
 //! the diff could not be made.
 
+mod collect;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use warrant_core::consumers::Graph;
+
 const USAGE: &str = "\
 Usage: cargo warrant diff [--dir <dir>] <base> [<head>]
+       cargo warrant diff --consumers [--dir <dir>] <base> [-- <dylint args>...]
+       cargo warrant facts [-- <dylint args>...]
 
-Compares the claims snapshots committed at git revision <base> with those at
-<head>, or in the working tree if <head> is not given, and reports the claims
-each change voids, weakens or strengthens, and what it covers. Run it anywhere
-in a Cargo workspace; nothing is built.
+`diff` compares the claims snapshots committed at git revision <base> with
+those at <head>, or in the working tree if <head> is not given, and reports the
+claims each change voids, weakens or strengthens, and what it covers. Run it
+anywhere in a Cargo workspace; nothing is built.
+
+With `--consumers`, it also lists who each voided claim affects: the callers
+at head of each function whose claims it voids, each classified as propagated,
+absorbed, asserted, silenced, breaks or unclaimed, and, for a trait method
+whose claims narrowed, its implementors. The head must be the working tree:
+the workspace is checked with `cargo dylint` (by default `cargo dylint --all`;
+<dylint args> replace `--all`, and anything after a further `--` goes to `cargo
+check`), whose diagnostics are printed, and warrant-lint's facts about each
+crate are read from cargo's target directory.
+
+`facts` checks the workspace the same way and prints the facts, joined, by
+path: a debugging aid.
 
 Options:
-  --dir <dir>  The snapshot directory on both sides, relative to the workspace
-               root. By default, each side's `dylint.toml` names it
-               (`[warrant_lint] snapshot`).
-  -h, --help   Print this help.
+  --dir <dir>   The snapshot directory on both sides, relative to the workspace
+                root. By default, each side's `dylint.toml` names it
+                (`[warrant_lint] snapshot`).
+  --consumers   List who each voided claim affects (see above).
+  -h, --help    Print this help.
 
 Exit status: 0 when nothing is voided, 1 when something is, 2 when the diff
 could not be made.
@@ -50,16 +74,41 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(&command) {
-        Ok(report) => {
+    let result = match &command {
+        Subcommand::Diff(diff) => run(diff),
+        Subcommand::Facts { dylint } => facts(dylint).map(|text| {
+            print!("{text}");
+            Exit::Code(ExitCode::SUCCESS)
+        }),
+    };
+    match result {
+        Ok(Exit::Report(report)) => {
             print!("{report}");
             ExitCode::from(if report.is_voided() { 1 } else { 0 })
         }
+        Ok(Exit::Code(code)) => code,
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::from(2)
         }
     }
+}
+
+/// What a command ends with, short of an error.
+enum Exit {
+    /// A diff's report, printed, and its exit status.
+    Report(warrant_core::diff::Report),
+    Code(ExitCode),
+}
+
+/// The command asked for.
+#[derive(Debug, PartialEq, Eq)]
+enum Subcommand {
+    Diff(Diff),
+    /// `cargo warrant facts`, with what to pass to `cargo dylint`.
+    Facts {
+        dylint: Vec<String>,
+    },
 }
 
 /// `cargo warrant diff`'s arguments.
@@ -70,22 +119,46 @@ struct Diff {
     head: Option<String>,
     /// Overrides each side's `dylint.toml`.
     dir: Option<String>,
+    /// List who each voided claim affects, checking the workspace with
+    /// `cargo dylint` and these arguments.
+    consumers: Option<Vec<String>>,
 }
 
 /// The command the arguments (after `warrant`) ask for; `None` for help.
-fn parse_args(args: &[String]) -> Result<Option<Diff>, String> {
+fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
     let Some((command, rest)) = args.split_first() else {
         return Err("no command given".to_owned());
+    };
+    // Whatever follows `--` goes to `cargo dylint`.
+    let (rest, dylint) = match rest.iter().position(|arg| arg == "--") {
+        Some(index) => (&rest[..index], Some(rest[index + 1..].to_vec())),
+        None => (rest, None),
     };
     match command.as_str() {
         "-h" | "--help" | "help" => return Ok(None),
         "diff" => {}
+        "facts" => {
+            if let Some(arg) = rest.first() {
+                if arg == "-h" || arg == "--help" {
+                    return Ok(None);
+                }
+                return Err(format!("unexpected argument `{arg}`"));
+            }
+            return Ok(Some(Subcommand::Facts {
+                dylint: dylint.unwrap_or_default(),
+            }));
+        }
         other => return Err(format!("unknown command `{other}`")),
     }
     let mut revisions = Vec::new();
     let mut dir = None;
+    let mut consumers = false;
     let mut rest = rest.iter();
     while let Some(arg) = rest.next() {
+        if arg == "--consumers" {
+            consumers = true;
+            continue;
+        }
         let value = if arg == "--dir" {
             Some(rest.next().ok_or("`--dir` needs a directory")?.clone())
         } else {
@@ -112,26 +185,80 @@ fn parse_args(args: &[String]) -> Result<Option<Diff>, String> {
     if let Some(dir) = &dir {
         check_dir(dir).map_err(|problem| format!("`--dir` {problem}"))?;
     }
-    Ok(Some(Diff { base, head, dir }))
+    if dylint.is_some() && !consumers {
+        return Err(
+            "arguments after `--` are for `cargo dylint`, which only `--consumers` \
+                    runs"
+                .to_owned(),
+        );
+    }
+    if consumers && let Some(head) = &head {
+        return Err(format!(
+            "`--consumers` reads who calls what from building the head, so the head must be the \
+             working tree: check out `{head}` and run without it"
+        ));
+    }
+    Ok(Some(Subcommand::Diff(Diff {
+        base,
+        head,
+        dir,
+        consumers: consumers.then(|| dylint.unwrap_or_default()),
+    })))
 }
 
-fn run(command: &Diff) -> Result<warrant_core::diff::Report, String> {
+fn run(command: &Diff) -> Result<Exit, String> {
     let root = workspace_root()?;
     let base = Side::revision(&root, &command.base)?;
     let head = match &command.head {
         Some(revision) => Side::revision(&root, revision)?,
         None => Side::WorkingTree,
     };
+    // The check writes the snapshot, so it runs before the files are read.
+    let graph = match &command.consumers {
+        Some(dylint) => Some(collect::collect(&root, dylint)?),
+        None => None,
+    };
     let (base_dir, base_files) = base.snapshot_files(&root, command.dir.as_deref())?;
     let (head_dir, head_files) = head.snapshot_files(&root, command.dir.as_deref())?;
-    warrant_core::diff::diff(base_files, head_files).map_err(|error| {
+    let mut report = warrant_core::diff::diff(base_files, head_files.clone()).map_err(|error| {
         // Named by its path from the workspace root.
         let (side, dir) = match error.side {
-            warrant_core::diff::Side::Base => (&base, base_dir),
-            warrant_core::diff::Side::Head => (&head, head_dir),
+            warrant_core::diff::Side::Base => (&base, base_dir.as_str()),
+            warrant_core::diff::Side::Head => (&head, head_dir.as_str()),
         };
         format!("{}{dir}/{error}", side.prefix())
-    })
+    })?;
+    if let Some(collected) = graph {
+        for unchecked in &collected.unchecked {
+            report.warn(format!(
+                "`{unchecked}` was not checked (did cargo stop at a crate it depends on?), so \
+                 its functions are not among the consumers"
+            ));
+        }
+        let graph = Graph::new(collected.units);
+        let stale = graph.stale_snapshots(&head_files);
+        if !stale.is_empty() {
+            report.warn(format!(
+                "the claims snapshot in `{head_dir}` is stale: {} differ from what warrant-lint \
+                 computed; consumers are classified by what it computed",
+                stale.join(", ")
+            ));
+        }
+        report.add_consumers(&graph);
+    }
+    Ok(Exit::Report(report))
+}
+
+/// `cargo warrant facts`: the joined facts of the workspace, by path.
+fn facts(dylint: &[String]) -> Result<String, String> {
+    let root = workspace_root()?;
+    let collected = collect::collect(&root, dylint)?;
+    let mut text = String::new();
+    for unchecked in &collected.unchecked {
+        text.push_str(&format!("warning: `{unchecked}` was not checked\n"));
+    }
+    text.push_str(&Graph::new(collected.units).dump());
+    Ok(text)
 }
 
 /// The root of the workspace the current directory is in, as cargo says,
@@ -370,17 +497,79 @@ fn utf8(bytes: Vec<u8>, what: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    fn parse(args: &[&str]) -> Result<Option<Diff>, String> {
+    fn parse(args: &[&str]) -> Result<Option<Subcommand>, String> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         parse_args(&args)
     }
 
-    fn diff(base: &str, head: Option<&str>, dir: Option<&str>) -> Option<Diff> {
-        Some(Diff {
+    fn diff(base: &str, head: Option<&str>, dir: Option<&str>) -> Option<Subcommand> {
+        Some(Subcommand::Diff(Diff {
             base: base.to_owned(),
             head: head.map(str::to_owned),
             dir: dir.map(str::to_owned),
-        })
+            consumers: None,
+        }))
+    }
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn consumers_and_facts_arguments() {
+        assert_eq!(
+            parse(&["diff", "--consumers", "main"]),
+            Ok(Some(Subcommand::Diff(Diff {
+                base: "main".to_owned(),
+                head: None,
+                dir: None,
+                consumers: Some(Vec::new()),
+            })))
+        );
+        assert_eq!(
+            parse(&[
+                "diff",
+                "main",
+                "--consumers",
+                "--",
+                "--path",
+                "lint",
+                "--",
+                "-F",
+                "x"
+            ]),
+            Ok(Some(Subcommand::Diff(Diff {
+                base: "main".to_owned(),
+                head: None,
+                dir: None,
+                consumers: Some(strings(&["--path", "lint", "--", "-F", "x"])),
+            })))
+        );
+        assert_eq!(
+            parse(&["facts"]),
+            Ok(Some(Subcommand::Facts { dylint: Vec::new() }))
+        );
+        assert_eq!(
+            parse(&["facts", "--", "--path", "lint"]),
+            Ok(Some(Subcommand::Facts {
+                dylint: strings(&["--path", "lint"])
+            }))
+        );
+        assert_eq!(parse(&["facts", "--help"]), Ok(None));
+        for (args, error) in [
+            (
+                &["diff", "--consumers", "main", "HEAD"][..],
+                "`--consumers` reads who calls what from building the head, so the head must be \
+                 the working tree: check out `HEAD` and run without it",
+            ),
+            (
+                &["diff", "main", "--", "--all"][..],
+                "arguments after `--` are for `cargo dylint`, which only `--consumers` runs",
+            ),
+            (&["facts", "main"][..], "unexpected argument `main`"),
+        ] {
+            assert_eq!(parse(args), Err(error.to_owned()), "{args:?}");
+        }
     }
 
     #[test]
