@@ -310,6 +310,8 @@ impl Workspace {
             .current_dir(root)
             .args([
                 "metadata",
+                "--color",
+                "never",
                 "--format-version",
                 "1",
                 "--no-deps",
@@ -404,6 +406,8 @@ impl Workspace {
             .current_dir(root)
             .args([
                 "tree",
+                "--color",
+                "never",
                 "--edges",
                 "normal,build",
                 "--prefix",

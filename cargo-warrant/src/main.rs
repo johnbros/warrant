@@ -429,6 +429,8 @@ fn workspace_root() -> Result<PathBuf, String> {
     let output = Command::new(cargo)
         .args([
             "locate-project",
+            "--color",
+            "never",
             "--workspace",
             "--message-format",
             "plain",
