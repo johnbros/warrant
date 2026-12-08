@@ -2,7 +2,9 @@
 //! facts the lint writes for each unit, joined and printed by path
 //! (`cargo warrant facts`), and `cargo warrant diff --consumers` on a
 //! voiding change made to a temporary copy of the fixture (Milestone 2,
-//! M2b, #49).
+//! M2b, #49); `cargo warrant check` on the fixture, and on a temporary copy
+//! with impls in `store` that do more than the table's entries, used from
+//! functions with claims in `app`, and with a stale snapshot (M2c, #50).
 //!
 //! These live with the lint rather than with `cargo-warrant` because they
 //! need `cargo-dylint` (and `dylint-link`) on `PATH`, as `tests/shop.rs`
@@ -133,15 +135,7 @@ fn consumers_of_a_voiding_change() {
         std::fs::remove_dir_all(&repo).unwrap();
     }
     let shop = repo.join("shop");
-    copy_dir(&fixture_dir(), &shop);
-    let macros = Path::new(env!("CARGO_MANIFEST_DIR")).join("../warrant-macros");
-    let macros = macros.canonicalize().unwrap();
-    edit(&shop.join("Cargo.toml"), |text| {
-        text.replace(
-            "path = \"../../warrant-macros\"",
-            &format!("path = {:?}", macros.display().to_string()),
-        )
-    });
+    copy_shop(&shop);
     std::fs::write(shop.join("app/src/quotes.rs"), QUOTES).unwrap();
     edit(&shop.join("app/src/main.rs"), |text| {
         text.replace("mod receipt;\n", "mod quotes;\nmod receipt;\n")
@@ -238,6 +232,327 @@ fn consumers_of_a_voiding_change() {
         "no recheck:\n{stderr}"
     );
     assert_eq!(stdout(&output), REPORT, "\n{stderr}");
+}
+
+/// `cargo warrant check` on the fixture itself: its snapshot is fresh and
+/// nothing is vouched for beyond what it does, but `app`'s deliberate
+/// violations fail the lint, so `check` fails too.
+#[test]
+fn check_the_shop() {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let output = warrant(&fixture_dir(), &["check"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stdout(&output),
+        "error: `cargo dylint` reported 14 errors, printed above\n\ncheck failed: 1 error\n",
+        "\n{stderr}"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr.contains("error: `receipt::receipt_total` is declared `pure` but calls"),
+        "the diagnostics are not printed:\n{stderr}"
+    );
+}
+
+/// Added to a copy of the shop's `store`: impls with no `#[warrant]` that do
+/// more than the table's entries for their trait methods.
+const TICKS: &str = r#"//! A clock read one tick per step, a bell that rings when dropped, and a
+//! weight cloned with `f64::max`, by impls with no `#[warrant]` of their
+//! own: each does more than the built-in table's claims for its trait
+//! method.
+
+use std::time::Instant;
+use warrant_macros::warrant;
+
+/// Ticks of the monotonic clock since `start`.
+pub struct Ticks {
+    start: Instant,
+    left: u32,
+}
+
+impl Ticks {
+    /// `left` ticks counted from `start`.
+    #[warrant(pure, deterministic)]
+    pub fn from(start: Instant, left: u32) -> Ticks {
+        Ticks { start, left }
+    }
+}
+
+impl Iterator for Ticks {
+    type Item = u128;
+
+    /// Reads the clock: more than the table's `pure, deterministic` for
+    /// `Iterator::next`.
+    fn next(&mut self) -> Option<u128> {
+        self.left = self.left.checked_sub(1)?;
+        Some(self.start.elapsed().as_nanos())
+    }
+}
+
+/// Rings when dropped.
+pub struct Bell;
+
+impl Drop for Bell {
+    /// Prints: more than the table's `pure, deterministic` for `Drop::drop`.
+    fn drop(&mut self) {
+        println!("ding");
+    }
+}
+
+/// A weight whose `clone` is `pure` but not `deterministic`: `f64::max`
+/// may return either zero. All it misses is a property, so `store`'s build
+/// does not warn about it.
+pub struct Weight(pub f64);
+
+impl Clone for Weight {
+    fn clone(&self) -> Weight {
+        Weight(self.0.max(0.0))
+    }
+}
+"#;
+
+/// Added to a copy of the shop's `app`: functions with claims that use
+/// `TICKS`'s types, each accepted by the lint alone (#34).
+const TICKING: &str = r#"//! Functions with claims that use `store::ticks`, whose impls have no
+//! `#[warrant]` and do more than the table's entries for their trait
+//! methods. Only markers cross crates, so the lint takes the entries' word
+//! for them here.
+
+#![allow(dead_code)]
+
+use store::ticks::{Bell, Ticks, Weight};
+use warrant_macros::warrant;
+
+#[warrant(pure)]
+pub fn first_tick(ticks: &mut Ticks) -> Option<u128> {
+    ticks.next()
+}
+
+#[warrant(pure, deterministic)]
+pub fn total(ticks: Ticks) -> u128 {
+    let mut total = 0;
+    for tick in ticks {
+        total += tick;
+    }
+    total
+}
+
+#[warrant(pure)]
+pub fn tick_count(ticks: Ticks) -> usize {
+    ticks.count()
+}
+
+#[warrant(pure)]
+pub fn boxed(ticks: Ticks) -> Box<dyn Iterator<Item = u128>> {
+    Box::new(ticks)
+}
+
+#[warrant(pure)]
+pub fn ring(bell: Bell) -> u32 {
+    let _bell = bell;
+    1
+}
+
+#[warrant(deterministic)]
+pub fn weigh(weight: &Weight) -> Weight {
+    weight.clone()
+}
+
+/// `pure` without `deterministic`: `Weight`'s `clone` keeps to that.
+#[warrant(pure)]
+pub fn weigh_roughly(weight: &Weight) -> Weight {
+    weight.clone()
+}
+
+/// An iterator with no `#[warrant]` over another crate's: its own quiet
+/// check takes the table's word for `Ticks`'s `next`, so it keeps to the
+/// entry, and calls to it are given the entry's claims.
+pub struct Every(pub Ticks);
+
+impl Iterator for Every {
+    type Item = u128;
+
+    fn next(&mut self) -> Option<u128> {
+        self.0.next()
+    }
+}
+
+#[warrant(pure, deterministic)]
+pub fn any_tick(ticks: Ticks) -> bool {
+    Every(ticks).next().is_some()
+}
+"#;
+
+/// What `cargo warrant check` reports on the copy with `TICKS` and
+/// `TICKING`: the lint's errors (the shop's own), then each place in
+/// `ticking` that took a table entry's word for an impl in `store` that
+/// does more.
+const HOLE: &str = r##"error: `cargo dylint` reported 14 errors, printed above
+
+error: `ticking::any_tick` is declared `deterministic` and `pure` but calls `<ticking::Every as std::iter::Iterator>::next`, whose claims are unknown
+  = note: in `app`, `<ticking::Every as std::iter::Iterator>::next` has no `#[warrant]` claim, and was checked against the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`, taking the table's word for what it calls: it calls `<store::ticks::Ticks as std::iter::Iterator>::next`
+  = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
+  = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
+  = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+
+error: `ticking::boxed` is declared `pure` but converts `store::ticks::Ticks` to `dyn std::iter::Iterator<Item = u128>`, so calls through it may run `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
+  = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
+  = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+
+error: `ticking::first_tick` is declared `pure` but calls `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
+  = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
+  = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+
+error: `ticking::ring` is declared `pure` but drops a value of type `store::ticks::Bell`, running `<store::ticks::Bell as std::ops::Drop>::drop`, whose claims are unknown
+  = note: in `store`, `<ticks::Bell as std::ops::Drop>::drop` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Drop::drop`, `deterministic, pure`
+  = note: it calls `std::io::_print`, which has effect `console`
+  = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Bell as std::ops::Drop>::drop` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+
+error: `ticking::tick_count` is declared `pure` but calls `std::iter::Iterator::count`, which may call `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
+  = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
+  = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+
+error: `ticking::total` is declared `deterministic` and `pure` but calls `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
+  = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
+  = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+
+error: `ticking::weigh` is declared `deterministic` but calls `<store::ticks::Weight as std::clone::Clone>::clone`, which is not
+  = note: in `store`, `<ticks::Weight as std::clone::Clone>::clone` has no `#[warrant]` claim, and does more than the claims the table gives `std::clone::Clone::clone`, `deterministic, pure`
+  = note: it calls `f64::max`, which is not `deterministic`
+  = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are checked as if it claimed `pure`
+  = help: declare what `<ticks::Weight as std::clone::Clone>::clone` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+
+check failed: 8 errors
+"##;
+
+/// What `check` reports on the copy, without `TICKS` and `TICKING`, once
+/// its snapshot is stale: files edited by hand (one in a crate cargo checks
+/// again, so the lint has written it again, and one not), one deleted, and
+/// an orphan.
+const STALE: &str = r##"error: `cargo dylint` reported 14 errors, printed above
+
+error: `warrant/app.bin.claims` is not what warrant-lint computed for `app (bin)`
+  = note: line 7 is `cart_total = deterministic, pure` in the file, and warrant-lint computed `cart_total = pure`
+  = help: warrant-lint wrote it again in this run: review the change, and commit `warrant/app.bin.claims`
+
+error: `warrant/old.lib.claims` belongs to no crate checked in this run
+  = note: a crate or binary removed from the workspace, or renamed, leaves its file behind; warrant-lint never removes it
+  = help: delete `warrant/old.lib.claims`, and commit that
+
+error: `warrant/sim.lib.claims` is missing: warrant-lint computed a claims snapshot for `sim (lib)`
+  = help: warrant-lint writes it when cargo checks `sim (lib)` again, which it did not in this run; restore the committed file, or change a source file of the crate and run again
+
+error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (lib)`
+  = note: line 24 is `pricing::quote = pure` in the file, and warrant-lint computed `pricing::quote = effects(db_read)`
+  = help: warrant-lint writes it when cargo checks `store (lib)` again, which it did not in this run; restore the committed file, or change a source file of the crate and run again
+
+check failed: 5 errors
+"##;
+
+/// `cargo warrant check` on a copy of the shop with `TICKS` and `TICKING`,
+/// which the lint alone accepts, then with a stale snapshot.
+#[test]
+fn check_a_copy_of_the_shop() {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let shop = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check");
+    if shop.exists() {
+        std::fs::remove_dir_all(&shop).unwrap();
+    }
+    copy_shop(&shop);
+    std::fs::write(shop.join("store/src/ticks.rs"), TICKS).unwrap();
+    edit(&shop.join("store/src/lib.rs"), |text| {
+        text.replace("pub mod pricing;\n", "pub mod pricing;\npub mod ticks;\n")
+    });
+    std::fs::write(shop.join("app/src/ticking.rs"), TICKING).unwrap();
+    edit(&shop.join("app/src/main.rs"), |text| {
+        text.replace("mod receipt;\n", "mod receipt;\nmod ticking;\n")
+    });
+
+    // The lint alone: `store` is warned that its impls do more than the
+    // table's entries (all but `Weight`'s `clone`, which misses only a
+    // property), and nothing in `ticking` is reported.
+    let output = warrant(&shop, &["facts"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "\n{stderr}");
+    for warned in [
+        "warning: `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim",
+        "warning: `<ticks::Bell as std::ops::Drop>::drop` has no `#[warrant]` claim",
+    ] {
+        assert!(stderr.contains(warned), "not warned: {warned}\n{stderr}");
+    }
+    assert!(!stderr.contains("Weight"), "\n{stderr}");
+    assert!(!stderr.contains("ticking::"), "\n{stderr}");
+
+    let output = warrant(&shop, &["check"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stdout(&output), HOLE, "\n{stderr}");
+    assert_eq!(output.status.code(), Some(1));
+    // Two runs give the same report.
+    let again = warrant(&shop, &["check"], &[]);
+    assert_eq!(stdout(&again), HOLE);
+
+    // Back to the shop as it is, whose snapshot the lint writes again.
+    std::fs::remove_file(shop.join("store/src/ticks.rs")).unwrap();
+    std::fs::remove_file(shop.join("app/src/ticking.rs")).unwrap();
+    for file in ["store/src/lib.rs", "app/src/main.rs"] {
+        std::fs::copy(fixture_dir().join(file), shop.join(file)).unwrap();
+    }
+    let output = warrant(&shop, &["facts"], &[]);
+    assert!(output.status.success());
+
+    // A stale snapshot. Only `app`'s source changes, so cargo checks only
+    // `app` again, and the lint writes only its file.
+    let dir = shop.join("warrant");
+    edit(&dir.join("store.lib.claims"), |text| {
+        text.replace(
+            "pricing::quote = effects(db_read)\n",
+            "pricing::quote = pure\n",
+        )
+    });
+    edit(&dir.join("app.bin.claims"), |text| {
+        text.replace("cart_total = pure\n", "cart_total = deterministic, pure\n")
+    });
+    edit(&shop.join("app/src/audit.rs"), |text| {
+        format!("{text}\n// Changed.\n")
+    });
+    std::fs::remove_file(dir.join("sim.lib.claims")).unwrap();
+    std::fs::write(dir.join("old.lib.claims"), "# a crate since removed\n").unwrap();
+    let output = warrant(&shop, &["check"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stdout(&output), STALE, "\n{stderr}");
+    assert_eq!(output.status.code(), Some(1));
+    // `check` itself writes nothing.
+    assert!(!dir.join("sim.lib.claims").exists());
+}
+
+/// Copies the shop to `to`, with `warrant-macros` found from there.
+fn copy_shop(to: &Path) {
+    copy_dir(&fixture_dir(), to);
+    let macros = Path::new(env!("CARGO_MANIFEST_DIR")).join("../warrant-macros");
+    let macros = macros.canonicalize().unwrap();
+    edit(&to.join("Cargo.toml"), |text| {
+        text.replace(
+            "path = \"../../warrant-macros\"",
+            &format!("path = {:?}", macros.display().to_string()),
+        )
+    });
 }
 
 fn fixture_dir() -> PathBuf {
