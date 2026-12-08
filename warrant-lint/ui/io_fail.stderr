@@ -71,13 +71,13 @@ LL |     let _ = io::copy(file, &mut out);
    = note: `std::fs::File` is passed to `std::io::copy`, whose claims hold for implementations of `std::io::Read::read` that keep to the table's; `<std::fs::File as std::io::Read>::read` has `effects(fs)` from the table, under `std::fs::File::read`
    = note: the claims on `std::fs::File::read` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Read::read" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
-error: `emit_to_file` is declared `pure` but calls `Writer::<W>::emit`, which may call `<std::fs::File as std::io::Write>::write`, which has effect `fs`
+error: `emit_to_file` is declared `pure` but calls `Writer::emit`, which may call `<std::fs::File as std::io::Write>::write`, which has effect `fs`
   --> $DIR/io_fail.rs:97:5
    |
 LL |     writer.emit(b"x");
    |     ^^^^^^^^^^^^^^^^^
    |
-   = note: `std::fs::File` is passed to `Writer::<W>::emit`, whose claims hold for implementations of `std::io::Write::write` that keep to the table's; `<std::fs::File as std::io::Write>::write` has `effects(fs)` from the table, under `std::fs::File::write`
+   = note: `std::fs::File` is passed to `Writer::emit`, whose claims hold for implementations of `std::io::Write::write` that keep to the table's; `<std::fs::File as std::io::Write>::write` has `effects(fs)` from the table, under `std::fs::File::write`
    = note: the claims on `std::fs::File::write` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Write::write" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `out_to_file` is declared `pure` but converts `std::fs::File` to `dyn std::io::Write`, so calls through it may run `<std::fs::File as std::io::Write>::write`, which has effect `fs`

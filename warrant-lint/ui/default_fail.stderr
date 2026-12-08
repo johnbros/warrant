@@ -309,11 +309,61 @@ LL |     labs(x)
    = help: otherwise, if `magnitude` can't keep these claims, give it its own `#[warrant(...)]` with weaker claims: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
    = help: to make an exception, give `magnitude` its own `#[warrant(...)]`
 
+error: `Reader::first` is held to `pure` by default but calls `std::option::Option::unwrap`, which has effect `may_panic`
+  --> $DIR/default_fail.rs:245:10
+   |
+LL |         *self.bytes.first().unwrap()
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `Reader::first` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: the claims on `std::option::Option::unwrap` come from the built-in table: `"std::option::Option::unwrap" = "deterministic, effects(may_panic)"`
+   = help: to make an exception, give `Reader::first` its own `#[warrant(...)]`
+
+error: `<Reader as std::fmt::Display>::fmt` is held to `deterministic` by default but calls `core::fmt::rt::Argument::new_pointer`, which is not
+  --> $DIR/default_fail.rs:251:9
+   |
+LL |         write!(f, "{:p}", self.bytes)
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `<Reader as std::fmt::Display>::fmt` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: the claims on `core::fmt::rt::Argument::new_pointer` come from the built-in table: `"core::fmt::rt::Argument::new_pointer" = "pure"`
+   = note: `core::fmt::rt::Argument::new_pointer` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `core::fmt::rt::Argument::new_pointer` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "core::fmt::rt::Argument::new_pointer" = "deterministic, pure"
+   = help: if `<Reader as std::fmt::Display>::fmt` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
+   = help: to make an exception, give `<Reader as std::fmt::Display>::fmt` its own `#[warrant(...)]`
+
+error: `Wrap::head` is held to `pure` by default but calls `std::option::Option::unwrap`, which has effect `may_panic`
+  --> $DIR/default_fail.rs:261:10
+   |
+LL |         *self.items.first().unwrap()
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `Wrap::head` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = note: the claims on `std::option::Option::unwrap` come from the built-in table: `"std::option::Option::unwrap" = "deterministic, effects(may_panic)"`
+   = help: to make an exception, give `Wrap::head` its own `#[warrant(...)]`
+
+error: `show_wrap` is held to `pure` by default but calls `Wrap::show`, which has effect `console`
+  --> $DIR/default_fail.rs:272:5
+   |
+LL |     wrap.show();
+   |     ^^^^^^^^^^^
+   |
+note: `Wrap::show` is declared here
+  --> $DIR/default_fail.rs:265:5
+   |
+LL |     fn show(&self) {
+   |     ^^^^^^^^^^^^^^
+   = note: `show_wrap` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
+   = help: to make an exception, give `show_wrap` its own `#[warrant(...)]`
+
 warning: the default `"default_fail::shel" = "effects(console)"` in `dylint.toml` names no module of crate `default_fail`, so it covers nothing
    |
    = note: a module compiled out by `cfg` in this build is not seen; if that is why, allow `warrant_unmatched_default` in this crate's root
    = help: the modules in `default_fail` are `default_fail::loose` and `default_fail::shell`
    = note: `#[warn(warrant_unmatched_default)]` on by default
 
-error: aborting due to 22 previous errors; 2 warnings emitted
+error: aborting due to 26 previous errors; 2 warnings emitted
 

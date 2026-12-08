@@ -543,7 +543,7 @@ impl Warrant {
                 &owned
             }
         };
-        let caller_name = cx.tcx.def_path_str(caller);
+        let caller_name = fn_name(cx.tcx, caller);
         let site = Site {
             caller,
             caller_name: &caller_name,
@@ -1069,7 +1069,7 @@ impl Warrant {
             return;
         }
         let TableDefault { trait_fn, findings } = &default;
-        let name = tcx.def_path_str(impl_fn);
+        let name = fn_name(tcx, impl_fn);
         let trait_name = &trait_fn.name;
         const SHOWN: usize = 3;
         let span = report_span(cx, tcx.def_span(impl_fn));
@@ -1158,7 +1158,7 @@ impl Warrant {
             return;
         }
 
-        let name = tcx.def_path_str(impl_fn);
+        let name = fn_name(tcx, impl_fn);
         let trait_name = &bound.name;
         let mut span_notes = Vec::new();
         let mut notes = Vec::new();
@@ -1306,7 +1306,7 @@ impl Warrant {
         {
             return Callee {
                 def_id: impl_fn,
-                name: tcx.def_path_str(impl_fn),
+                name: fn_name(tcx, impl_fn),
                 claims: Some((Cow::Owned(claims), source(default))),
                 keys: Vec::new(),
                 impl_fn: None,
@@ -1318,7 +1318,7 @@ impl Warrant {
         if let Some((claims, default)) = self.declared(cx, def_id) {
             return Callee {
                 def_id,
-                name: tcx.def_path_str(def_id),
+                name: fn_name(tcx, def_id),
                 claims: Some((Cow::Owned(claims), source(default))),
                 keys: Vec::new(),
                 impl_fn,
@@ -1334,7 +1334,7 @@ impl Warrant {
                 paths::function_path(tcx, def_id).and_then(|path| self.config.table.lookup(&path));
             return Callee {
                 def_id,
-                name: tcx.def_path_str(def_id),
+                name: fn_name(tcx, def_id),
                 claims: None,
                 keys: Vec::new(),
                 impl_fn,
@@ -1351,7 +1351,7 @@ impl Warrant {
             && let Some(default) = self.table_default(cx, impl_fn)
             && !default.keeps()
         {
-            let name = tcx.def_path_str(impl_fn);
+            let name = fn_name(tcx, impl_fn);
             return match default.claims() {
                 Some(claims) => Callee {
                     def_id: impl_fn,
@@ -1431,7 +1431,7 @@ impl Warrant {
         }
         Callee {
             def_id,
-            name: path.clone().unwrap_or_else(|| tcx.def_path_str(def_id)),
+            name: path.clone().unwrap_or_else(|| fn_name(tcx, def_id)),
             claims: None,
             keys: [path, typed].into_iter().flatten().collect(),
             impl_fn,
@@ -1733,10 +1733,10 @@ impl Warrant {
                     }
                 }
             };
-            // An impl for a type with no path (`*const T`, `fn()`) prints as
-            // `core::hash::impls::<impl Hash for *const T>::hash`; name it
+            // A std impl for a type with no path (`*const T`, `fn()`) prints
+            // as `core::hash::impls::<impl Hash for *const T>::hash`; name it
             // by the type it was reached for instead.
-            let mut name = tcx.def_path_str(impl_fn);
+            let mut name = fn_name(tcx, impl_fn);
             if name.contains("<impl ") {
                 let trait_path = tcx.def_path_str(tcx.parent(trait_fn));
                 name = format!("<{self_ty} as {trait_path}>::{}", tcx.item_name(impl_fn));
@@ -2049,7 +2049,7 @@ impl Warrant {
         if dropped.is_empty() {
             return;
         }
-        let caller_name = tcx.def_path_str(caller);
+        let caller_name = fn_name(tcx, caller);
         for value in dropped {
             let site = Site {
                 caller,
@@ -3316,7 +3316,7 @@ impl Warrant {
                 brief.notes.push(format!(
                     "see the first report of `{}` in `{}` for how to declare it",
                     repeat.callee,
-                    tcx.def_path_str(caller)
+                    fn_name(tcx, caller)
                 ));
                 kept[i].diag = brief;
             } else {
@@ -3343,7 +3343,7 @@ impl Warrant {
                 "`{}` also calls {keys} with no claims; if one claim fits all of them, one entry \
                  covers everything under `{parent}`:\n[warrant_lint.claims]\n\
                  \"{parent}::*\" = \"...\"",
-                tcx.def_path_str(caller)
+                fn_name(tcx, caller)
             );
             let helps = &mut kept[i].diag.helps;
             helps.insert(1.min(helps.len()), help);
@@ -4513,7 +4513,7 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
             Some(impl_fn) => format!(
                 "add a `#[warrant(...)]` claim to `{name}`, which every implementation must then \
                  keep to, or to `{}`",
-                cx.tcx.def_path_str(impl_fn)
+                fn_name(cx.tcx, impl_fn)
             ),
             None => format!("add a `#[warrant(...)]` claim to `{name}`"),
         };
@@ -4525,7 +4525,7 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
     } else if let Some(impl_fn) = local_impl {
         // A trait from elsewhere with no claims, implemented here: the impl
         // is what the user can annotate.
-        let impl_name = cx.tcx.def_path_str(impl_fn);
+        let impl_name = fn_name(cx.tcx, impl_fn);
         (
             format!(
                 "{} `{impl_name}`, which has no `#[warrant]` claim, and `{name}`, the trait \
@@ -5493,6 +5493,25 @@ fn bang_macro_call(mut span: Span) -> Option<Span> {
         span = data.call_site;
     }
     call
+}
+
+/// How a diagnostic names a function. One outside std (the crate being
+/// checked, the rest of the workspace, other dependencies) is named by its
+/// path in the claims snapshot, `snapshot::snapshot_path` (#29): no
+/// lifetimes, and an impl's generic arguments only where they tell impls
+/// apart (`Reader::first` for a method in `impl<'a> Reader<'a>`, not
+/// rustc's `Reader::<'a>::first`), so a name copied from an error can be
+/// searched for in the snapshot. One in another crate starts with that
+/// crate's name (`store::db::save`), as in the table keys a user writes for
+/// it; the crate's own snapshot file leaves it out. A std function is named
+/// as rustc prints it; a std callee with a table entry is named by its key
+/// instead, where it is resolved.
+fn fn_name(tcx: TyCtxt<'_>, def_id: DefId) -> String {
+    if paths::is_std(tcx, def_id) {
+        tcx.def_path_str(def_id)
+    } else {
+        snapshot::snapshot_path(tcx, def_id)
+    }
 }
 
 /// The claims declared on `def_id`, read from the marker `warrant-macros`
