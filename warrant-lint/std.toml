@@ -32,7 +32,8 @@
 #     Std functions whose documented "Panics" section a caller can trigger
 #     through arguments or state (an index out of range, a zero step, a
 #     `None`) are `effects(may_panic)`. Out of scope, as for user code:
-#     indexing, arithmetic overflow, division by zero, allocation failure and
+#     indexing, arithmetic overflow, division by zero (charging every `+`
+#     and `v[i]` would make `pure` unusable; #28), allocation failure and
 #     capacity overflow, and panics that only happen when a trait impl breaks
 #     its contract (an `Ord` that is not a total order, a `Display` impl that
 #     returns `Err` when the writer did not fail). So are failures of the
@@ -57,12 +58,13 @@
 #     every entry that has it: `pure` does not imply it. An entry says
 #     `deterministic` when the same arguments give the same result on every
 #     run and every machine that runs the same build: the same source and
-#     toolchain (so the same std version), on any 64-bit little-endian
-#     target. That assumption covers results std leaves unspecified but
-#     computes the same way every time (`sort_unstable` among equal elements,
-#     which match `binary_search` finds, a `BinaryHeap`'s internal order) and
-#     results that depend on the std version's Unicode tables (`trim`,
-#     `to_lowercase`, `char::is_alphabetic`). It does not cover anything
+#     toolchain (so the same std version) and build profile, on any 64-bit
+#     little-endian target. That assumption covers results std leaves
+#     unspecified but computes the same way every time (`sort_unstable`
+#     among equal elements, which match `binary_search` finds, a
+#     `BinaryHeap`'s internal order) and results that depend on the std
+#     version's Unicode tables (`trim`, `to_lowercase`,
+#     `char::is_alphabetic`). It does not cover anything
 #     that differs between runs or between operating systems.
 #     Not `deterministic`: anything that shows a `HashMap`'s or `HashSet`'s
 #     order (iterating, draining, `retain`, set operations that return an

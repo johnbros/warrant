@@ -75,7 +75,13 @@ use quote::quote;
 ///   iterate a `HashMap`), and it does not imply `pure` (it may panic), so
 ///   `pure, deterministic` is the strongest claim. Not checked: built-in
 ///   arithmetic on floats, `usize`'s width on 32- and 64-bit targets,
-///   `unsafe` code and `Drop` impls. Provisional (#14).
+///   `unsafe` code and `Drop` impls. It assumes the same build of the same
+///   source with the same toolchain on 64-bit little-endian targets, and
+///   the same build profile: with overflow checks on (debug builds) integer
+///   `+` panics on overflow, with them off (release builds) it wraps, and
+///   `debug_assert!` checks only in debug builds. For the same behaviour in
+///   every profile, set `overflow-checks = true` in `[profile.release]` or
+///   use `wrapping_*`, `checked_*` or `saturating_*`. Provisional (#14).
 /// - `assert(deterministic)`: `deterministic`, asserted: callers see it as
 ///   `deterministic`, its body is not checked for it, and its effects still
 ///   are. Use it on a leaf whose result is deterministic although what it
@@ -89,7 +95,12 @@ use quote::quote;
 ///   - `env`: reads or writes environment variables, program arguments or
 ///     the current directory;
 ///   - `fs`: touches the filesystem;
-///   - `may_panic`: panics explicitly (`panic!`, `unwrap`, ...);
+///   - `may_panic`: panics explicitly (`panic!`, `unwrap`, ...), or calls a
+///     library function documented to panic on its arguments. Not the
+///     implicit panics of built-in indexing and integer arithmetic (an
+///     index out of range, an overflow, a division by zero): charging every
+///     `+` and `v[i]` would make `pure` unusable. `clippy::indexing_slicing`
+///     and `clippy::arithmetic_side_effects` check those;
 ///   - `network`: performs network I/O;
 ///   - `process`: spawns, signals or exits processes;
 ///   - `random`: draws from the OS's random source or a generator seeded

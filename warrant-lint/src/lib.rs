@@ -2828,7 +2828,7 @@ fn crate_modules(tcx: TyCtxt<'_>, krate: &str, bin: bool) -> Vec<String> {
     modules
 }
 
-/// The "precondition known to hold" hook (#22 gaps follow-up, #27,
+/// The "precondition known to hold" hook (#22 gaps follow-up, #27, #28,
 /// provisional): std functions whose only panic is a precondition on their
 /// arguments, called with constant arguments that rule it out. The call
 /// then can't panic, so `may_panic` is taken from `callee`'s claims. The
@@ -2843,6 +2843,9 @@ fn crate_modules(tcx: TyCtxt<'_>, krate: &str, bin: bool) -> Vec<String> {
 ///   nondeterminism is the sign of a zero result when the inputs hold zeros
 ///   of both signs, which takes a zero bound; the payload of a NaN it
 ///   returns is the known hole every float operation has.
+/// - `slice::swap` panics only if an index is out of range. On an array
+///   (`[T; N]` with `N` known, reached by auto-ref and unsizing), constant
+///   indices below `N` rule that out (#28).
 ///
 /// Returns a note for diagnostics about the call: that the precondition
 /// holds, or, when the call keeps `may_panic`, which arguments would have
@@ -2852,7 +2855,11 @@ fn precondition_holds<'tcx>(
     call: &Call<'tcx>,
     callee: &mut Callee<'_>,
 ) -> Option<String> {
-    let checked = clamp_in_order(cx, call, &callee.name)?;
+    let checked = if paths::function_path(cx.tcx, call.def_id).as_deref() == Some("slice::swap") {
+        swap_in_bounds(cx, call, &callee.name)?
+    } else {
+        clamp_in_order(cx, call, &callee.name)?
+    };
     let (claims, _) = callee.claims.as_mut()?;
     if !claims.effects.contains(&Effect::MayPanic) {
         return None;
@@ -2940,6 +2947,44 @@ fn clamp_in_order<'tcx>(cx: &LateContext<'tcx>, call: &Call<'tcx>, name: &str) -
     Some(Checked::Holds {
         note,
         deterministic: nonzero,
+    })
+}
+
+/// For `slice::swap` called on an array of known length, whether both
+/// indices are constants below it; `None` for any other call, and for a
+/// slice, a `Vec` or an array whose length is generic.
+fn swap_in_bounds<'tcx>(cx: &LateContext<'tcx>, call: &Call<'tcx>, name: &str) -> Option<Checked> {
+    let [receiver, a, b] = call.arg_exprs[..] else {
+        return None;
+    };
+    // `a.swap(1, 2)` on `[T; N]` borrows `a` and unsizes it to `[T]`; the
+    // type before those adjustments is the array, behind any references.
+    let receiver = cx.typeck_results().expr_ty(receiver).peel_refs();
+    let ty::Array(_, len) = *receiver.kind() else {
+        return None;
+    };
+    let len = rustc_middle::ty::consts::ConstExt::try_to_target_usize(len, cx.tcx)?;
+    let accepted = format!(
+        "`{name}` panics only if an index is out of range, so on an array, indices that are \
+         constants below its length ({len}) are accepted"
+    );
+    let eval = eval::Evaluator::new(cx);
+    let (Some(a), Some(b)) = (eval.eval(a), eval.eval(b)) else {
+        return Some(Checked::Fails(format!(
+            "{accepted}; these indices were not both recognised as constant"
+        )));
+    };
+    if !eval::below(&a, len) || !eval::below(&b, len) {
+        return Some(Checked::Fails(format!(
+            "{accepted}; these indices are constant, but not both below {len}"
+        )));
+    }
+    Some(Checked::Holds {
+        note: format!(
+            "`{name}` is called on an array of length {len} with constant indices below it, so it \
+             can't panic"
+        ),
+        deterministic: false,
     })
 }
 

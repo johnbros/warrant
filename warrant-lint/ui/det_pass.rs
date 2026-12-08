@@ -3,7 +3,8 @@
 // asserts `deterministic` over a `HashMap`, and traits; and (#15) floats,
 // cells, `Rc`, hash-map lookups, `collect`, unstable sorts, Unicode string
 // methods, operator impls and derived impls on structs of std types; and
-// (#22 follow-up) hashing. The lint is silent.
+// (#22 follow-up) hashing; and (#28) built-in indexing and arithmetic, and
+// `swap` on an array with constant indices. The lint is silent.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -503,8 +504,35 @@ fn feed(hasher: &mut std::hash::DefaultHasher, key: &Key) {
     hasher.write(&key.path);
 }
 
+// Built-in indexing and integer arithmetic are not charged `may_panic`
+// (#28): an index out of range, an overflow or a division by zero is an
+// implicit panic, out of scope for the effect. Indexing an array or a slice
+// with a `usize` is built in; a `Vec` goes through `Index`, whose entry for
+// `Vec` says `pure, deterministic`.
+#[warrant(pure, deterministic)]
+fn built_in_operators(a: [i64; 4], s: &[i64], v: &[i64], i: usize, n: u32) -> i64 {
+    let owned: Vec<i64> = v.to_vec();
+    let mut x = a[i] + s[i] * owned[i] - s[..i].len() as i64;
+    x /= a[0];
+    x %= s[1];
+    (x << n) + (x >> n) + -x
+}
+
+// `swap` on an array with constant indices below its length can't panic
+// (#28), through a local array or a `&mut [T; N]`.
+#[warrant(pure, deterministic)]
+fn swapped(x: i64, b: &mut [i64; 3]) -> i64 {
+    const LAST: usize = 2;
+    let mut a = [x, 2, 3];
+    a.swap(1, 2);
+    b.swap(0, LAST);
+    a[0] + a[1] + b[LAST - 1]
+}
+
 fn main() {
     let _ = bounded_gain(1.0);
+    let _ = built_in_operators([1; 4], &[1, 2], &[1], 0, 1);
+    let _ = swapped(1, &mut [1, 2, 3]);
     let key = Key {
         id: 1,
         name: String::from("a"),

@@ -48,7 +48,11 @@ pub enum Effect {
     Env,
     /// Touches the filesystem.
     Fs,
-    /// May panic.
+    /// Panics explicitly: the `panic!` family, an `unwrap`/`expect`-style
+    /// method, or a library function documented to panic on its arguments.
+    /// Not the implicit panics of built-in indexing and integer arithmetic
+    /// (an index out of range, an overflow, a division by zero), which would
+    /// make `pure` unusable.
     MayPanic,
     /// Performs network I/O.
     Network,

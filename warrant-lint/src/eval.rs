@@ -1,7 +1,7 @@
 //! Constant expressions written in a body, evaluated by rustc's own const
 //! evaluator.
 //!
-//! A bound passed to `clamp` is an ordinary
+//! A bound passed to `clamp` or an index passed to `swap` is an ordinary
 //! expression in the caller's body, not a constant item, so rustc has no
 //! query that evaluates it. [`Evaluator`] walks the expression and hands
 //! each step to rustc: literals to `lit_to_const` (as rustc lowers them),
@@ -174,6 +174,19 @@ impl<'a, 'tcx> Evaluator<'a, 'tcx> {
             .to_scalar()
             .to_bool()
             .discard_err()
+    }
+}
+
+/// Whether `value`, an integer, is less than `bound`.
+pub fn below(value: &Value<'_>, bound: u64) -> bool {
+    let int = value.to_scalar_int().discard_err();
+    match int {
+        Some(int) if value.layout.ty.is_signed() => {
+            let n = int.to_int(int.size());
+            n >= 0 && n < i128::from(bound)
+        }
+        Some(int) if value.layout.ty.is_integral() => int.to_uint(int.size()) < u128::from(bound),
+        _ => false,
     }
 }
 

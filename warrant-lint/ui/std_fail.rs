@@ -256,6 +256,19 @@ fn clamp_expressions(v: i64, hi: i64) -> i64 {
     runtime + reversed + by_zero
 }
 
+// `swap` keeps its `may_panic` unless the receiver is an array and both
+// indices are constants below its length (#28): not on a slice or a `Vec`,
+// not with a runtime index, not with an index out of range.
+#[warrant(pure)]
+fn swap_unchecked(x: i64, i: usize, s: &mut [i64], v: &mut Vec<i64>) -> i64 {
+    let mut a = [x, 2, 3];
+    a.swap(0, i);
+    a.swap(0, 3);
+    s.swap(0, 1);
+    v.swap(0, 1);
+    a[0]
+}
+
 // Nor does a trait's entry drop a type's effect, or the type's `"::*"` the
 // trait's: `step_by` on `std::env::Args` is `env` from `"std::env::*"` and
 // `may_panic` (a zero step) from `Iterator::step_by`.
@@ -267,6 +280,7 @@ fn every_other_argument(step: usize) -> Vec<String> {
 fn main() {
     let _ = clamp_reversed(1, 0.5, 0.0);
     let _ = clamp_expressions(1, 2);
+    let _ = swap_unchecked(1, 0, &mut [1, 2], &mut vec![1, 2]);
     let _ = clamp_method(1, 0, 2);
     let _ = clamp_trait(1, 0, 2);
     let _ = isqrt_method(4);

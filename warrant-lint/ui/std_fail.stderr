@@ -391,13 +391,47 @@ LL |     let by_zero = v.clamp(0, ONE / (END - 40));
    = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; these bounds were not both recognised as constant
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
+error: `swap_unchecked` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:265:5
+   |
+LL |     a.swap(0, i);
+   |     ^^^^^^^^^^^^
+   |
+   = note: `slice::swap` panics only if an index is out of range, so on an array, indices that are constants below its length (3) are accepted; these indices were not both recognised as constant
+   = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
+
+error: `swap_unchecked` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:266:5
+   |
+LL |     a.swap(0, 3);
+   |     ^^^^^^^^^^^^
+   |
+   = note: `slice::swap` panics only if an index is out of range, so on an array, indices that are constants below its length (3) are accepted; these indices are constant, but not both below 3
+   = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
+
+error: `swap_unchecked` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:267:5
+   |
+LL |     s.swap(0, 1);
+   |     ^^^^^^^^^^^^
+   |
+   = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
+
+error: `swap_unchecked` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:268:5
+   |
+LL |     v.swap(0, 1);
+   |     ^^^^^^^^^^^^
+   |
+   = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
+
 error: `every_other_argument` calls `std::env::Args::step_by`, which has effect `may_panic` that `every_other_argument` does not declare
-  --> $DIR/std_fail.rs:264:5
+  --> $DIR/std_fail.rs:277:5
    |
 LL |     std::env::args().step_by(step).collect()
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: the claims on `std::env::Args::step_by` combine two entries in the built-in table, `"std::env::*" = "effects(env)"` for its type and `"std::iter::Iterator::step_by" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
-error: aborting due to 41 previous errors; 1 warning emitted
+error: aborting due to 45 previous errors; 1 warning emitted
 
