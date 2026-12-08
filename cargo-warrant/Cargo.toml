@@ -1,0 +1,19 @@
+[package]
+name = "cargo-warrant"
+description = "The Warrant command line: `cargo warrant diff` compares the claims snapshots of two git revisions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+# Only to read `dylint.toml`. Git is run as the `git` command, and the
+# snapshot format and the diff live in `warrant-core`.
+toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde"] }
+warrant-core = { path = "../warrant-core" }
+
+[lints]
+workspace = true

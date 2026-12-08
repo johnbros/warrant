@@ -1,0 +1,368 @@
+//! Runs `cargo warrant diff` on a temporary git repository whose Cargo
+//! workspace is in a subdirectory, `ws/`, with snapshot files committed at
+//! several revisions, and checks its output and exit status. No network: the
+//! workspace has no members, and `git` and `cargo locate-project --offline`
+//! are all that run.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The header of a snapshot file of format `version`.
+fn header(version: u32, name: &str, kind: &str) -> String {
+    format!(
+        "# warrant claims v{version}: crate `{name}` ({kind}). Written by warrant-lint; do not \
+         edit.\n"
+    )
+}
+
+const STORE: &str = "\
+cart::Cart::add = pure
+db::set_price = idempotent, effects(db_write)
+orders::Notifier::notify = effects(network)  # trait
+pricing::quote = effects(db_read)
+";
+
+const SIM: &str = "\
+# default `sim` = deterministic, pure
+Rule::apply = deterministic, pure  # trait, default `sim`
+step = deterministic, pure  # default `sim`
+";
+
+/// `STORE` and `SIM` changed: one effect added to a function and one to a
+/// trait method, `idempotent` asserted, a line added, a default narrowed.
+const STORE_CHANGED: &str = "\
+cart::Cart::add = pure
+cart::Cart::clear = pure
+db::set_price = assert(idempotent), effects(db_write)
+orders::Notifier::notify = effects(console, network)  # trait
+pricing::quote = effects(db_read, network)
+";
+
+const SIM_CHANGED: &str = "\
+# default `sim` = pure
+Rule::apply = pure  # trait, default `sim`
+step = pure  # default `sim`
+";
+
+const REPORT: &str = "\
+sim (lib)
+  voided:
+    default `sim` = deterministic, pure -> pure  (2 functions; 1 is a trait method)
+      property removed: deterministic
+store (lib)
+  voided:
+    orders::Notifier::notify = effects(network) -> effects(console, network)  # trait
+      effect added: console (callers through the trait)
+    pricing::quote = effects(db_read) -> effects(db_read, network)
+      effect added: network
+  warrant weakened:
+    db::set_price = idempotent, effects(db_write) -> assert(idempotent), effects(db_write)
+      idempotent: checked -> asserted
+  coverage:
+    added: cart::Cart::clear = pure
+";
+
+struct Repo {
+    root: PathBuf,
+}
+
+impl Repo {
+    /// A new repository, `<tmp>/<name>`, with an empty workspace in `ws/`.
+    fn new(name: &str) -> Repo {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        if root.exists() {
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+        std::fs::create_dir_all(&root).unwrap();
+        let repo = Repo { root };
+        repo.git(&["init", "--quiet"]);
+        repo.write("ws/Cargo.toml", "[workspace]\nmembers = []\n");
+        repo
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn git(&self, args: &[&str]) {
+        let mut command = Command::new("git");
+        command.current_dir(&self.root).args(args);
+        hermetic(&mut command);
+        let output = command.output().expect("failed to run `git`");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn commit(&self, message: &str) {
+        self.git(&["add", "--all"]);
+        self.git(&[
+            "-c",
+            "user.name=warrant",
+            "-c",
+            "user.email=warrant@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "--message",
+            message,
+        ]);
+    }
+
+    /// Runs `command` (with its arguments) in `dir`, relative to the
+    /// repository: `(stdout, stderr, exit status)`.
+    fn run(&self, dir: &str, mut command: Command) -> (String, String, i32) {
+        command.current_dir(self.root.join(dir));
+        hermetic(&mut command);
+        let output = command.output().expect("failed to run cargo-warrant");
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+            output.status.code().expect("an exit status"),
+        )
+    }
+
+    /// `cargo-warrant <args>`, run in `dir`.
+    fn warrant(&self, dir: &str, args: &[&str]) -> (String, String, i32) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-warrant"));
+        command.args(args);
+        self.run(dir, command)
+    }
+}
+
+/// Keeps a git repository the test runs in from reading the environment's.
+fn hermetic(command: &mut Command) {
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_CEILING_DIRECTORIES",
+    ] {
+        command.env_remove(key);
+    }
+    command.env("GIT_CONFIG_NOSYSTEM", "1");
+}
+
+/// A v5 base against a v6 head reports nothing; a change reports what it
+/// voids and exits 1; each revision's own `dylint.toml` says where its files
+/// are; the working tree is the default head; errors exit 2.
+#[test]
+fn diff_between_revisions() {
+    let repo = Repo::new("diff_between_revisions");
+    repo.write("ws/dylint.toml", "[warrant_lint]\nsnapshot = \"warrant\"\n");
+    let v5 = |body: &str| {
+        body.replace("  # trait, ", "  # ")
+            .replace("  # trait\n", "\n")
+    };
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(5, "store", "lib") + &v5(STORE)),
+    );
+    repo.write(
+        "ws/warrant/sim.lib.claims",
+        &(header(5, "sim", "lib") + &v5(SIM)),
+    );
+    repo.commit("v5");
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(6, "store", "lib") + STORE),
+    );
+    repo.write(
+        "ws/warrant/sim.lib.claims",
+        &(header(6, "sim", "lib") + SIM),
+    );
+    repo.commit("v6");
+
+    // The bump: nothing changed, run from the workspace or below it.
+    let unchanged = ("no claims changed\n".to_owned(), String::new(), 0);
+    assert_eq!(repo.warrant("ws", &["diff", "HEAD~1", "HEAD"]), unchanged);
+    assert_eq!(
+        repo.warrant("ws/warrant", &["warrant", "diff", "HEAD~1"]),
+        unchanged
+    );
+
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(6, "store", "lib") + STORE_CHANGED),
+    );
+    repo.write(
+        "ws/warrant/sim.lib.claims",
+        &(header(6, "sim", "lib") + SIM_CHANGED),
+    );
+    // Uncommitted: the working tree is the head.
+    let voided = (REPORT.to_owned(), String::new(), 1);
+    assert_eq!(repo.warrant("ws", &["diff", "HEAD"]), voided);
+    repo.commit("change claims");
+    assert_eq!(repo.warrant("ws", &["diff", "HEAD~1", "HEAD"]), voided);
+    // As cargo runs it, `cargo-warrant warrant diff ...`.
+    assert_eq!(
+        repo.warrant("ws/warrant", &["warrant", "diff", "HEAD~1", "HEAD"]),
+        voided
+    );
+    // Reversed: the default widened back is strengthened, the trait method
+    // narrowed is voided for its implementors.
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD", "HEAD~1"]),
+        (
+            "\
+sim (lib)
+  voided:
+    default `sim` = pure -> deterministic, pure  (2 functions; 1 is a trait method)
+      property added: deterministic (implementors of 1 trait method)
+store (lib)
+  voided:
+    orders::Notifier::notify = effects(console, network) -> effects(network)  # trait
+      effect removed: console (implementors of the trait)
+  strengthened:
+    db::set_price = assert(idempotent), effects(db_write) -> idempotent, effects(db_write)
+      idempotent: asserted -> checked
+    pricing::quote = effects(db_read, network) -> effects(db_read)
+      effect removed: network
+  coverage:
+    removed: cart::Cart::clear = pure
+"
+            .to_owned(),
+            String::new(),
+            1
+        )
+    );
+
+    // The directory moves: each revision's `dylint.toml` names its own.
+    repo.git(&["mv", "ws/warrant", "ws/claims"]);
+    repo.write("ws/dylint.toml", "[warrant_lint]\nsnapshot = \"claims\"\n");
+    repo.commit("move the snapshot");
+    assert_eq!(repo.warrant("ws", &["diff", "HEAD~1", "HEAD"]), unchanged);
+    // `--dir` overrides both sides: `warrant/` is gone at head.
+    let (report, _, status) = repo.warrant("ws", &["diff", "--dir", "warrant", "HEAD~1", "HEAD"]);
+    assert_eq!(status, 1, "a default removed with its file is voided");
+    assert!(
+        report.contains("    file removed: store.lib.claims\n"),
+        "{report}"
+    );
+
+    // A new crate's file in the working tree, untracked, and a change.
+    repo.write(
+        "ws/claims/new.bin.claims",
+        &(header(6, "new", "bin") + "main = effects(console)\n"),
+    );
+    repo.write(
+        "ws/claims/store.lib.claims",
+        &(header(6, "store", "lib") + &STORE_CHANGED.replace("db_read, network", "db_read")),
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        (
+            "\
+new (bin)
+  coverage:
+    file added: new.bin.claims
+    added: main = effects(console)
+store (lib)
+  strengthened:
+    pricing::quote = effects(db_read, network) -> effects(db_read)
+      effect removed: network
+"
+            .to_owned(),
+            String::new(),
+            0
+        )
+    );
+
+    // Errors: exit 2, nothing on stdout.
+    let (out, err, status) = repo.warrant("ws", &["diff", "nope"]);
+    assert_eq!(
+        (out.as_str(), err.as_str(), status),
+        (
+            "",
+            "error: `nope` is not a revision of this repository\n",
+            2
+        )
+    );
+    repo.write(
+        "ws/claims/old.lib.claims",
+        &(header(4, "old", "lib") + "f = pure\n"),
+    );
+    let (out, err, status) = repo.warrant("ws", &["diff", "HEAD"]);
+    assert_eq!(
+        (out.as_str(), err.as_str(), status),
+        (
+            "",
+            "error: claims/old.lib.claims: line 1: the snapshot is format v4, too old to read \
+             (v5 to v6 are read); rerun `cargo dylint` with a newer warrant-lint and commit the \
+             files\n",
+            2
+        )
+    );
+    repo.commit("an old file");
+    let (_, err, status) = repo.warrant("ws", &["diff", "HEAD~1", "HEAD"]);
+    assert_eq!(status, 2);
+    assert!(
+        err.starts_with("error: HEAD:claims/old.lib.claims: line 1: "),
+        "{err}"
+    );
+    repo.write("ws/dylint.toml", "[warrant_lint]\n");
+    let (_, err, status) = repo.warrant("ws", &["diff", "HEAD"]);
+    assert_eq!(
+        (err.as_str(), status),
+        (
+            "error: `dylint.toml` in the working tree: sets no `[warrant_lint] snapshot` \
+             directory; pass `--dir`\n",
+            2
+        )
+    );
+    let (_, err, status) = repo.warrant("ws", &["diff"]);
+    assert_eq!(status, 2);
+    assert!(
+        err.starts_with("error: `diff` needs a base revision\n"),
+        "{err}"
+    );
+}
+
+/// `cargo warrant diff`, found on `PATH` by cargo as any `cargo-*`
+/// subcommand is, gives the same report and status.
+#[test]
+fn as_a_cargo_subcommand() {
+    let repo = Repo::new("as_a_cargo_subcommand");
+    repo.write("ws/dylint.toml", "[warrant_lint]\nsnapshot = \"warrant\"\n");
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(6, "store", "lib") + STORE),
+    );
+    repo.write(
+        "ws/warrant/sim.lib.claims",
+        &(header(6, "sim", "lib") + SIM),
+    );
+    repo.commit("claims");
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(6, "store", "lib") + STORE_CHANGED),
+    );
+    repo.write(
+        "ws/warrant/sim.lib.claims",
+        &(header(6, "sim", "lib") + SIM_CHANGED),
+    );
+    repo.commit("change claims");
+
+    let bin = Path::new(env!("CARGO_BIN_EXE_cargo-warrant"))
+        .parent()
+        .unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .unwrap();
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command
+        .env("PATH", path)
+        .args(["warrant", "diff", "HEAD~1", "HEAD"]);
+    assert_eq!(
+        repo.run("ws", command),
+        (REPORT.to_owned(), String::new(), 1)
+    );
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["warrant-core", "warrant-macros"]
+members = ["cargo-warrant", "warrant-core", "warrant-macros"]
 # `warrant-lint` is a Dylint library. It needs a pinned nightly and
 # `rustc_private`, so it is its own workspace with its own toolchain file.
 # `fixtures/` holds whole workspaces that the lint is run against, standing in
