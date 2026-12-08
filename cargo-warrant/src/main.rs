@@ -13,20 +13,29 @@
 //! and the facts the lint writes for each unit ([`collect`]) say who calls
 //! each function whose claims are voided (`warrant_core::consumers`).
 //!
-//! This binary only finds the root, reads the files, calls the diff,
-//! prints and exits: 0 when nothing is voided, 1 when something is, 2 when
-//! the diff could not be made.
+//! `cargo warrant check` (M2c, #50) checks the workspace the same way and
+//! fails if the lint reports an error, if a function with claims took a
+//! table entry's word for another crate's impl that its own crate found
+//! does more (`warrant_core::check::vouched_beyond`), or if the committed
+//! claims snapshot is not what the lint computed
+//! (`warrant_core::check::freshness`), so it alone can gate CI.
+//!
+//! This binary only finds the root, reads the files, calls the diff or the
+//! check, prints and exits: 0 when nothing is voided (or found), 1 when
+//! something is, 2 when the diff or check could not be made.
 
 mod collect;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use warrant_core::check::Diagnostic;
 use warrant_core::consumers::Graph;
 
 const USAGE: &str = "\
 Usage: cargo warrant diff [--dir <dir>] <base> [<head>]
        cargo warrant diff --consumers [--dir <dir>] <base> [-- <dylint args>...]
+       cargo warrant check [-- <dylint args>...]
        cargo warrant facts [-- <dylint args>...]
 
 `diff` compares the claims snapshots committed at git revision <base> with
@@ -43,6 +52,15 @@ the workspace is checked with `cargo dylint` (by default `cargo dylint --all`;
 check`), whose diagnostics are printed, and warrant-lint's facts about each
 crate are read from cargo's target directory.
 
+`check` checks the workspace the same way, and reports an error for each:
+error the lint reported (printed above the report); crate cargo did not get
+to; place where a function with claims took a table entry's word for an impl
+with no claim in another workspace crate (or one that relies on such an impl)
+that the impl's own crate found does more than the entry, which the lint
+alone can't see; and claims snapshot file that differs from what the lint
+computed, is missing, or belongs to no crate. The files are compared as they
+were before the run, which may rewrite them. It writes nothing itself.
+
 `facts` checks the workspace the same way and prints the facts, joined, by
 path: a debugging aid.
 
@@ -53,8 +71,8 @@ Options:
   --consumers   List who each voided claim affects (see above).
   -h, --help    Print this help.
 
-Exit status: 0 when nothing is voided, 1 when something is, 2 when the diff
-could not be made.
+Exit status: 0 when nothing is voided (for `check`, nothing found), 1 when
+something is, 2 when the diff or check could not be made.
 ";
 
 fn main() -> ExitCode {
@@ -76,6 +94,22 @@ fn main() -> ExitCode {
     };
     let result = match &command {
         Subcommand::Diff(diff) => run(diff),
+        Subcommand::Check { dylint } => check(dylint).map(|found| {
+            if found.is_empty() {
+                println!("check passed");
+                Exit::Code(ExitCode::SUCCESS)
+            } else {
+                for (index, diagnostic) in found.iter().enumerate() {
+                    if index > 0 {
+                        println!();
+                    }
+                    print!("{diagnostic}");
+                }
+                let plural = if found.len() == 1 { "" } else { "s" };
+                println!("\ncheck failed: {} error{plural}", found.len());
+                Exit::Code(ExitCode::from(1))
+            }
+        }),
         Subcommand::Facts { dylint } => facts(dylint).map(|text| {
             print!("{text}");
             Exit::Code(ExitCode::SUCCESS)
@@ -105,6 +139,10 @@ enum Exit {
 #[derive(Debug, PartialEq, Eq)]
 enum Subcommand {
     Diff(Diff),
+    /// `cargo warrant check`, with what to pass to `cargo dylint`.
+    Check {
+        dylint: Vec<String>,
+    },
     /// `cargo warrant facts`, with what to pass to `cargo dylint`.
     Facts {
         dylint: Vec<String>,
@@ -137,15 +175,18 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
     match command.as_str() {
         "-h" | "--help" | "help" => return Ok(None),
         "diff" => {}
-        "facts" => {
+        "check" | "facts" => {
             if let Some(arg) = rest.first() {
                 if arg == "-h" || arg == "--help" {
                     return Ok(None);
                 }
                 return Err(format!("unexpected argument `{arg}`"));
             }
-            return Ok(Some(Subcommand::Facts {
-                dylint: dylint.unwrap_or_default(),
+            let dylint = dylint.unwrap_or_default();
+            return Ok(Some(if command == "check" {
+                Subcommand::Check { dylint }
+            } else {
+                Subcommand::Facts { dylint }
             }));
         }
         other => return Err(format!("unknown command `{other}`")),
@@ -247,6 +288,73 @@ fn run(command: &Diff) -> Result<Exit, String> {
         report.add_consumers(&graph);
     }
     Ok(Exit::Report(report))
+}
+
+/// `cargo warrant check`: everything it finds, in order: the lint's
+/// errors (printed already, counted here), crates not checked, impls
+/// vouched for beyond what they do, and a stale snapshot.
+fn check(dylint: &[String]) -> Result<Vec<Diagnostic>, String> {
+    let root = workspace_root()?;
+    // `None` if `dylint.toml` asks for no snapshot: nothing to compare.
+    let dir = match Side::WorkingTree.configured_dir(&root) {
+        Ok(dir) => Some(dir),
+        Err(error) if error.ends_with(NO_SNAPSHOT) => None,
+        Err(error) => return Err(error),
+    };
+    // The run rewrites the files of the crates cargo checks again, so the
+    // files to compare are read first.
+    let before = match &dir {
+        Some(dir) => Side::WorkingTree.snapshot_files(&root, Some(dir))?.1,
+        None => Vec::new(),
+    };
+    let collected = collect::collect(&root, dylint)?;
+    let mut found = Vec::new();
+    if collected.errors > 0 || !collected.succeeded {
+        let what = match collected.errors {
+            0 => "`cargo dylint` failed".to_owned(),
+            1 => "`cargo dylint` reported 1 error".to_owned(),
+            errors => format!("`cargo dylint` reported {errors} errors"),
+        };
+        found.push(Diagnostic {
+            message: format!("{what}, printed above"),
+            notes: Vec::new(),
+            helps: Vec::new(),
+        });
+    }
+    for unchecked in &collected.unchecked {
+        found.push(Diagnostic {
+            message: format!("`{unchecked}` was not checked"),
+            notes: vec![
+                "cargo did not get to it (did it stop at a crate it depends on?), or the \
+                 arguments left it out, so neither its claims nor its snapshot are checked"
+                    .to_owned(),
+            ],
+            helps: Vec::new(),
+        });
+    }
+    found.extend(warrant_core::check::vouched_beyond(&collected.units));
+    match &dir {
+        Some(dir) => {
+            let after = Side::WorkingTree.snapshot_files(&root, Some(dir))?.1;
+            let unchecked: Vec<String> = collected
+                .unchecked_targets
+                .iter()
+                .map(|(name, kind)| format!("{name}.{kind}.claims"))
+                .collect();
+            found.extend(warrant_core::check::freshness(
+                &collected.units,
+                dir,
+                &before,
+                &after,
+                &unchecked,
+            ));
+        }
+        None => eprintln!(
+            "warning: `dylint.toml` sets no `[warrant_lint] snapshot` directory, so there is no \
+             claims snapshot to check"
+        ),
+    }
+    Ok(found)
 }
 
 /// `cargo warrant facts`: the joined facts of the workspace, by path.
@@ -429,13 +537,17 @@ impl Side {
     }
 }
 
+/// How [`snapshot_dir`]'s error for a `dylint.toml` that names no snapshot
+/// directory ends.
+const NO_SNAPSHOT: &str = "sets no `[warrant_lint] snapshot` directory; pass `--dir`";
+
 /// The directory `[warrant_lint] snapshot` names in a `dylint.toml`'s text.
 fn snapshot_dir(text: &str) -> Result<String, String> {
     let table: toml::Table = text.parse().map_err(|error| format!("{error}"))?;
     let value = table
         .get("warrant_lint")
         .and_then(|section| section.get("snapshot"))
-        .ok_or("sets no `[warrant_lint] snapshot` directory; pass `--dir`")?;
+        .ok_or(NO_SNAPSHOT)?;
     let dir = value
         .as_str()
         .ok_or("`warrant_lint.snapshot` must be a string naming a directory")?;
@@ -556,6 +668,20 @@ mod tests {
             }))
         );
         assert_eq!(parse(&["facts", "--help"]), Ok(None));
+        assert_eq!(
+            parse(&["check"]),
+            Ok(Some(Subcommand::Check { dylint: Vec::new() }))
+        );
+        assert_eq!(
+            parse(&["check", "--", "--path", "lint"]),
+            Ok(Some(Subcommand::Check {
+                dylint: strings(&["--path", "lint"])
+            }))
+        );
+        assert_eq!(
+            parse(&["check", "HEAD"]),
+            Err("unexpected argument `HEAD`".to_owned())
+        );
         for (args, error) in [
             (
                 &["diff", "--consumers", "main", "HEAD"][..],
@@ -591,7 +717,7 @@ mod tests {
         assert_eq!(parse(&["diff", "-h"]), Ok(None));
         for (args, error) in [
             (&[][..], "no command given"),
-            (&["check"][..], "unknown command `check`"),
+            (&["chek"][..], "unknown command `chek`"),
             (&["diff"][..], "`diff` needs a base revision"),
             (&["diff", "a", "b", "c"][..], "unexpected argument `c`"),
             (&["diff", "a", "--dir"][..], "`--dir` needs a directory"),

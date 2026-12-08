@@ -36,6 +36,13 @@ pub struct Collected {
     /// with no facts: cargo did not get to it (a crate it depends on failed
     /// to build), or the arguments left it out.
     pub unchecked: Vec<String>,
+    /// `(crate, kind)` of each of those, for the snapshot's file names.
+    pub unchecked_targets: Vec<(String, String)>,
+    /// How many errors rustc reported in the (last) run: the lint's, and
+    /// any compile error (not counting "aborting due to" summaries).
+    pub errors: usize,
+    /// Whether `cargo dylint` exited with success.
+    pub succeeded: bool,
 }
 
 /// What `cargo metadata` says about the workspace.
@@ -82,7 +89,7 @@ fn collect_in(
     workspace: &Workspace,
     run_dir: &Path,
 ) -> Result<Collected, String> {
-    let (mut units, mut diagnostics) = run(root, dylint_args, workspace, run_dir)?;
+    let (mut units, mut diagnostics, mut status) = run(root, dylint_args, workspace, run_dir)?;
     let mut read = read_all(&units)?;
     let stale: BTreeSet<String> = units
         .iter()
@@ -98,12 +105,13 @@ fn collect_in(
             names.join(", ")
         );
         clean(root, workspace, &stale)?;
-        (units, diagnostics) = run(root, dylint_args, workspace, run_dir)?;
+        (units, diagnostics, status) = run(root, dylint_args, workspace, run_dir)?;
         read = read_all(&units)?;
     }
-    for rendered in &diagnostics {
+    for (rendered, _) in &diagnostics {
         eprint!("{rendered}");
     }
+    let errors = diagnostics.iter().filter(|(_, error)| *error).count();
     let mut facts = Vec::new();
     for (unit, read) in units.into_iter().zip(read) {
         match read {
@@ -122,14 +130,18 @@ fn collect_in(
         .iter()
         .map(|unit| (unit.crate_name.clone(), unit.kind.clone()))
         .collect();
-    let unchecked = workspace
-        .targets
-        .difference(&found)
+    let unchecked_targets: Vec<(String, String)> =
+        workspace.targets.difference(&found).cloned().collect();
+    let unchecked = unchecked_targets
+        .iter()
         .map(|(name, kind)| format!("{name} ({kind})"))
         .collect();
     Ok(Collected {
         units: facts,
         unchecked,
+        unchecked_targets,
+        errors,
+        succeeded: status,
     })
 }
 
@@ -213,15 +225,21 @@ fn cargo() -> Command {
     Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
+/// What one run of `cargo dylint` gave: the units, each diagnostic as
+/// cargo renders it with whether it is an error, and whether it succeeded.
+type Run = (Vec<Unit>, Vec<(String, bool)>, bool);
+
 /// Runs `cargo dylint` once, and returns the units of the workspace it
-/// checked or found checked (sorted by facts file, without repeats) and
-/// each diagnostic as cargo renders it, in order.
+/// checked or found checked (sorted by facts file, without repeats), each
+/// diagnostic as cargo renders it, in order, with whether it is an error
+/// (rustc's "aborting due to" summary is not counted), and whether it
+/// exited with success.
 fn run(
     root: &Path,
     dylint_args: &[String],
     workspace: &Workspace,
     run_dir: &Path,
-) -> Result<(Vec<Unit>, Vec<String>), String> {
+) -> Result<Run, String> {
     let _ = std::fs::remove_dir_all(run_dir);
     std::fs::create_dir_all(run_dir)
         .map_err(|error| format!("could not create `{}`: {error}", run_dir.display()))?;
@@ -258,7 +276,9 @@ fn run(
         match message["reason"].as_str() {
             Some("compiler-message") => {
                 if let Some(rendered) = message["message"]["rendered"].as_str() {
-                    diagnostics.push(rendered.to_owned());
+                    let error = message["message"]["level"].as_str() == Some("error")
+                        && !rendered.starts_with("error: aborting due to");
+                    diagnostics.push((rendered.to_owned(), error));
                 }
             }
             Some("compiler-artifact") => {
@@ -295,6 +315,7 @@ fn run(
             .map(|(file, package)| Unit { file, package })
             .collect(),
         diagnostics,
+        status.success(),
     ))
 }
 
