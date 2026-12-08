@@ -8,7 +8,7 @@ It is very early. The full design, and everything that is still undecided, is in
 
 ## What works today
 
-Milestone 1 is in progress: **effects within one crate**. You declare what a function does besides returning, and a lint that runs inside the compiler checks every call against it.
+Milestone 1 is complete: **effects within one crate**. You declare what a function does besides returning, and a lint that runs inside the compiler checks every call against it.
 
 ```rust
 use warrant_macros::warrant;
@@ -172,7 +172,7 @@ Provisional (#14, #15).
   - function values (pointers, `dyn Fn`, closures in fields), which are reported as unknown, because the lint does not track what a value can hold;
   - other crates' unannotated impls of a trait with a table entry, which the entry vouches for, because a dependency's bodies are not re-checked (its own build warns);
   - destructors run through a `dyn` made in unclaimed code, inside std through a `&mut` (`vec.clear()`), or in generic code, because the lint can't see the type being dropped there;
-  - preconditions: a callee's `may_panic` stays even when your arguments rule the panic out, because the table states the worst case; `clamp` with bounds that are constant expressions in order (`clamp(0, ONE / 2)`, `clamp(i32::MIN as i64, i32::MAX as i64)`, `clamp(i128::from(i64::MIN), i128::from(i64::MAX))`: `From`/`Into` between integers are the only calls followed), `swap` on an array with indices in range (constants, `x % LEN`, `x & (LEN - 1)`) and `copy_from_slice`/`clone_from_slice` between arrays of the same known length are the only exceptions;
+  - preconditions: a callee's `may_panic` stays even when your arguments rule the panic out, because the table states the worst case; `clamp` with bounds that are constant expressions in order (`clamp(0, ONE / 2)`, `clamp(i32::MIN as i64, i32::MAX as i64)`, `clamp(i128::from(i64::MIN), i128::from(i64::MAX))`: `From`/`Into` between integers are the only calls followed), `swap` on an array with indices in range (constants, `x % LEN`, `x & (LEN - 1)`) and `copy_from_slice`/`clone_from_slice` between arrays of the same known length are the only exceptions, and the list is closed (#47): whether a call can panic is a property of values, for a verifier such as Flux, Kani or Prusti to prove, so `pure` code rewrites such a call (`*dst = *src`, `get`, `wrapping_*`) or declares `effects(may_panic)`;
   - a `[warrant_lint.default]` module compiled out by `cfg`, which is reported as a typo, because the lint sees only the build it runs in.
 
 ## Using it on your crate
@@ -368,7 +368,7 @@ cd warrant-lint && cargo test
 
 ## Roadmap
 
-1. **Effects within one crate** (in progress)
+1. **Effects within one crate** (done)
 2. Contract diff between two git revisions: which warrants are voided, which consumers are affected
 3. Warrant metadata: proven / tested / monitored / asserted per claim, and the risk map of unwarranted claims
 4. Claims that survive serialization, with runtime validators at trust boundaries
