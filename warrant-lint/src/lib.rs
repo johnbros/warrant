@@ -71,6 +71,7 @@ extern crate rustc_structures;
 
 mod config;
 mod eval;
+mod facts;
 mod paths;
 mod snapshot;
 mod workspace;
@@ -440,6 +441,12 @@ struct Warrant {
     /// For each function, what its line in the claims snapshot says besides
     /// its claims (see [`Noted`]). Only looked up, never iterated.
     noted: RefCell<HashMap<DefId, Noted>>,
+    /// `(caller, callee)` for every function a body names, for the facts
+    /// file (see [`facts`]): sorted by hash and filtered to the workspace
+    /// when written, so the order they are found in can't reach it.
+    edges: RefCell<Vec<(DefId, DefId)>>,
+    /// What cargo knows about the workspace, read when first needed.
+    workspace: OnceCell<Option<workspace::Workspace>>,
 }
 
 /// What a function's line in the claims snapshot says besides its claims
@@ -479,6 +486,8 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             drops_reported: RefCell::default(),
             has_claims: OnceCell::new(),
             noted: RefCell::default(),
+            edges: RefCell::default(),
+            workspace: OnceCell::new(),
         })
     }));
 }
@@ -492,18 +501,18 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         }
     }
 
-    /// Writes the claims snapshot, if `dylint.toml` asks for one. This runs
-    /// after every other check, and also when they found violations: the
-    /// snapshot records what is claimed, not whether it holds (#35).
+    /// Writes the claims snapshot, if `dylint.toml` asks for one, and the
+    /// facts file, always (see [`facts`]). This runs after every other
+    /// check, and also when they found violations: the snapshot records what
+    /// is claimed, not whether it holds (#35).
     fn check_crate_post(&mut self, cx: &LateContext<'tcx>) {
         // Anything not flushed at the end of its function's body.
         self.flush(cx, None);
         self.check_default_keys(cx);
-        if let Some(dir) = &self.config.snapshot {
+        let collected = {
             let noted = self.noted.borrow();
-            snapshot::write(
+            snapshot::collect(
                 cx,
-                dir,
                 &self.config.defaults,
                 |def_id| self.default_for(cx, def_id),
                 |def_id| {
@@ -524,8 +533,20 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
                         marks.add_expected(lint);
                     }
                 },
-            );
+            )
+        };
+        // A test harness build and a build script have neither.
+        let Some(collected) = collected else {
+            return;
+        };
+        if let Some(dir) = &self.config.snapshot {
+            snapshot::write(cx, dir, &collected);
         }
+        let edges = self.edges.take();
+        facts::write(cx, &collected, &edges, self.workspace(), |impl_fn| {
+            self.governing(cx, impl_fn)
+                .is_some_and(|governing| governing.inherited.is_some())
+        });
     }
 
     /// Reports what was found in the body of a function (not a closure in
@@ -560,7 +581,74 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         // function that owns it, so climb to the outermost body owner.
         let owner = cx.tcx.hir_body_owner_def_id(body).to_def_id();
         let caller = cx.tcx.typeck_root_def_id(owner);
+        self.note_edges(cx, expr, caller);
         self.check_in_body(cx, expr, caller, None, &self.out);
+    }
+}
+
+impl Warrant {
+    /// What cargo knows about the workspace, if it can say; read once.
+    fn workspace(&self) -> Option<&workspace::Workspace> {
+        self.workspace
+            .get_or_init(workspace::Workspace::read)
+            .as_ref()
+    }
+
+    /// Records, for the facts file, every function `expr` names in the body
+    /// of `caller`, in any function, with or without claims: what it calls
+    /// (a trait method resolved to the impl where instance resolution can,
+    /// as [`impl_of_call`] does for the check), an overloaded operator, the
+    /// `Deref` impls an implicit dereference runs, and a function named as
+    /// a value (`map(save)`). Only the cheap half of a check: no claims are
+    /// looked up. Bodies of constants and statics are not functions', and
+    /// record nothing.
+    fn note_edges<'tcx>(&self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>, caller: DefId) {
+        let tcx = cx.tcx;
+        if !matches!(tcx.def_kind(caller), DefKind::Fn | DefKind::AssocFn) {
+            return;
+        }
+        let mut edges = self.edges.borrow_mut();
+        let mut note = |callee: DefId, args: Option<GenericArgsRef<'tcx>>| {
+            if !matches!(tcx.def_kind(callee), DefKind::Fn | DefKind::AssocFn) {
+                return;
+            }
+            // A std trait's method may resolve to an impl in the workspace
+            // (`next` on the crate's own iterator).
+            let target = args
+                .and_then(|args| impl_of_call(cx, callee, args))
+                .unwrap_or(callee);
+            if !paths::is_std(tcx, target) {
+                edges.push((caller, target));
+            }
+        };
+        match call_of(cx, expr, caller) {
+            Some(CallKind::Direct(call)) => note(call.def_id, Some(call.args)),
+            Some(CallKind::Value(..)) | None => {}
+        }
+        for (source, method) in overloaded_derefs(cx, expr) {
+            note(method, Some(tcx.mk_args(&[source.into()])));
+        }
+        // A function named as a value, not as the callee of a call (which
+        // `call_of` saw above, with its arguments).
+        if let ExprKind::Path(_) = expr.kind
+            && let ty::FnDef(def_id, args) = *cx.typeck_results().expr_ty(expr).kind()
+        {
+            let callee_of_call = matches!(
+                tcx.parent_hir_node(expr.hir_id),
+                Node::Expr(Expr { kind: ExprKind::Call(callee, _), .. }) if callee.hir_id == expr.hir_id
+            );
+            if !callee_of_call {
+                note(def_id, Some(args.skip_binder()));
+            }
+        }
+    }
+
+    /// Records, for the facts file, the impls `caller` reaches through
+    /// generic code or a conversion to `dyn`, where a check computed them.
+    fn note_reached(&self, caller: DefId, reached: &[Reached]) {
+        self.edges
+            .borrow_mut()
+            .extend(reached.iter().map(|reached| (caller, reached.impl_fn)));
     }
 }
 
@@ -846,6 +934,7 @@ impl Warrant {
         let typing_env = ty::TypingEnv::post_analysis(tcx, site.caller);
         let clause: ty::Clause<'tcx> = ty::Binder::dummy(trait_ref).upcast(tcx);
         let reached = self.reached(cx, typing_env, vec![clause], &[], &[]);
+        self.note_reached(site.caller, &reached);
         if reached.is_empty() {
             return;
         }
@@ -1650,7 +1739,9 @@ impl Warrant {
         } else {
             Vec::new()
         };
-        self.reached(cx, typing_env, clauses, &exclude, &returned)
+        let reached = self.reached(cx, typing_env, clauses, &exclude, &returned);
+        self.note_reached(caller, &reached);
+        reached
     }
 
     /// The trait impls that `clauses` (a callee's trait bounds, instantiated)
@@ -2200,6 +2291,13 @@ impl Warrant {
         why: &str,
     ) {
         let parts = self.drop_parts(cx, site.caller, ty);
+        self.edges
+            .borrow_mut()
+            .extend(parts.iter().filter_map(|part| {
+                part.callee
+                    .as_ref()
+                    .map(|callee| (site.caller, callee.def_id))
+            }));
         let parts: Vec<DropPart<'_, '_>> = {
             let mut reported = self.drops_reported.borrow_mut();
             parts
@@ -2758,8 +2856,7 @@ impl Warrant {
         }
         // A binary has an entry point; a library does not.
         let kind_rank = if tcx.entry_fn(()).is_some() { 1 } else { 0 };
-        let workspace = std::cell::OnceCell::new();
-        let workspace = || workspace.get_or_init(workspace::Workspace::read).as_ref();
+        let workspace = || self.workspace();
         let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").ok();
         let mut unmatched: Vec<(String, String, String)> = Vec::new();
 

@@ -32,20 +32,32 @@ use warrant_core::{Claims, Defaults, Entry, Marks, Snapshot};
 use crate::claims_of;
 use crate::config::Origin;
 
-/// Writes the snapshot for the crate being checked into `dir`, relative to
-/// the workspace root. `covered` gives the default that covers a function
-/// with no `#[warrant]` of its own, if one does; `held_to` the claims a
-/// trait impl method with neither is held to, if its trait method has a
-/// declared contract; `noted` adds the rest of a function's marks. Problems
-/// are reported as errors.
-pub fn write<'a>(
+/// The crate being checked, as its snapshot and its facts see it.
+pub struct Collected {
+    /// The crate's name.
+    pub crate_name: String,
+    /// `lib` or `bin`.
+    pub kind: &'static str,
+    /// Every function of the crate: its path and, if it has a line in the
+    /// snapshot, that line's claims and marks.
+    pub functions: Vec<(DefId, String, Option<(Claims, Marks)>)>,
+    /// The snapshot.
+    pub snapshot: Snapshot,
+}
+
+/// Collects the snapshot and the functions of the crate being checked, or
+/// `None` for a test harness build or a build script, which get neither.
+/// `covered` gives the default that covers a function with no `#[warrant]`
+/// of its own, if one does; `held_to` the claims a trait impl method with
+/// neither is held to, if its trait method has a declared contract; `noted`
+/// adds the rest of a function's marks.
+pub fn collect<'a>(
     cx: &LateContext<'_>,
-    dir: &str,
     defaults: &Defaults<Origin>,
     covered: impl Fn(DefId) -> Option<&'a Entry<Origin>>,
     held_to: impl Fn(DefId) -> Option<Claims>,
     noted: impl Fn(DefId, &mut Marks),
-) {
+) -> Option<Collected> {
     let tcx = cx.tcx;
     let sess = tcx.sess;
     let crate_name = tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE);
@@ -54,7 +66,7 @@ pub fn write<'a>(
     // with its tests added, and a build script is not part of the crate's
     // contract. Neither gets a file, so neither overwrites the real one.
     if sess.opts.test || crate_name.starts_with("build_script_") {
-        return;
+        return None;
     }
     let kind = if tcx.crate_types().contains(&CrateType::Executable) {
         "bin"
@@ -66,29 +78,32 @@ pub fn write<'a>(
     for entry in defaults.for_crate(crate_name) {
         snapshot.add_default(entry.pattern.as_str(), &entry.claims);
     }
+    let mut functions = Vec::new();
     for def_id in tcx.hir_crate_items(()).definitions() {
         let def_id = def_id.to_def_id();
         if !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) {
             continue;
         }
+        let path = snapshot_path(tcx, def_id);
         let mut marks = Marks::new();
         noted(def_id, &mut marks);
         let claims = if let Some(claims) = claims_of(cx, def_id) {
-            claims
+            Some(claims)
         } else if let Some(entry) = covered(def_id) {
             marks.set_default(entry.pattern.as_str());
-            entry.claims.clone()
+            Some(entry.claims.clone())
         } else if marks.allowed().next().is_some() || marks.expected().next().is_some() {
             // An impl method held to its trait method's declared contract
             // has no line of its own: the trait method's stands for it. Not
             // when a finding against that contract in its body was silenced
             // (#45): then the trait's line would read as holding for every
             // impl, so this one gets a line with the claims it is held to.
-            match held_to(def_id) {
-                Some(claims) => claims,
-                None => continue,
-            }
+            held_to(def_id)
         } else {
+            None
+        };
+        let Some(claims) = claims else {
+            functions.push((def_id, path, None));
             continue;
         };
         // A trait method's declaration: its claims bind callers through
@@ -97,8 +112,27 @@ pub fn write<'a>(
         if tcx.trait_of_assoc(def_id).is_some() {
             marks.set_trait();
         }
-        snapshot.add_marked(snapshot_path(tcx, def_id), &claims, marks);
+        snapshot.add_marked(path.clone(), &claims, marks.clone());
+        functions.push((def_id, path, Some((claims, marks))));
     }
+    Some(Collected {
+        crate_name: crate_name.to_owned(),
+        kind,
+        functions,
+        snapshot,
+    })
+}
+
+/// Writes the snapshot `collect` gathered into `dir`, relative to the
+/// workspace root. Problems are reported as errors.
+pub fn write(cx: &LateContext<'_>, dir: &str, collected: &Collected) {
+    let tcx = cx.tcx;
+    let Collected {
+        crate_name,
+        kind,
+        snapshot,
+        ..
+    } = collected;
     for path in snapshot.duplicate_paths() {
         tcx.dcx().warn(format!(
             "warrant_lint: more than one function in this crate prints as `{path}` (say, two \
