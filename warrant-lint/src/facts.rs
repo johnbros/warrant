@@ -23,8 +23,9 @@ use rustc_hir::def::DefKind;
 use rustc_hir::def_id::{DefId, LOCAL_CRATE};
 use rustc_lint::LateContext;
 use rustc_middle::ty::TyCtxt;
-use warrant_core::facts::{DefHash, FACTS_EXTENSION, Facts, Function, ImplOf};
+use warrant_core::facts::{DefHash, Exceeds, FACTS_EXTENSION, Facts, Function, ImplOf, Vouched};
 
+use crate::VouchedAt;
 use crate::snapshot::Collected;
 use crate::workspace::Workspace;
 
@@ -34,13 +35,17 @@ const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
 /// Writes the facts for the crate being checked. `edges` are `(caller,
 /// callee)` as found; those to a function outside the workspace (or, if
 /// cargo can't say what the workspace is, outside this crate) are left out.
-/// `inherits` says whether an impl method is held to its trait method's
-/// declared contract. A file that can't be written is a warning: the check
-/// itself is not affected.
+/// `exceeds` are the crate's impls that do more than their table entries,
+/// and `vouched` the places its functions with claims took an entry's word
+/// for an impl in the workspace (M2c). `inherits` says whether an impl
+/// method is held to its trait method's declared contract. A file that
+/// can't be written is a warning: the check itself is not affected.
 pub fn write(
     cx: &LateContext<'_>,
     collected: &Collected,
     edges: &[(DefId, DefId)],
+    exceeds: Vec<Exceeds>,
+    vouched: &[VouchedAt],
     workspace: Option<&Workspace>,
     inherits: impl Fn(DefId) -> bool,
 ) {
@@ -84,6 +89,19 @@ pub fn write(
         .filter(|(_, callee)| in_workspace(*callee))
         .map(|&(caller, callee)| (hash(tcx, caller), hash(tcx, callee)))
         .collect();
+    facts.exceeds = exceeds;
+    facts.vouched = vouched
+        .iter()
+        .filter(|vouched| in_workspace(vouched.impl_fn))
+        .map(|vouched| Vouched {
+            caller: hash(tcx, vouched.caller),
+            held: vouched.held.clone(),
+            claims: vouched.claims.clone(),
+            impl_fn: hash(tcx, vouched.impl_fn),
+            used: vouched.used.clone(),
+            via: vouched.via.clone(),
+        })
+        .collect();
 
     let file = tcx.output_filenames(()).with_extension(FACTS_EXTENSION);
     if let Err(error) = write_atomically(&file, &facts.render()) {
@@ -109,7 +127,7 @@ pub fn write(
 }
 
 /// `def_id`'s `DefPathHash`.
-fn hash(tcx: TyCtxt<'_>, def_id: DefId) -> DefHash {
+pub fn hash(tcx: TyCtxt<'_>, def_id: DefId) -> DefHash {
     let (high, low) = tcx.def_path_hash(def_id).0.split();
     DefHash((u128::from(high.as_u64()) << 64) | u128::from(low.as_u64()))
 }

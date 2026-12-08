@@ -447,6 +447,46 @@ struct Warrant {
     edges: RefCell<Vec<(DefId, DefId)>>,
     /// What cargo knows about the workspace, read when first needed.
     workspace: OnceCell<Option<workspace::Workspace>>,
+    /// Every place a function with claims took a table entry's word for a
+    /// trait impl method with no `#[warrant]` in the workspace, for the
+    /// facts file (see [`facts`]): sorted when written.
+    vouched: RefCell<Vec<VouchedAt>>,
+}
+
+/// A place where the check of a function with claims took a table entry's
+/// word for an impl method with no `#[warrant]` in the workspace: a call
+/// that resolves to it, generic code given its type, a conversion of its
+/// type to `dyn`, or drop glue that runs it. `cargo warrant check` joins
+/// these with what the impl's own crate's check found (M2c, #34).
+struct VouchedAt {
+    caller: DefId,
+    held: warrant_core::facts::Held,
+    /// What the caller's body is checked against.
+    claims: Claims,
+    impl_fn: DefId,
+    /// The claims the check took for the impl.
+    used: Claims,
+    /// What the caller does, completing "`caller` ...".
+    via: String,
+}
+
+/// A trait impl method a call reaches through a type it is given, with no
+/// `#[warrant]`, whose claims are taken from the table's entry for its
+/// trait method (see [`Warrant::impl_excess`]): the claims taken, and its
+/// path.
+struct Vouch {
+    impl_fn: DefId,
+    name: String,
+    used: Claims,
+}
+
+/// What a call or conversion reaches through the types it is given (see
+/// [`Warrant::reached`]): the impls that do more than the table's entries,
+/// and those taken at the entries' word.
+#[derive(Default)]
+struct Reach {
+    found: Vec<Reached>,
+    vouched: Vec<Vouch>,
 }
 
 /// What a function's line in the claims snapshot says besides its claims
@@ -488,6 +528,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             noted: RefCell::default(),
             edges: RefCell::default(),
             workspace: OnceCell::new(),
+            vouched: RefCell::default(),
         })
     }));
 }
@@ -542,11 +583,28 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         if let Some(dir) = &self.config.snapshot {
             snapshot::write(cx, dir, &collected);
         }
+        // Each impl the crate checks quietly was checked when its item was
+        // visited; this only reads the results (and records what a check
+        // not kept, in a cycle, takes the table's word for, again).
+        let exceeds: Vec<warrant_core::facts::Exceeds> = collected
+            .functions
+            .iter()
+            .filter_map(|(def_id, ..)| self.exceeds(cx, *def_id))
+            .collect();
         let edges = self.edges.take();
-        facts::write(cx, &collected, &edges, self.workspace(), |impl_fn| {
-            self.governing(cx, impl_fn)
-                .is_some_and(|governing| governing.inherited.is_some())
-        });
+        let vouched = self.vouched.take();
+        facts::write(
+            cx,
+            &collected,
+            &edges,
+            exceeds,
+            &vouched,
+            self.workspace(),
+            |impl_fn| {
+                self.governing(cx, impl_fn)
+                    .is_some_and(|governing| governing.inherited.is_some())
+            },
+        );
     }
 
     /// Reports what was found in the body of a function (not a closure in
@@ -587,10 +645,13 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
 }
 
 impl Warrant {
-    /// What cargo knows about the workspace, if it can say; read once.
+    /// What cargo knows about the workspace, if it can say; read once. The
+    /// dependencies' crates are only needed to check default keys, so they
+    /// are read only when there are defaults (see
+    /// [`Self::check_default_keys`]).
     fn workspace(&self) -> Option<&workspace::Workspace> {
         self.workspace
-            .get_or_init(workspace::Workspace::read)
+            .get_or_init(|| workspace::Workspace::read(!self.config.defaults.is_empty()))
             .as_ref()
     }
 
@@ -649,6 +710,114 @@ impl Warrant {
         self.edges
             .borrow_mut()
             .extend(reached.iter().map(|reached| (caller, reached.impl_fn)));
+    }
+
+    /// Whether `def_id` is a function of this crate or of a library of
+    /// another workspace member, if cargo can say what the workspace is.
+    fn in_workspace(&self, cx: &LateContext<'_>, def_id: DefId) -> bool {
+        def_id.is_local()
+            || self.workspace().is_some_and(|workspace| {
+                workspace.has_target(cx.tcx.crate_name(def_id.krate).as_str())
+            })
+    }
+
+    /// Records, for the facts file, that the check at `site` took `used`,
+    /// a table entry's claims, for `impl_fn`, a trait impl method with no
+    /// `#[warrant]`, if it is in the workspace: `via` says what the caller
+    /// does, completing "`caller` ...". `cargo warrant check` joins these
+    /// with what the impl's own crate found its body does (M2c, #34).
+    fn note_vouched(
+        &self,
+        cx: &LateContext<'_>,
+        site: &Site<'_>,
+        impl_fn: DefId,
+        used: &Claims,
+        via: String,
+    ) {
+        use warrant_core::facts::Held;
+        if !self.in_workspace(cx, impl_fn) {
+            return;
+        }
+        let held = match (site.sink, site.inherited, site.default) {
+            (Sink::Collect(_), Some(trait_fn), _) => Held::Quiet(trait_fn.name.clone()),
+            (_, Some(trait_fn), _) => Held::Trait(trait_fn.name.clone()),
+            (_, None, Some(_)) => Held::Default,
+            _ => Held::Declared,
+        };
+        self.vouched.borrow_mut().push(VouchedAt {
+            caller: site.caller,
+            held,
+            claims: site.caller_claims.clone(),
+            impl_fn,
+            used: used.clone(),
+            via,
+        });
+    }
+
+    /// Records, for the facts file, each impl in `vouched` that the call
+    /// or conversion at `site` reaches `through` its types, taken at the
+    /// table's word.
+    fn note_vouched_through(
+        &self,
+        cx: &LateContext<'_>,
+        site: &Site<'_>,
+        through: &Through<'_>,
+        vouched: &[Vouch],
+    ) {
+        for vouch in vouched {
+            let via = through.phrase_names(&format!("`{}`", vouch.name));
+            self.note_vouched(cx, site, vouch.impl_fn, &vouch.used, via);
+        }
+    }
+
+    /// For a callee whose claims are a table entry's for a trait method and
+    /// that resolves to an impl method with no `#[warrant]` in the
+    /// workspace, or that is a local such impl checked quietly and given the
+    /// entry's claims less a property, that impl and the claims taken for
+    /// it. An entry for the type itself (`"store::Ticks::next"`) is the
+    /// project's own word for it, and is not counted.
+    fn vouched_callee(&self, cx: &LateContext<'_>, callee: &Callee<'_>) -> Option<(DefId, Claims)> {
+        let (claims, source) = callee.claims.as_ref()?;
+        let impl_fn = match source {
+            Source::Table(_) => {
+                let impl_fn = callee.impl_fn?;
+                if !self.in_workspace(cx, impl_fn)
+                    || paths::function_path(cx.tcx, callee.def_id).as_deref()
+                        != Some(callee.name.as_str())
+                {
+                    return None;
+                }
+                let quiet = if impl_fn.is_local() {
+                    self.table_default(cx, impl_fn).is_some()
+                } else {
+                    self.declared(cx, impl_fn).is_none()
+                };
+                if !quiet {
+                    return None;
+                }
+                impl_fn
+            }
+            Source::Default(..) => callee.def_id,
+            _ => return None,
+        };
+        Some((impl_fn, claims.as_ref().clone()))
+    }
+
+    /// Runs every check on one call ([`check_call`]), noting for the facts
+    /// file a callee taken at a table entry's word (see
+    /// [`Self::vouched_callee`]).
+    fn check_callee(
+        &self,
+        cx: &LateContext<'_>,
+        site: &Site<'_>,
+        callee: &Callee<'_>,
+        why: Option<&str>,
+    ) {
+        if let Some((impl_fn, used)) = self.vouched_callee(cx, callee) {
+            let via = format!("{} `{}`", site.calls, fn_name(cx.tcx, impl_fn));
+            self.note_vouched(cx, site, impl_fn, &used, via);
+        }
+        check_call(cx, site, callee, why);
     }
 }
 
@@ -745,12 +914,13 @@ impl Warrant {
                     .then_some((site.span, "this expression also implicitly calls")),
                 ..*site
             };
-            check_call(cx, &deref_site, &callee, None);
+            self.check_callee(cx, &deref_site, &callee, None);
             if let Some((claims, from)) = &callee.claims {
                 let lazy = matches!(from, Source::Table(_));
-                let reached = self.reached_by_call(cx, site.caller, method, args, &callee, lazy);
+                let reach = self.reached_by_call(cx, site.caller, method, args, &callee, lazy);
                 let through = Through::Call(deref_site.calls, &callee.name);
-                check_reached(cx, &deref_site, &through, claims, &reached);
+                self.note_vouched_through(cx, &deref_site, &through, &reach.vouched);
+                check_reached(cx, &deref_site, &through, claims, &reach.found);
             }
         }
     }
@@ -794,7 +964,7 @@ impl Warrant {
         }
         let mut callee = self.resolve(cx, call.def_id, Some(call.args), call.self_type(cx));
         let precondition = precondition_holds(cx, &call, &mut callee);
-        check_call(cx, site, &callee, precondition.as_deref());
+        self.check_callee(cx, site, &callee, precondition.as_deref());
 
         // Claims, from a table entry or a `#[warrant]`, vouch for the
         // function they name, not for functions handed to it:
@@ -815,10 +985,11 @@ impl Warrant {
         // under.
         if let Some((claims, source)) = &callee.claims {
             let lazy = matches!(source, Source::Table(_));
-            let reached =
+            let reach =
                 self.reached_by_call(cx, site.caller, call.def_id, call.args, &callee, lazy);
             let through = Through::Call(site.calls, &callee.name);
-            check_reached(cx, site, &through, claims, &reached);
+            self.note_vouched_through(cx, site, &through, &reach.vouched);
+            check_reached(cx, site, &through, claims, &reach.found);
             self.check_moved_into(cx, site, call.def_id, call.args, &callee);
         }
     }
@@ -870,7 +1041,7 @@ impl Warrant {
         };
         let mut args_checked = false;
         for (callee, def_id, generic_args) in &callees {
-            check_call(cx, &choice_site, callee, why.as_deref());
+            self.check_callee(cx, &choice_site, callee, why.as_deref());
             let Some((claims, source)) = &callee.claims else {
                 continue;
             };
@@ -881,15 +1052,10 @@ impl Warrant {
                 }
             }
             let lazy = matches!(source, Source::Table(_));
-            let reached =
-                self.reached_by_call(cx, site.caller, *def_id, generic_args, callee, lazy);
-            check_reached(
-                cx,
-                &choice_site,
-                &Through::Call(choice_site.calls, &callee.name),
-                claims,
-                &reached,
-            );
+            let reach = self.reached_by_call(cx, site.caller, *def_id, generic_args, callee, lazy);
+            let through = Through::Call(choice_site.calls, &callee.name);
+            self.note_vouched_through(cx, &choice_site, &through, &reach.vouched);
+            check_reached(cx, &choice_site, &through, claims, &reach.found);
         }
     }
 
@@ -933,8 +1099,16 @@ impl Warrant {
         };
         let typing_env = ty::TypingEnv::post_analysis(tcx, site.caller);
         let clause: ty::Clause<'tcx> = ty::Binder::dummy(trait_ref).upcast(tcx);
-        let reached = self.reached(cx, typing_env, vec![clause], &[], &[]);
+        let Reach {
+            found: reached,
+            vouched,
+        } = self.reached(cx, typing_env, vec![clause], &[], &[]);
         self.note_reached(site.caller, &reached);
+        let through = Through::Dyn {
+            source: source.to_string(),
+            target: target.to_string(),
+        };
+        self.note_vouched_through(cx, site, &through, &vouched);
         if reached.is_empty() {
             return;
         }
@@ -945,10 +1119,6 @@ impl Warrant {
             .map(|reached| reached.table_claims.clone())
             .reduce(|a, b| a.meet(&b))
             .unwrap_or_default();
-        let through = Through::Dyn {
-            source: source.to_string(),
-            target: target.to_string(),
-        };
         check_reached(cx, site, &through, &baseline, &reached);
     }
 
@@ -1186,6 +1356,35 @@ impl Warrant {
             Sink::Collect(findings) => findings.into_inner(),
             Sink::Emit(_) => unreachable!("the sink collects"),
         }
+    }
+
+    /// For the facts file: what the quiet check of `impl_fn`, a local trait
+    /// impl method with no `#[warrant]`, found it does beyond the table's
+    /// entry for its trait method, if anything, including when all it
+    /// misses is a property, which is not warned about here (see
+    /// [`Self::check_table_default`]) but matters to a crate that claims
+    /// the property and uses the impl (M2c, #34).
+    fn exceeds(
+        &self,
+        cx: &LateContext<'_>,
+        impl_fn: DefId,
+    ) -> Option<warrant_core::facts::Exceeds> {
+        let default = self.table_default(cx, impl_fn)?;
+        if default.keeps() {
+            return None;
+        }
+        let Some((claims, Source::Table(entries))) = &default.trait_fn.claims else {
+            return None;
+        };
+        let name = &default.trait_fn.name;
+        Some(warrant_core::facts::Exceeds {
+            impl_fn: facts::hash(cx.tcx, impl_fn),
+            trait_fn: name.clone(),
+            entry: claims.without_assertions(),
+            treated: default.claims(),
+            entry_note: table_note(name, entries),
+            does: default.findings.iter().map(|f| f.short.clone()).collect(),
+        })
     }
 
     /// Warns about a local trait impl method with no `#[warrant]` whose body
@@ -1693,19 +1892,19 @@ impl Warrant {
         args: GenericArgsRef<'tcx>,
         callee: &Callee<'_>,
         lazy: bool,
-    ) -> Vec<Reached> {
+    ) -> Reach {
         let tcx = cx.tcx;
         if args.is_empty()
             || args.has_escaping_bound_vars()
             || args.len() != tcx.generics_of(def_id).count()
         {
-            return Vec::new();
+            return Reach::default();
         }
         let typing_env = ty::TypingEnv::post_analysis(tcx, caller);
         let Ok(args) =
             tcx.try_normalize_erasing_regions(typing_env, ty::Unnormalized::new_wip(args))
         else {
-            return Vec::new();
+            return Reach::default();
         };
         let (def_id, args) = match ty::Instance::try_resolve(tcx, typing_env, def_id, args) {
             Ok(Some(instance)) => match instance.def {
@@ -1739,9 +1938,9 @@ impl Warrant {
         } else {
             Vec::new()
         };
-        let reached = self.reached(cx, typing_env, clauses, &exclude, &returned);
-        self.note_reached(caller, &reached);
-        reached
+        let reach = self.reached(cx, typing_env, clauses, &exclude, &returned);
+        self.note_reached(caller, &reach.found);
+        reach
     }
 
     /// The trait impls that `clauses` (a callee's trait bounds, instantiated)
@@ -1764,11 +1963,12 @@ impl Warrant {
         clauses: Vec<ty::Clause<'tcx>>,
         exclude: &[DefId],
         returned: &[Ty<'tcx>],
-    ) -> Vec<Reached> {
+    ) -> Reach {
         /// How many impls deep to follow bounds (`Rev<Filter<Map<..>>>`).
         const DEPTH: usize = 8;
         let tcx = cx.tcx;
         let mut found: Vec<Reached> = Vec::new();
+        let mut vouched: Vec<Vouch> = Vec::new();
         let mut seen: Vec<ty::TraitRef<'tcx>> = Vec::new();
         let mut work: Vec<(ty::Clause<'tcx>, usize)> = clauses
             .into_iter()
@@ -1811,7 +2011,8 @@ impl Warrant {
                 else {
                     continue;
                 };
-                for excess in self.impl_excess(cx, data.impl_def_id, trait_ref.self_ty()) {
+                let reach = self.impl_excess(cx, data.impl_def_id, trait_ref.self_ty());
+                for excess in reach.found {
                     if exclude.contains(&excess.impl_fn)
                         || found.iter().any(|known| known.impl_fn == excess.impl_fn)
                     {
@@ -1822,6 +2023,15 @@ impl Warrant {
                         ..excess
                     });
                 }
+                for vouch in reach.vouched {
+                    if !exclude.contains(&vouch.impl_fn)
+                        && !vouched
+                            .iter()
+                            .any(|known: &Vouch| known.impl_fn == vouch.impl_fn)
+                    {
+                        vouched.push(vouch);
+                    }
+                }
                 if depth < DEPTH {
                     let nested = tcx.clauses_of(data.impl_def_id).instantiate(tcx, data.args);
                     for clause in nested.clauses.into_iter().rev() {
@@ -1830,7 +2040,7 @@ impl Warrant {
                 }
             }
         }
-        found
+        Reach { found, vouched }
     }
 
     /// The methods of trait impl `impl_id` (in this crate or another), for
@@ -1857,10 +2067,33 @@ impl Warrant {
         cx: &LateContext<'tcx>,
         impl_id: DefId,
         self_ty: Ty<'tcx>,
-    ) -> Vec<Reached> {
+    ) -> Reach {
         let tcx = cx.tcx;
         let mut found = Vec::new();
+        let mut vouched = Vec::new();
         let mut foreign: Option<Reached> = None;
+        // A std impl for a type with no path (`*const T`, `fn()`) prints as
+        // `core::hash::impls::<impl Hash for *const T>::hash`; name it by
+        // the type it was reached for instead.
+        let name_of = |impl_fn: DefId, trait_fn: DefId| {
+            let name = fn_name(tcx, impl_fn);
+            if name.contains("<impl ") {
+                let trait_path = tcx.def_path_str(tcx.parent(trait_fn));
+                format!("<{self_ty} as {trait_path}>::{}", tcx.item_name(impl_fn))
+            } else {
+                name
+            }
+        };
+        // The impl methods taken at the table's word (see `Vouch`).
+        let mut vouch = |impl_fn: DefId, trait_fn: DefId, used: &Claims| {
+            if self.in_workspace(cx, impl_fn) {
+                vouched.push(Vouch {
+                    impl_fn,
+                    name: name_of(impl_fn, trait_fn),
+                    used: used.clone(),
+                });
+            }
+        };
         let header = tcx
             .type_of(impl_id)
             .instantiate_identity()
@@ -1889,9 +2122,17 @@ impl Warrant {
                 None if impl_fn.is_local() => match self.table_default(cx, impl_fn) {
                     Some(default) if !default.keeps() => {
                         let why = default.shortfall();
-                        (default.claims(), ReachedKind::Quiet { why }, None)
+                        let claims = default.claims();
+                        if let Some(claims) = &claims {
+                            vouch(impl_fn, trait_fn, claims);
+                        }
+                        (claims, ReachedKind::Quiet { why }, None)
                     }
-                    _ => continue,
+                    Some(_) => {
+                        vouch(impl_fn, trait_fn, table_claims);
+                        continue;
+                    }
+                    None => continue,
                 },
                 None => {
                     let Some(ty) = type_key.as_ref().filter(|_| !delegates) else {
@@ -1922,21 +2163,16 @@ impl Warrant {
                         {
                             (None, ReachedKind::Unlisted { key }, None)
                         }
-                        _ => continue,
+                        _ => {
+                            vouch(impl_fn, trait_fn, table_claims);
+                            continue;
+                        }
                     }
                 }
             };
-            // A std impl for a type with no path (`*const T`, `fn()`) prints
-            // as `core::hash::impls::<impl Hash for *const T>::hash`; name it
-            // by the type it was reached for instead.
-            let mut name = fn_name(tcx, impl_fn);
-            if name.contains("<impl ") {
-                let trait_path = tcx.def_path_str(tcx.parent(trait_fn));
-                name = format!("<{self_ty} as {trait_path}>::{}", tcx.item_name(impl_fn));
-            }
             let reached = Reached {
                 impl_fn,
-                name,
+                name: name_of(impl_fn, trait_fn),
                 ty: String::new(),
                 trait_fn: bound.name.clone(),
                 table_claims: table_claims.clone().into_owned(),
@@ -1967,7 +2203,7 @@ impl Warrant {
             });
         }
         found.extend(foreign);
-        found
+        Reach { found, vouched }
     }
 
     /// Checks `awaited.await`.
@@ -2004,7 +2240,7 @@ impl Warrant {
         };
         let callee = self.resolve(cx, poll, Some(tcx.mk_args(&[ty.into()])), Some(ty));
         if callee.claims.is_some() {
-            check_call(cx, site, &callee, None);
+            self.check_callee(cx, site, &callee, None);
             return;
         }
         let lint = unknown_call_lint(site).name_lower();
@@ -2072,7 +2308,7 @@ impl Warrant {
                     "`{}` is passed to `{}`, which may call it",
                     passed.name, outer.name
                 );
-                check_call(cx, &site, &passed, Some(&why));
+                self.check_callee(cx, &site, &passed, Some(&why));
             }
             return;
         }
@@ -2109,7 +2345,7 @@ impl Warrant {
                     "`{}` is passed to `{}`, which may call it",
                     passed.name, outer.name
                 );
-                check_call(cx, &site, &passed, Some(&why));
+                self.check_callee(cx, &site, &passed, Some(&why));
                 return;
             }
             // A closure defined in this function has had its body checked.
@@ -2179,6 +2415,32 @@ struct DropPart<'a, 'tcx> {
     /// `None` and `reached` set.
     callee: Option<Callee<'a>>,
     reached: Option<Reached>,
+}
+
+/// A destructor a value's drop glue runs whose claims are taken from the
+/// table's entry for `Drop::drop` (or, through a `Drop` impl's bounds, for
+/// another trait method), with no `#[warrant]` of its own, in the workspace
+/// (see [`Warrant::note_vouched`]).
+struct DropVouch<'tcx> {
+    /// The type whose drop glue it is part of.
+    owner: Ty<'tcx>,
+    vouch: Vouch,
+    /// For one reached through the bounds of a `Drop` impl, that `drop`.
+    through: Option<String>,
+}
+
+impl DropVouch<'_> {
+    /// What the function does, completing "`caller` ...", given what it
+    /// does with the value ("drops a value of type `Guard`").
+    fn via(&self, does: &str) -> String {
+        match &self.through {
+            None => format!("{does}, running `{}`", self.vouch.name),
+            Some(drop) => format!(
+                "{does}, running `{drop}`, which may call `{}`",
+                self.vouch.name
+            ),
+        }
+    }
 }
 
 impl<'a, 'tcx> DropPart<'a, 'tcx> {
@@ -2290,7 +2552,11 @@ impl Warrant {
         does: &str,
         why: &str,
     ) {
-        let parts = self.drop_parts(cx, site.caller, ty);
+        let (parts, vouched) = self.drop_parts_and_vouched(cx, site.caller, ty);
+        for vouch in &vouched {
+            let via = vouch.via(does);
+            self.note_vouched(cx, site, vouch.vouch.impl_fn, &vouch.vouch.used, via);
+        }
         self.edges
             .borrow_mut()
             .extend(parts.iter().filter_map(|part| {
@@ -2400,12 +2666,12 @@ impl Warrant {
                 hand_written_entry: None,
                 unlisted_stream: None,
             };
-            check_call(cx, &site, &callee, None);
+            self.check_callee(cx, &site, &callee, None);
         }
         // The unknown ones, each on its own: each needs its own claim.
         for part in parts.iter().filter(|part| part.claims().is_none()) {
             match (&part.callee, &part.reached) {
-                (Some(callee), _) => check_call(cx, &site, callee, None),
+                (Some(callee), _) => self.check_callee(cx, &site, callee, None),
                 (None, Some(reached)) => {
                     let baseline = reached.table_claims.clone();
                     let via = format!("<{} as std::ops::Drop>::drop", part.owner);
@@ -2449,6 +2715,17 @@ impl Warrant {
         caller: DefId,
         ty: Ty<'tcx>,
     ) -> Vec<DropPart<'a, 'tcx>> {
+        self.drop_parts_and_vouched(cx, caller, ty).0
+    }
+
+    /// [`Self::drop_parts`], and the destructors it runs that are taken at
+    /// the table's word (see [`DropVouch`]).
+    fn drop_parts_and_vouched<'a, 'tcx>(
+        &'a self,
+        cx: &LateContext<'tcx>,
+        caller: DefId,
+        ty: Ty<'tcx>,
+    ) -> (Vec<DropPart<'a, 'tcx>>, Vec<DropVouch<'tcx>>) {
         /// How many types deep to follow drop glue.
         const DEPTH: usize = 8;
         let tcx = cx.tcx;
@@ -2457,14 +2734,15 @@ impl Warrant {
             .drop_trait()
             .and_then(|drop| tcx.associated_item_def_ids(drop).first().copied())
         else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let typing_env = ty::TypingEnv::post_analysis(tcx, caller);
         let entry = self.resolve(cx, drop_fn, None, None);
         let Some((entry_claims, _)) = &entry.claims else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let mut parts = Vec::new();
+        let mut vouched = Vec::new();
         let mut seen: Vec<Ty<'tcx>> = Vec::new();
         let mut work: Vec<(Ty<'tcx>, usize)> = vec![(ty, 0)];
         while let Some((ty, depth)) = work.pop() {
@@ -2514,9 +2792,28 @@ impl Warrant {
                     if adt.destructor(tcx).is_some() {
                         let drop_args = tcx.mk_args(&[ty.into()]);
                         let callee = self.resolve(cx, drop_fn, Some(drop_args), None);
+                        if let Some((impl_fn, used)) = self.vouched_callee(cx, &callee) {
+                            vouched.push(DropVouch {
+                                owner: ty,
+                                vouch: Vouch {
+                                    impl_fn,
+                                    name: fn_name(tcx, impl_fn),
+                                    used,
+                                },
+                                through: None,
+                            });
+                        }
                         let reached = match &callee.claims {
                             Some(_) => {
-                                self.reached_by_call(cx, caller, drop_fn, drop_args, &callee, false)
+                                let reach = self.reached_by_call(
+                                    cx, caller, drop_fn, drop_args, &callee, false,
+                                );
+                                vouched.extend(reach.vouched.into_iter().map(|vouch| DropVouch {
+                                    owner: ty,
+                                    vouch,
+                                    through: Some(format!("<{ty} as std::ops::Drop>::drop")),
+                                }));
+                                reach.found
                             }
                             None => Vec::new(),
                         };
@@ -2569,7 +2866,7 @@ impl Warrant {
                 work.push((inner, depth + 1));
             }
         }
-        parts
+        (parts, vouched)
     }
 
     /// Checks a call made at `site` to `def_id` with generic arguments
@@ -2644,7 +2941,17 @@ impl Warrant {
             } else {
                 Vec::new()
             };
-            let parts = self.drop_parts(cx, site.caller, *given_ty);
+            let (parts, vouched) = self.drop_parts_and_vouched(cx, site.caller, *given_ty);
+            let does = format!(
+                "passes a value of type `{given_ty}` to `{}`, which may drop it",
+                callee.name
+            );
+            for vouch in &vouched {
+                if !kept.contains(&vouch.owner) && !named.iter().any(|n| *n == vouch.vouch.name) {
+                    let via = vouch.via(&does);
+                    self.note_vouched(cx, site, vouch.vouch.impl_fn, &vouch.vouch.used, via);
+                }
+            }
             // Checked whole if any part is neither kept nor named: the
             // others are the same value's, dropped with it.
             if !parts
@@ -2658,10 +2965,6 @@ impl Warrant {
                  nor stores it, so it may drop it; `{}`'s claims cover what it does, not the \
                  destructors of the types it is given",
                 callee.name, callee.name
-            );
-            let does = format!(
-                "passes a value of type `{given_ty}` to `{}`, which may drop it",
-                callee.name
             );
             self.check_drop_glue(cx, site, *given_ty, &does, &why);
         }
@@ -3975,7 +4278,13 @@ impl Through<'_> {
     /// What the function does, completing "`f` ...": "calls `count`, which
     /// may call `<Stream as Iterator>::next`".
     fn phrase(&self, reached: &[&Reached]) -> String {
-        let names = join_names(reached.iter().map(|reached| reached.name.as_str()));
+        self.phrase_names(&join_names(
+            reached.iter().map(|reached| reached.name.as_str()),
+        ))
+    }
+
+    /// [`Self::phrase`] for impls already named and joined.
+    fn phrase_names(&self, names: &str) -> String {
         match self {
             Through::Call(calls, via) => format!("{calls} `{via}`, which may call {names}"),
             Through::Dyn { source, target } => {

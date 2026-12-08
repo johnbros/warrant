@@ -1,7 +1,8 @@
 //! What cargo knows about the workspace being checked, for telling a
 //! `[warrant_lint.default]` key that names nothing from one that names a
 //! module of a target this build does not see (#22 gaps follow-up,
-//! provisional; see [`Warrant::check_default_keys`](crate)).
+//! provisional; see [`Warrant::check_default_keys`](crate)), and which
+//! crates are the workspace's, for the facts file (M2b, M2c).
 //!
 //! Asked of the same cargo that runs rustc (`CARGO`), in the package's
 //! directory (`CARGO_MANIFEST_DIR`), with `cargo metadata --offline`, which
@@ -18,7 +19,8 @@ pub struct Workspace {
     /// its package's directory.
     pub targets: Vec<Target>,
     /// The crate names of every package's library in the dependency graph,
-    /// workspace members included, sorted.
+    /// workspace members included, sorted; only the members' when read
+    /// without dependencies.
     pub crates: Vec<String>,
 }
 
@@ -31,15 +33,21 @@ pub struct Target {
 
 impl Workspace {
     /// Reads the workspace of the package being compiled, if cargo is
-    /// running this compilation and can say.
-    pub fn read() -> Option<Workspace> {
+    /// running this compilation and can say. Without `dependencies`, with
+    /// `--no-deps`, which is enough for the members' targets and several
+    /// times quicker (M2b measured 0.02 s against up to 0.09 s), but leaves
+    /// out the dependencies' crates.
+    pub fn read(dependencies: bool) -> Option<Workspace> {
         let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let output = Command::new(cargo)
+        let mut command = Command::new(cargo);
+        command
             .current_dir(&manifest_dir)
-            .args(["metadata", "--format-version", "1", "--offline"])
-            .output()
-            .ok()?;
+            .args(["metadata", "--format-version", "1", "--offline"]);
+        if !dependencies {
+            command.arg("--no-deps");
+        }
+        let output = command.output().ok()?;
         if !output.status.success() {
             return None;
         }
