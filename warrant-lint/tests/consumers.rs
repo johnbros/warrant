@@ -4,7 +4,9 @@
 //! voiding change made to a temporary copy of the fixture (Milestone 2,
 //! M2b, #49); `cargo warrant check` on the fixture, and on a temporary copy
 //! with impls in `store` that do more than the table's entries, used from
-//! functions with claims in `app`, and with a stale snapshot (M2c, #50).
+//! functions with claims in `app`, and with a stale snapshot (M2c, #50);
+//! and `check` on part of a temporary copy, selected with `-p` and
+//! `--exclude` (#53).
 //!
 //! These live with the lint rather than with `cargo-warrant` because they
 //! need `cargo-dylint` (and `dylint-link`) on `PATH`, as `tests/shop.rs`
@@ -555,6 +557,108 @@ fn check_a_copy_of_the_shop() {
     assert_eq!(output.status.code(), Some(1));
     // `check` itself writes nothing.
     assert!(!dir.join("sim.lib.claims").exists());
+}
+
+/// What `check -p store` reports on a copy of the shop: `store` depends
+/// on no other member, and passes; the members left out are listed.
+const PART: &str = "\
+note: not checked (not selected): app (bin); its claims snapshot `warrant/app.bin.claims` is not compared
+note: not checked (not selected): labels (lib)
+note: not checked (not selected): sim (lib); its claims snapshot `warrant/sim.lib.claims` is not compared
+
+check passed
+";
+
+/// What `check --exclude app` reports once `app`'s and `store`'s snapshot
+/// files are edited by hand and an orphan added: `app`'s file is listed as
+/// not compared, `store`'s is an error, and so is the orphan.
+const EXCLUDED: &str = r##"note: not checked (not selected): app (bin); its claims snapshot `warrant/app.bin.claims` is not compared
+
+error: `warrant/old.lib.claims` belongs to no crate checked in this run
+  = note: a crate or binary removed from the workspace, or renamed, leaves its file behind; warrant-lint never removes it
+  = help: delete `warrant/old.lib.claims`, and commit that
+
+error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (lib)`
+  = note: line 24 is `pricing::quote = pure` in the file, and warrant-lint computed `pricing::quote = effects(db_read)`
+  = help: warrant-lint writes it when cargo checks `store (lib)` again, which it did not in this run; restore the committed file, or change a source file of the crate and run again
+
+check failed: 2 errors
+"##;
+
+/// What `check -p app` reports with the same files: `app` and every member
+/// it depends on are checked, so all of it is compared, and `app`'s
+/// deliberate violations fail the lint.
+const WITH_DEPENDENCIES: &str = r##"error: `cargo dylint` reported 14 errors, printed above
+
+error: `warrant/app.bin.claims` is not what warrant-lint computed for `app (bin)`
+  = note: line 7 is `cart_total = deterministic, pure` in the file, and warrant-lint computed `cart_total = pure`
+  = help: warrant-lint wrote it again in this run: review the change, and commit `warrant/app.bin.claims`
+
+error: `warrant/old.lib.claims` belongs to no crate checked in this run
+  = note: a crate or binary removed from the workspace, or renamed, leaves its file behind; warrant-lint never removes it
+  = help: delete `warrant/old.lib.claims`, and commit that
+
+error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (lib)`
+  = note: line 24 is `pricing::quote = pure` in the file, and warrant-lint computed `pricing::quote = effects(db_read)`
+  = help: warrant-lint writes it when cargo checks `store (lib)` again, which it did not in this run; restore the committed file, or change a source file of the crate and run again
+
+check failed: 4 errors
+"##;
+
+/// `cargo warrant check` on part of a copy of the shop, selected with
+/// cargo's `-p` and `--exclude` (#53).
+#[test]
+fn check_part_of_the_shop() {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let shop = Path::new(env!("CARGO_TARGET_TMPDIR")).join("part");
+    if shop.exists() {
+        std::fs::remove_dir_all(&shop).unwrap();
+    }
+    copy_shop(&shop);
+
+    // Only `store` is built.
+    let output = warrant(&shop, &["check"], &["-p", "store"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stdout(&output), PART, "\n{stderr}");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stderr.contains("Checking store v0.0.0"), "\n{stderr}");
+    for other in ["Checking app", "Checking sim", "labels v0.0.0"] {
+        assert!(!stderr.contains(other), "{other}\n{stderr}");
+    }
+    // The dump lists them too.
+    let output = warrant(&shop, &["facts"], &["-p", "store"]);
+    let dump = stdout(&output);
+    assert!(
+        dump.starts_with(
+            "note: not checked (not selected): app (bin)\nnote: not checked (not selected): \
+             labels (lib)\nnote: not checked (not selected): sim (lib)\nstore (lib)\n"
+        ),
+        "{dump}"
+    );
+
+    // `--exclude` alone, as `cargo-warrant` adds `--workspace`.
+    let dir = shop.join("warrant");
+    edit(&dir.join("store.lib.claims"), |text| {
+        text.replace(
+            "pricing::quote = effects(db_read)\n",
+            "pricing::quote = pure\n",
+        )
+    });
+    edit(&dir.join("app.bin.claims"), |text| {
+        text.replace("cart_total = pure\n", "cart_total = deterministic, pure\n")
+    });
+    std::fs::write(dir.join("old.lib.claims"), "# a crate since removed\n").unwrap();
+    let output = warrant(&shop, &["check"], &["--exclude", "app"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stdout(&output), EXCLUDED, "\n{stderr}");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!stderr.contains("Checking app"), "\n{stderr}");
+
+    // The members `app` depends on are checked with it.
+    let output = warrant(&shop, &["check"], &["-p", "app"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stdout(&output), WITH_DEPENDENCIES, "\n{stderr}");
+    assert_eq!(output.status.code(), Some(1));
 }
 
 /// Copies the shop to `to`, with `warrant-macros` found from there.

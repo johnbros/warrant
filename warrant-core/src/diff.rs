@@ -127,6 +127,8 @@ pub struct Report {
     pub(crate) files: Vec<FileReport>,
     /// Said before everything else, each as `warning: ...`.
     pub(crate) warnings: Vec<String>,
+    /// Said after the warnings, each as `note: ...`.
+    pub(crate) notes: Vec<String>,
 }
 
 /// What changed in one crate file.
@@ -309,6 +311,9 @@ impl fmt::Display for Report {
         for warning in &self.warnings {
             writeln!(f, "warning: {warning}")?;
         }
+        for note in &self.notes {
+            writeln!(f, "note: {note}")?;
+        }
         if self.files.is_empty() {
             return writeln!(f, "no claims changed");
         }
@@ -356,6 +361,7 @@ pub fn diff(
     Ok(Report {
         files,
         warnings: Vec::new(),
+        notes: Vec::new(),
     })
 }
 

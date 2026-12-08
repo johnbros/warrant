@@ -415,7 +415,7 @@ store (lib)
 
 A trait method's declaration whose claims narrowed lists its implementors instead (`absorbed`, `breaks`, `silenced`, or `inherits` for an impl with no claims of its own). A removed line whose function still exists lost its claim or its coverage, so it is voided and lists its callers.
 
-The callers come from building the working tree, so the head must be the working tree. `cargo warrant` runs `cargo dylint` on the whole workspace (its diagnostics are printed), and reads what warrant-lint found out about each crate (who calls whom) from files it writes beside cargo's output in `target/`; nothing is committed. A crate last checked by another version of the lint is checked again. A crate cargo never got to (because one it depends on failed) is named in a warning, since its callers are missing. `cargo warrant facts` prints that call graph by path, for debugging. Calls in tests and examples, and callers outside the workspace, are not seen.
+The callers come from building the working tree, so the head must be the working tree. `cargo warrant` runs `cargo dylint` on the whole workspace, or on the packages selected with `-p` or `--exclude` as for `check` (below), prints its diagnostics, and reads what warrant-lint found out about each crate (who calls whom) from files it writes beside cargo's output in `target/`; nothing is committed. A crate last checked by another version of the lint is checked again. A crate cargo never got to (because one it depends on failed) is named in a warning, since its callers are missing. `cargo warrant facts` prints that call graph by path, for debugging. Calls in tests and examples, and callers outside the workspace, are not seen. What can fail without building fails first: a bad revision, a base whose snapshot files can't be read, a working tree with no snapshot directory, or packages that match nothing are reported in seconds, before `cargo dylint` runs.
 
 ## Checking in CI
 
@@ -465,6 +465,24 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
   = note: line 24 is `pricing::quote = pure` in the file, and warrant-lint computed `pricing::quote = effects(db_read)`
   = help: warrant-lint writes it when cargo checks `store (lib)` again, which it did not in this run; restore the committed file, or change a source file of the crate and run again
 ```
+
+By default `check` runs on the whole workspace. To check part of it, select packages as cargo does, among `cargo check`'s arguments after a further `--` (#53). In a workspace whose claims live in two small libraries, `a` and `b`, beside a large application crate `client` with none that nothing claimed depends on:
+
+```sh
+cargo warrant check -- --all -- -p a -p b           # or: -- --all -- --exclude client
+```
+
+This checks `a`, `b` and every workspace member they depend on (the lint runs on each member cargo compiles, so the join above still sees the crates they call), and not `client`. Each target left out is listed, never silently skipped:
+
+```text
+note: not checked (not selected): client (bin)
+
+check passed
+```
+
+A target left out that has a snapshot file is listed with it (``note: not checked (not selected): tool (lib); its claims snapshot `warrant/tool.lib.claims` is not compared``): the file is neither compared nor taken for an orphan, so a stale one shows up there and not as an error.
+
+The selection is resolved with `cargo tree` before anything is built, so one that matches no package fails at once. A selected target cargo did not get to is still an error. `diff --consumers` and `facts` take the same arguments and list what they leave out the same way; callers in it are not among the consumers.
 
 Exit status: 0 when nothing is found, 1 when something is, 2 when the check could not be made. Not seen: dependencies outside the workspace (their impls stay vouched for by the entry), tests and examples, and what the lint itself does not see (calls inside std through `dyn`, values dropped inside std, `dyn` made in code with no claims); [docs/DESIGN.md](docs/DESIGN.md) (*As built: M2c*) has the list.
 

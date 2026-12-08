@@ -15,6 +15,16 @@
 //! file that is missing or of another version. Its package is cleaned in
 //! Dylint's target directory (`cargo clean -p`) and the run repeated once;
 //! if that does not produce the file, it is an error.
+//!
+//! The run is on the whole workspace unless the arguments select packages
+//! as cargo does (`-p`, `--package`, `--exclude`; #53). Then cargo checks
+//! the selected packages and the workspace members they depend on, and the
+//! lint runs on all of them (Dylint wraps rustc for every workspace member
+//! cargo compiles), so the facts the cross-crate join needs are there.
+//! Which packages those are is asked of `cargo tree` with the same
+//! arguments before the run, so a selection that matches nothing fails at
+//! once, and the members left out are told apart from those cargo did not
+//! get to.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
@@ -38,6 +48,12 @@ pub struct Collected {
     pub unchecked: Vec<String>,
     /// `(crate, kind)` of each of those, for the snapshot's file names.
     pub unchecked_targets: Vec<(String, String)>,
+    /// `(crate, kind)` of each library or binary target of a workspace
+    /// member that the arguments' package selection left out (a member
+    /// neither selected nor a dependency of one, or the binary of a member
+    /// that is only a dependency), and that has no facts: not checked, and
+    /// not expected to be.
+    pub unselected_targets: Vec<(String, String)>,
     /// How many errors rustc reported in the (last) run: the lint's, and
     /// any compile error (not counting "aborting due to" summaries).
     pub errors: usize,
@@ -47,13 +63,136 @@ pub struct Collected {
 
 /// What `cargo metadata` says about the workspace.
 struct Workspace {
-    /// Member package ids to package names.
-    members: BTreeMap<String, String>,
+    /// Member package ids to members.
+    members: BTreeMap<String, Member>,
     /// `(crate, kind)` of every member's library and binary targets.
     targets: BTreeSet<(String, String)>,
     /// The target directory; Dylint checks in `dylint/target/<toolchain>`
     /// under it.
     target_dir: PathBuf,
+}
+
+/// A workspace member.
+struct Member {
+    name: String,
+    version: String,
+    /// The directory of its manifest.
+    dir: PathBuf,
+    /// `(crate, kind)` of its library and binary targets.
+    targets: Vec<(String, String)>,
+}
+
+/// What the arguments given for `cargo dylint` say about which packages to
+/// check, as cargo reads them.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Packages {
+    /// Packages named with `-p` or `--package`.
+    named: bool,
+    /// Packages left out with `--exclude`.
+    excluded: bool,
+    /// The whole workspace asked for (`--workspace`, or `--all` among
+    /// `cargo check`'s arguments).
+    workspace: bool,
+    /// For `cargo tree`, to resolve the same packages: the selection, the
+    /// features, the target, and how to treat the lockfile and the network.
+    tree_args: Vec<String>,
+}
+
+impl Packages {
+    /// Reads `dylint_args`: `cargo dylint`'s own arguments (its `-p` and
+    /// `--workspace` are passed on to `cargo check`), then, after a `--`
+    /// among them, `cargo check`'s.
+    fn read(dylint_args: &[String]) -> Packages {
+        let (dylint, check) = split(dylint_args);
+        let mut packages = Packages::default();
+        packages.scan(dylint, &[("-p", "--package")], &["--workspace"]);
+        packages.scan(
+            check,
+            &[
+                ("-p", "--package"),
+                ("", "--exclude"),
+                ("-F", "--features"),
+                ("", "--target"),
+            ],
+            &[
+                "--workspace",
+                "--all",
+                "--all-features",
+                "--no-default-features",
+                "--locked",
+                "--frozen",
+                "--offline",
+            ],
+        );
+        packages
+    }
+
+    /// Records the options among `args` that take a value (`with_value`, a
+    /// short name or `""` and a long one: `-p x`, `-px`, `--package x`,
+    /// `--package=x`) or are `flags`; any other argument is not about
+    /// packages.
+    fn scan(&mut self, args: &[String], with_value: &[(&str, &str)], flags: &[&str]) {
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            if flags.contains(&arg.as_str()) {
+                let flag = if arg == "--all" || arg == "--workspace" {
+                    self.workspace = true;
+                    "--workspace"
+                } else {
+                    arg
+                };
+                self.tree_args.push(flag.to_owned());
+                continue;
+            }
+            for &(short, long) in with_value {
+                let value = if arg == long || (!short.is_empty() && arg == short) {
+                    args.next().cloned()
+                } else if let Some(value) = arg
+                    .strip_prefix(long)
+                    .and_then(|value| value.strip_prefix('='))
+                {
+                    Some(value.to_owned())
+                } else if let Some(value) = arg
+                    .strip_prefix(short)
+                    .filter(|value| !short.is_empty() && !value.is_empty())
+                {
+                    Some(value.strip_prefix('=').unwrap_or(value).to_owned())
+                } else {
+                    continue;
+                };
+                match long {
+                    "--package" => self.named = true,
+                    "--exclude" => self.excluded = true,
+                    _ => {}
+                }
+                self.tree_args.push(long.to_owned());
+                self.tree_args.extend(value);
+                break;
+            }
+        }
+    }
+
+    /// Whether the arguments choose packages, so the run may leave part of
+    /// the workspace out.
+    fn select(&self) -> bool {
+        self.named || self.excluded
+    }
+
+    /// Whether `cargo-warrant` adds `--workspace`: unless the arguments
+    /// name packages (which `--workspace` would override) or ask for the
+    /// workspace themselves. `--exclude` alone goes with it.
+    fn add_workspace(&self) -> bool {
+        !self.named && !self.workspace
+    }
+}
+
+/// `dylint_args` split at the first `--`: `cargo dylint`'s own, and
+/// `cargo check`'s.
+fn split(dylint_args: &[String]) -> (&[String], &[String]) {
+    match dylint_args.iter().position(|arg| arg == "--") {
+        Some(index) => (&dylint_args[..index], &dylint_args[index + 1..]),
+        None => (dylint_args, &[]),
+    }
 }
 
 /// One unit's facts file, and the package it is of, if an artifact message
@@ -71,14 +210,25 @@ enum Read {
 }
 
 /// Runs `cargo dylint` in `root` with `dylint_args` (by default `--all`;
-/// anything after a `--` among them goes to `cargo check`), prints its
-/// diagnostics to stderr, and collects every workspace unit's facts.
+/// anything after a `--` among them goes to `cargo check`) on the whole
+/// workspace, or on the packages they select, prints its diagnostics to
+/// stderr, and collects every workspace unit's facts.
 pub fn collect(root: &Path, dylint_args: &[String]) -> Result<Collected, String> {
     let workspace = Workspace::read(root)?;
+    let packages = Packages::read(dylint_args);
+    // Before the run, so that a selection cargo can't resolve fails fast.
+    let expected = workspace.expected(root, &packages)?;
     let run_dir = workspace
         .target_dir
         .join(format!("warrant-run-{}", std::process::id()));
-    let result = collect_in(root, dylint_args, &workspace, &run_dir);
+    let result = collect_in(
+        root,
+        dylint_args,
+        &packages,
+        &workspace,
+        &expected,
+        &run_dir,
+    );
     let _ = std::fs::remove_dir_all(&run_dir);
     result
 }
@@ -86,10 +236,13 @@ pub fn collect(root: &Path, dylint_args: &[String]) -> Result<Collected, String>
 fn collect_in(
     root: &Path,
     dylint_args: &[String],
+    packages: &Packages,
     workspace: &Workspace,
+    expected: &BTreeSet<(String, String)>,
     run_dir: &Path,
 ) -> Result<Collected, String> {
-    let (mut units, mut diagnostics, mut status) = run(root, dylint_args, workspace, run_dir)?;
+    let (mut units, mut diagnostics, mut status) =
+        run(root, dylint_args, packages, workspace, run_dir)?;
     let mut read = read_all(&units)?;
     let stale: BTreeSet<String> = units
         .iter()
@@ -105,7 +258,7 @@ fn collect_in(
             names.join(", ")
         );
         clean(root, workspace, &stale)?;
-        (units, diagnostics, status) = run(root, dylint_args, workspace, run_dir)?;
+        (units, diagnostics, status) = run(root, dylint_args, packages, workspace, run_dir)?;
         read = read_all(&units)?;
     }
     for (rendered, _) in &diagnostics {
@@ -130,8 +283,13 @@ fn collect_in(
         .iter()
         .map(|unit| (unit.crate_name.clone(), unit.kind.clone()))
         .collect();
-    let unchecked_targets: Vec<(String, String)> =
-        workspace.targets.difference(&found).cloned().collect();
+    let unchecked_targets: Vec<(String, String)> = expected.difference(&found).cloned().collect();
+    let unselected_targets: Vec<(String, String)> = workspace
+        .targets
+        .iter()
+        .filter(|target| !expected.contains(*target) && !found.contains(*target))
+        .cloned()
+        .collect();
     let unchecked = unchecked_targets
         .iter()
         .map(|(name, kind)| format!("{name} ({kind})"))
@@ -140,6 +298,7 @@ fn collect_in(
         units: facts,
         unchecked,
         unchecked_targets,
+        unselected_targets,
         errors,
         succeeded: status,
     })
@@ -182,7 +341,20 @@ impl Workspace {
             if !member_ids.contains(id) {
                 continue;
             }
-            members.insert(id.to_owned(), name.to_owned());
+            let (Some(version), Some(dir)) = (
+                package["version"].as_str(),
+                package["manifest_path"]
+                    .as_str()
+                    .and_then(|path| Path::new(path).parent()),
+            ) else {
+                return Err(unreadable());
+            };
+            let mut member = Member {
+                name: name.to_owned(),
+                version: version.to_owned(),
+                dir: dir.to_path_buf(),
+                targets: Vec::new(),
+            };
             for target in package["targets"].as_array().ok_or_else(unreadable)? {
                 let kinds: Vec<&str> = target["kind"]
                     .as_array()
@@ -198,8 +370,11 @@ impl Workspace {
                     continue;
                 };
                 let crate_name = target["name"].as_str().ok_or_else(unreadable)?;
-                targets.insert((crate_name.replace('-', "_"), kind.to_owned()));
+                let target = (crate_name.replace('-', "_"), kind.to_owned());
+                targets.insert(target.clone());
+                member.targets.push(target);
             }
+            members.insert(id.to_owned(), member);
         }
         let target_dir = metadata["target_directory"]
             .as_str()
@@ -209,6 +384,92 @@ impl Workspace {
             targets,
             target_dir: PathBuf::from(target_dir),
         })
+    }
+
+    /// `(crate, kind)` of the targets a run with `packages` is expected to
+    /// check: every target, unless the arguments select packages; then the
+    /// library and binary targets of the members selected, and the library
+    /// of each member they depend on, normally or to build, as `cargo tree`
+    /// resolves the same arguments.
+    fn expected(
+        &self,
+        root: &Path,
+        packages: &Packages,
+    ) -> Result<BTreeSet<(String, String)>, String> {
+        if !packages.select() {
+            return Ok(self.targets.clone());
+        }
+        let mut command = cargo();
+        command
+            .current_dir(root)
+            .args([
+                "tree",
+                "--edges",
+                "normal,build",
+                "--prefix",
+                "depth",
+                "--format",
+                "{p}",
+            ])
+            .args(&packages.tree_args);
+        if packages.add_workspace() {
+            command.arg("--workspace");
+        }
+        let output = command
+            .output()
+            .map_err(|error| format!("could not run `cargo tree`: {error}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr = stderr.trim();
+            return Err(format!(
+                "could not resolve the packages the arguments select: {}",
+                stderr.strip_prefix("error: ").unwrap_or(stderr)
+            ));
+        }
+        let (selected, dependencies) = self.tree_members(&String::from_utf8_lossy(&output.stdout));
+        let mut expected = BTreeSet::new();
+        for (id, member) in &self.members {
+            for target in &member.targets {
+                if selected.contains(id.as_str())
+                    || (target.1 == "lib" && dependencies.contains(id.as_str()))
+                {
+                    expected.insert(target.clone());
+                }
+            }
+        }
+        Ok(expected)
+    }
+
+    /// The members in what `cargo tree --prefix depth --format {p}`
+    /// printed, by package id: those at depth 0 (selected), and those
+    /// deeper (depended on).
+    fn tree_members(&self, tree: &str) -> (BTreeSet<&str>, BTreeSet<&str>) {
+        // A path package is printed `<name> v<version>[ (proc-macro)] (<dir>)`.
+        let mut printed = BTreeMap::new();
+        for (id, member) in &self.members {
+            let (name, version, dir) = (&member.name, &member.version, member.dir.display());
+            printed.insert(format!("{name} v{version} ({dir})"), id.as_str());
+            printed.insert(
+                format!("{name} v{version} (proc-macro) ({dir})"),
+                id.as_str(),
+            );
+        }
+        let mut selected = BTreeSet::new();
+        let mut dependencies = BTreeSet::new();
+        for line in tree.lines() {
+            let package = line.trim_start_matches(|c: char| c.is_ascii_digit());
+            let depth = &line[..line.len() - package.len()];
+            // `(*)`: printed in full above.
+            let package = package.strip_suffix(" (*)").unwrap_or(package);
+            if let Some(&id) = printed.get(package) {
+                if depth == "0" {
+                    selected.insert(id);
+                } else {
+                    dependencies.insert(id);
+                }
+            }
+        }
+        (selected, dependencies)
     }
 }
 
@@ -237,17 +498,14 @@ type Run = (Vec<Unit>, Vec<(String, bool)>, bool);
 fn run(
     root: &Path,
     dylint_args: &[String],
+    packages: &Packages,
     workspace: &Workspace,
     run_dir: &Path,
 ) -> Result<Run, String> {
     let _ = std::fs::remove_dir_all(run_dir);
     std::fs::create_dir_all(run_dir)
         .map_err(|error| format!("could not create `{}`: {error}", run_dir.display()))?;
-    let (ours, check): (&[String], &[String]) = match dylint_args.iter().position(|arg| arg == "--")
-    {
-        Some(index) => (&dylint_args[..index], &dylint_args[index + 1..]),
-        None => (dylint_args, &[]),
-    };
+    let (ours, check) = split(dylint_args);
     let mut command = cargo();
     command.current_dir(root).arg("dylint");
     if ours.is_empty() {
@@ -255,8 +513,11 @@ fn run(
     } else {
         command.args(ours);
     }
+    if packages.add_workspace() {
+        command.arg("--workspace");
+    }
     command
-        .args(["--workspace", "--", "--message-format=json", "--keep-going"])
+        .args(["--", "--message-format=json", "--keep-going"])
         .args(check)
         .env(RUN_VARIABLE, run_dir)
         .stdout(Stdio::piped())
@@ -323,7 +584,7 @@ fn run(
 /// workspace member (not a test build, not a build script), where its facts
 /// file is, and the package's name.
 fn artifact_facts(message: &Value, workspace: &Workspace) -> Option<(PathBuf, String)> {
-    let package = workspace.members.get(message["package_id"].as_str()?)?;
+    let package = &workspace.members.get(message["package_id"].as_str()?)?.name;
     if message["profile"]["test"].as_bool() == Some(true) {
         return None;
     }
@@ -418,4 +679,130 @@ fn clean(root: &Path, workspace: &Workspace, packages: &BTreeSet<String>) -> Res
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packages(args: &[&str]) -> Packages {
+        Packages::read(&strings(args))
+    }
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[test]
+    fn package_selection_in_the_arguments() {
+        // None: the whole workspace, as before.
+        let none = packages(&[
+            "--path",
+            "lint",
+            "--",
+            "--locked",
+            "--message-format",
+            "short",
+        ]);
+        assert_eq!(
+            none,
+            Packages {
+                tree_args: strings(&["--locked"]),
+                ..Packages::default()
+            }
+        );
+        assert!(!none.select() && none.add_workspace());
+
+        // `cargo check`'s, in each spelling.
+        let check = packages(&[
+            "--all",
+            "--",
+            "-p",
+            "a",
+            "-pb",
+            "--package",
+            "c",
+            "--package=d",
+            "-F",
+            "x",
+            "--features=y",
+            "--target",
+            "t",
+            "--all-features",
+        ]);
+        assert_eq!(
+            check.tree_args,
+            strings(&[
+                "--package",
+                "a",
+                "--package",
+                "b",
+                "--package",
+                "c",
+                "--package",
+                "d",
+                "--features",
+                "x",
+                "--features",
+                "y",
+                "--target",
+                "t",
+                "--all-features",
+            ])
+        );
+        assert!(check.named && check.select() && !check.add_workspace());
+
+        // `--exclude` alone goes with the `--workspace` `cargo-warrant`
+        // adds; `--all` among `cargo check`'s is `--workspace`.
+        let exclude = packages(&["--all", "--", "--exclude", "tool"]);
+        assert!(exclude.excluded && exclude.select() && exclude.add_workspace());
+        let exclude = packages(&["--all", "--", "--all", "--exclude=tool"]);
+        assert_eq!(
+            exclude.tree_args,
+            strings(&["--workspace", "--exclude", "tool"])
+        );
+        assert!(exclude.select() && !exclude.add_workspace());
+
+        // `cargo dylint`'s own `-p` and `--workspace`, passed on to `cargo
+        // check`; its `--all` is about libraries.
+        let dylint = packages(&["--all", "-p", "a", "--path", "lint"]);
+        assert_eq!(dylint.tree_args, strings(&["--package", "a"]));
+        assert!(dylint.select() && !dylint.add_workspace());
+        let dylint = packages(&["--all", "--workspace"]);
+        assert!(!dylint.select() && !dylint.add_workspace());
+    }
+
+    #[test]
+    fn members_in_cargo_tree_output() {
+        let member = |name: &str, dir: &str| Member {
+            name: name.to_owned(),
+            version: "0.1.0".to_owned(),
+            dir: PathBuf::from(dir),
+            targets: Vec::new(),
+        };
+        let workspace = Workspace {
+            members: BTreeMap::from([
+                ("a-id".to_owned(), member("a", "/w/a")),
+                ("b-id".to_owned(), member("b", "/w/b")),
+                ("m-id".to_owned(), member("m", "/w/m")),
+                ("tool-id".to_owned(), member("tool", "/w/tool")),
+            ]),
+            targets: BTreeSet::new(),
+            target_dir: PathBuf::from("/w/target"),
+        };
+        // A package of the same name elsewhere is not the member.
+        let tree = "\
+0a v0.1.0 (/w/a)
+1m v0.1.0 (proc-macro) (/w/m)
+2syn v2.0.0
+1b v0.1.0 (/w/b)
+1a v0.1.0 (/elsewhere/a)
+10a v0.1.0 (/w/a) (*)
+
+0b v0.1.0 (/w/b) (*)
+";
+        let (selected, dependencies) = workspace.tree_members(tree);
+        assert_eq!(selected, BTreeSet::from(["a-id", "b-id"]));
+        assert_eq!(dependencies, BTreeSet::from(["a-id", "b-id", "m-id"]));
+    }
 }
