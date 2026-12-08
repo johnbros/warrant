@@ -409,6 +409,11 @@ impl Report {
         self.warnings.push(warning.into());
     }
 
+    /// Adds a note, printed before the report, after the warnings.
+    pub fn note(&mut self, note: impl Into<String>) {
+        self.notes.push(note.into());
+    }
+
     /// Lists, under each voided entry, who it affects at head, from the
     /// head's facts: the callers of each function whose line it voids,
     /// classified (see the module's documentation), and for a narrowed trait

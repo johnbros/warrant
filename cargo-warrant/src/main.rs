@@ -50,7 +50,10 @@ whose claims narrowed, its implementors. The head must be the working tree:
 the workspace is checked with `cargo dylint` (by default `cargo dylint --all`;
 <dylint args> replace `--all`, and anything after a further `--` goes to `cargo
 check`), whose diagnostics are printed, and warrant-lint's facts about each
-crate are read from cargo's target directory.
+crate are read from cargo's target directory. If those arguments select
+packages as cargo does (`-p`, `--package`, `--exclude`), only the selected
+packages and the workspace members they depend on are checked, and each
+member's target left out is listed in a note.
 
 `check` checks the workspace the same way, and reports an error for each:
 error the lint reported (printed above the report); crate cargo did not get
@@ -59,7 +62,8 @@ with no claim in another workspace crate (or one that relies on such an impl)
 that the impl's own crate found does more than the entry, which the lint
 alone can't see; and claims snapshot file that differs from what the lint
 computed, is missing, or belongs to no crate. The files are compared as they
-were before the run, which may rewrite them. It writes nothing itself.
+were before the run, which may rewrite them; those of targets the arguments
+left out are not compared, and named in the notes. It writes nothing itself.
 
 `facts` checks the workspace the same way and prints the facts, joined, by
 path: a debugging aid.
@@ -94,7 +98,13 @@ fn main() -> ExitCode {
     };
     let result = match &command {
         Subcommand::Diff(diff) => run(diff),
-        Subcommand::Check { dylint } => check(dylint).map(|found| {
+        Subcommand::Check { dylint } => check(dylint).map(|(notes, found)| {
+            for note in &notes {
+                println!("note: {note}");
+            }
+            if !notes.is_empty() {
+                println!();
+            }
             if found.is_empty() {
                 println!("check passed");
                 Exit::Code(ExitCode::SUCCESS)
@@ -276,6 +286,11 @@ fn run(command: &Diff) -> Result<Exit, String> {
                  its functions are not among the consumers"
             ));
         }
+        for (name, kind) in &collected.unselected_targets {
+            report.note(format!(
+                "{NOT_SELECTED}{name} ({kind}), so its functions are not among the consumers"
+            ));
+        }
         let graph = Graph::new(collected.units);
         let stale = graph.stale_snapshots(&head_files);
         if !stale.is_empty() {
@@ -290,10 +305,14 @@ fn run(command: &Diff) -> Result<Exit, String> {
     Ok(Exit::Report(report))
 }
 
-/// `cargo warrant check`: everything it finds, in order: the lint's
-/// errors (printed already, counted here), crates not checked, impls
-/// vouched for beyond what they do, and a stale snapshot.
-fn check(dylint: &[String]) -> Result<Vec<Diagnostic>, String> {
+/// How a note on a target the arguments left out starts.
+const NOT_SELECTED: &str = "not checked (not selected): ";
+
+/// `cargo warrant check`: the targets the arguments left out, as notes,
+/// and everything it finds, in order: the lint's errors (printed already,
+/// counted here), crates not checked, impls vouched for beyond what they
+/// do, and a stale snapshot.
+fn check(dylint: &[String]) -> Result<(Vec<String>, Vec<Diagnostic>), String> {
     let root = workspace_root()?;
     // `None` if `dylint.toml` asks for no snapshot: nothing to compare.
     let dir = match Side::WorkingTree.configured_dir(&root) {
@@ -333,13 +352,32 @@ fn check(dylint: &[String]) -> Result<Vec<Diagnostic>, String> {
         });
     }
     found.extend(warrant_core::check::vouched_beyond(&collected.units));
+    // A target left out is listed, with its snapshot file if it has one:
+    // that file is not compared, so not judged stale or an orphan.
+    let file = |(name, kind): &(String, String)| format!("{name}.{kind}.claims");
+    let notes = collected
+        .unselected_targets
+        .iter()
+        .map(|target| {
+            let (name, kind) = target;
+            match &dir {
+                Some(dir) if before.iter().any(|(f, _)| *f == file(target)) => format!(
+                    "{NOT_SELECTED}{name} ({kind}); its claims snapshot `{dir}/{}` is not \
+                     compared",
+                    file(target)
+                ),
+                _ => format!("{NOT_SELECTED}{name} ({kind})"),
+            }
+        })
+        .collect();
     match &dir {
         Some(dir) => {
             let after = Side::WorkingTree.snapshot_files(&root, Some(dir))?.1;
             let unchecked: Vec<String> = collected
                 .unchecked_targets
                 .iter()
-                .map(|(name, kind)| format!("{name}.{kind}.claims"))
+                .chain(&collected.unselected_targets)
+                .map(file)
                 .collect();
             found.extend(warrant_core::check::freshness(
                 &collected.units,
@@ -354,7 +392,7 @@ fn check(dylint: &[String]) -> Result<Vec<Diagnostic>, String> {
              claims snapshot to check"
         ),
     }
-    Ok(found)
+    Ok((notes, found))
 }
 
 /// `cargo warrant facts`: the joined facts of the workspace, by path.
@@ -364,6 +402,9 @@ fn facts(dylint: &[String]) -> Result<String, String> {
     let mut text = String::new();
     for unchecked in &collected.unchecked {
         text.push_str(&format!("warning: `{unchecked}` was not checked\n"));
+    }
+    for (name, kind) in &collected.unselected_targets {
+        text.push_str(&format!("note: {NOT_SELECTED}{name} ({kind})\n"));
     }
     text.push_str(&Graph::new(collected.units).dump());
     Ok(text)

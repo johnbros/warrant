@@ -2,7 +2,8 @@
 //! workspace is in a subdirectory, `ws/`, with snapshot files committed at
 //! several revisions, and checks its output and exit status. No network: the
 //! workspace has no members, and `git` and `cargo locate-project --offline`
-//! are all that run.
+//! are all that run, with `cargo metadata --offline` and `cargo tree
+//! --offline` where a command fails before it would run `cargo dylint`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -365,4 +366,37 @@ fn as_a_cargo_subcommand() {
         repo.run("ws", command),
         (REPORT.to_owned(), String::new(), 1)
     );
+}
+
+/// What can fail without the build fails before `cargo dylint` runs:
+/// packages that match nothing (#53). Had `cargo dylint` run, its output,
+/// or cargo's complaint that it is not installed, would be on stderr.
+#[test]
+fn fails_before_the_build() {
+    let repo = Repo::new("fails_before_the_build");
+    repo.write("ws/dylint.toml", "[warrant_lint]\nsnapshot = \"warrant\"\n");
+    repo.write(
+        "ws/warrant/old.lib.claims",
+        &(header(6, "old", "lib") + "f = pure\n"),
+    );
+    repo.commit("a file");
+    let nothing = (
+        String::new(),
+        "error: could not resolve the packages the arguments select: package ID specification \
+         `nosuch` did not match any packages\n"
+            .to_owned(),
+        2,
+    );
+    for command in [
+        &["check"][..],
+        &["facts"][..],
+        &["diff", "--consumers", "HEAD"][..],
+    ] {
+        let args: Vec<&str> = command
+            .iter()
+            .chain(&["--", "--all", "--", "--offline", "-p", "nosuch"])
+            .copied()
+            .collect();
+        assert_eq!(repo.warrant("ws", &args), nothing, "{command:?}");
+    }
 }
