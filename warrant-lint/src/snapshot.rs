@@ -6,7 +6,9 @@
 //! were silenced (#41), and the parameters its claims hold apart from (#36).
 //! A trait impl method held to its trait method's declared contract has a
 //! line only when it has such a silenced finding, with the claims it is
-//! held to (#45). A trait method's declaration is marked `trait` (#48).
+//! held to (#45). A trait method's declaration is marked `trait` (#48). A
+//! function whose claims come from a claims-table entry that names it, with
+//! no `#[warrant]` and no default, has a line marked `table` (#52).
 //! What the file says is `warrant-core`'s [`Snapshot`]; this module collects
 //! the entries and writes the file.
 //!
@@ -48,13 +50,16 @@ pub struct Collected {
 /// Collects the snapshot and the functions of the crate being checked, or
 /// `None` for a test harness build or a build script, which get neither.
 /// `covered` gives the default that covers a function with no `#[warrant]`
-/// of its own, if one does; `held_to` the claims a trait impl method with
-/// neither is held to, if its trait method has a declared contract; `noted`
-/// adds the rest of a function's marks.
+/// of its own, if one does; `tabled` the claims a claims-table entry gives
+/// a function with neither, where calls to it see them; `held_to` the
+/// claims a trait impl method with none of these is held to, if its trait
+/// method has a declared contract; `noted` adds the rest of a function's
+/// marks.
 pub fn collect<'a>(
     cx: &LateContext<'_>,
     defaults: &Defaults<Origin>,
     covered: impl Fn(DefId) -> Option<&'a Entry<Origin>>,
+    tabled: impl Fn(DefId) -> Option<Claims>,
     held_to: impl Fn(DefId) -> Option<Claims>,
     noted: impl Fn(DefId, &mut Marks),
 ) -> Option<Collected> {
@@ -92,6 +97,13 @@ pub fn collect<'a>(
         } else if let Some(entry) = covered(def_id) {
             marks.set_default(entry.pattern.as_str());
             Some(entry.claims.clone())
+        } else if let Some(claims) = tabled(def_id) {
+            // Callers are checked against the entry, and nothing checks the
+            // function's body against it: an unchecked assertion from
+            // configuration, which the mark says (v7, #52). Without a line
+            // a change to the entry would show nowhere.
+            marks.set_table();
+            Some(claims)
         } else if marks.allowed().next().is_some() || marks.expected().next().is_some() {
             // An impl method held to its trait method's declared contract
             // has no line of its own: the trait method's stands for it. Not

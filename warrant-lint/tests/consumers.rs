@@ -59,6 +59,8 @@ fn shop_facts() {
 /// removes the claim of `store::pricing::apply_discount`, which still
 /// exists. `quote`'s callers in `app` include one of each kind: those
 /// already in the fixture, and those `QUOTES` adds before the base commit.
+/// It also widens the `dylint.toml` entry that gives `store::legacy::sku`
+/// its claims, whose line is marked `table` (#52).
 const REPORT: &str = "\
 app (bin)
   voided:
@@ -69,6 +71,12 @@ app (bin)
           unclaimed: main
 store (lib)
   voided:
+    legacy::sku = effects(db_read) -> effects(db_read, network)  # table
+      effect added: network
+      consumers:
+        app (bin)
+          breaks: receipt::receipt_sku = pure
+          breaks: sku_for = effects(db_read)
     removed: pricing::apply_discount = pure
       still a function at head: it lost its claims or its coverage
       consumers:
@@ -177,6 +185,12 @@ fn consumers_of_a_voiding_change() {
             "#[warrant(effects(db_read, db_write))]\nfn quote_with_tax",
         )
     });
+    edit(&shop.join("dylint.toml"), |text| {
+        text.replace(
+            "\"store::legacy::*\" = \"effects(db_read)\"",
+            "\"store::legacy::*\" = \"effects(db_read, network)\"",
+        )
+    });
 
     let output = warrant(&shop, &["diff", "--consumers", "HEAD"], &[]);
     assert_eq!(
@@ -195,6 +209,7 @@ fn consumers_of_a_voiding_change() {
         "error: `receipt::receipt_line` is declared `pure` but calls \
          `store::pricing::apply_discount`",
         "warning: `orders::place_order` calls `pricing::apply_discount`, which has no",
+        "error: `sku_for` calls `store::legacy::sku`, which has effect `network`",
     ] {
         assert!(
             stderr.contains(reported),
@@ -460,7 +475,7 @@ error: `warrant/sim.lib.claims` is missing: warrant-lint computed a claims snaps
   = help: warrant-lint writes it when cargo checks `sim (lib)` again, which it did not in this run; restore the committed file, or change a source file of the crate and run again
 
 error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (lib)`
-  = note: line 24 is `pricing::quote = pure` in the file, and warrant-lint computed `pricing::quote = effects(db_read)`
+  = note: line 25 is `pricing::quote = pure` in the file, and warrant-lint computed `pricing::quote = effects(db_read)`
   = help: warrant-lint writes it when cargo checks `store (lib)` again, which it did not in this run; restore the committed file, or change a source file of the crate and run again
 
 check failed: 5 errors

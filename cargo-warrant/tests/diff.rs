@@ -293,7 +293,7 @@ store (lib)
         (
             "",
             "error: claims/old.lib.claims: line 1: the snapshot is format v4, too old to read \
-             (v5 to v6 are read); rerun `cargo dylint` with a newer warrant-lint and commit the \
+             (v5 to v7 are read); rerun `cargo dylint` with a newer warrant-lint and commit the \
              files\n",
             2
         )

@@ -34,7 +34,9 @@
 //! trait and every impl at once, so narrowing it is voided too, for its
 //! implementors. A changed default is reported once, with the number of
 //! lines that carry it; the lines whose only change is the default's are
-//! not listed again.
+//! not listed again. A line whose claims come from a claims-table entry
+//! (marked `table`, #52) is diffed like any other, so an entry widened in
+//! `dylint.toml` voids the lines it gives claims to.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -134,8 +136,8 @@ pub(crate) struct FileReport {
     pub(crate) name: String,
     /// `crate (kind)`.
     pub(crate) heading: String,
-    /// Said under the heading, before the classes.
-    note: Option<&'static str>,
+    /// Said under the heading, before the classes, each as `note: ...`.
+    notes: Vec<String>,
     /// Sorted by class, then key.
     pub(crate) entries: Vec<Entry>,
 }
@@ -312,7 +314,7 @@ impl fmt::Display for Report {
         }
         for file in &self.files {
             writeln!(f, "{}", file.heading)?;
-            if let Some(note) = file.note {
+            for note in &file.notes {
                 writeln!(f, "  note: {note}")?;
             }
             for class in Class::ALL {
@@ -382,18 +384,34 @@ fn diff_file(
     let mut head_lines = lines(head);
     // A v5 line has no `trait` mark: it takes the mark from the other
     // side's line for the same path, so the bump itself reports nothing.
-    let mut note = None;
+    let mut notes = Vec::new();
     if let (Some(b), Some(h)) = (base, head) {
         match (b.version < 6, h.version < 6) {
             (true, false) => inherit_trait_marks(&mut base_lines, &head_lines),
             (false, true) => inherit_trait_marks(&mut head_lines, &base_lines),
-            (true, true) => {
-                note = Some(
-                    "both sides are v5, which does not mark trait method declarations, \
-                     so a change to one is read as an ordinary function's",
-                )
-            }
+            (true, true) => notes.push(
+                "both sides are v5, which does not mark trait method declarations, \
+                 so a change to one is read as an ordinary function's"
+                    .to_owned(),
+            ),
             (false, false) => {}
+        }
+        // Before v7 a function whose claims come from a claims-table entry
+        // had no line, so across the bump its line is added (or, backwards,
+        // removed), as coverage: the claim was there, unrecorded.
+        for (old, new, side, listed) in [(b, h, "base", "added"), (h, b, "head", "removed")] {
+            let tabled = new
+                .lines
+                .iter()
+                .filter(|line| line.marks.is_table())
+                .count();
+            if old.version < 7 && new.version >= 7 && tabled > 0 {
+                notes.push(format!(
+                    "the {side} is v{}, which has no lines for functions whose claims come \
+                     from a claims-table entry, so the `table` lines are listed as {listed}",
+                    old.version
+                ));
+            }
         }
     }
     let defaults = |file: Option<&SnapshotFile>| -> BTreeMap<String, Claims> {
@@ -505,7 +523,7 @@ fn diff_file(
     Some(FileReport {
         name: name.to_owned(),
         heading: format!("{} ({})", file.crate_name, file.kind),
-        note,
+        notes,
         entries,
     })
 }
@@ -830,7 +848,8 @@ fn claim_changes(old: &Claims, new: &Claims, role: Role) -> Vec<Change> {
 
 /// The changes to a line's marks: lints silenced or no longer silenced
 /// (`allow` and `expect` compared as one set), parameters the claims hold
-/// apart from, the default that covers it, and the `trait` mark.
+/// apart from, where the claims come from (the function's own `#[warrant]`,
+/// a default, a claims-table entry), and the `trait` mark.
 fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
     let mut changes = Vec::new();
     let lints = |marks: &Marks| -> BTreeMap<String, String> {
@@ -897,20 +916,35 @@ fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
         ));
     }
 
-    match (old.default_module(), new.default_module()) {
-        (Some(module), None) => changes.push(Change::new(
-            Some(Class::Coverage),
-            format!("became an exception to default `{module}`"),
+    let source = |marks: &Marks| match (marks.default_module(), marks.is_table()) {
+        (Some(module), _) => Source::Default(module.to_owned()),
+        (None, true) => Source::Table,
+        (None, false) => Source::Own,
+    };
+    let text = match (source(old), source(new)) {
+        (Source::Default(module), Source::Own) => {
+            Some(format!("became an exception to default `{module}`"))
+        }
+        (Source::Own, Source::Default(module)) => Some(format!(
+            "no longer an exception: covered by default `{module}`"
         )),
-        (None, Some(module)) => changes.push(Change::new(
-            Some(Class::Coverage),
-            format!("no longer an exception: covered by default `{module}`"),
+        (Source::Default(before), Source::Default(after)) if before != after => {
+            Some(format!("covered by default `{before}` -> `{after}`"))
+        }
+        (Source::Own, Source::Table) => Some("claims now from a claims-table entry".to_owned()),
+        (Source::Table, Source::Own) => {
+            Some("claims no longer from a claims-table entry".to_owned())
+        }
+        (Source::Default(module), Source::Table) => Some(format!(
+            "covered by default `{module}` -> claims from a claims-table entry"
         )),
-        (Some(before), Some(after)) if before != after => changes.push(Change::new(
-            Some(Class::Coverage),
-            format!("covered by default `{before}` -> `{after}`"),
+        (Source::Table, Source::Default(module)) => Some(format!(
+            "claims from a claims-table entry -> covered by default `{module}`"
         )),
-        _ => {}
+        _ => None,
+    };
+    if let Some(text) = text {
+        changes.push(Change::new(Some(Class::Coverage), text));
     }
     match (old.is_trait(), new.is_trait()) {
         (false, true) => changes.push(Change::new(
@@ -924,6 +958,16 @@ fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
         _ => {}
     }
     changes
+}
+
+/// Where a line's claims come from.
+enum Source {
+    /// The function's own `#[warrant]`.
+    Own,
+    /// The default for a module.
+    Default(String),
+    /// A claims-table entry.
+    Table,
 }
 
 #[cfg(test)]
@@ -942,7 +986,7 @@ mod tests {
 
     /// A current-format file named after `crate.kind`, with `body`.
     fn file(name: &str, body: &str) -> (String, String) {
-        (format!("{name}.claims"), file_v(6, name, body))
+        (format!("{name}.claims"), file_v(7, name, body))
     }
 
     fn report(base: &[(String, String)], head: &[(String, String)]) -> Report {
@@ -1508,8 +1552,125 @@ is read as an ordinary function's
         );
     }
 
-    /// `fixtures/shop`'s snapshot, regenerated for v6, against itself as v5
-    /// (the three trait method declarations unmarked): nothing changed.
+    /// A line whose claims come from a claims-table entry (#52) is diffed
+    /// like any other: the entry widened voids it, narrowed strengthens it.
+    /// Its source changing is coverage.
+    #[test]
+    fn a_line_from_the_claims_table() {
+        let base = "\
+legacy::sku = effects(db_read)  # table
+orders::Notifier::notify = effects(network)  # trait, table
+";
+        let head = "\
+legacy::sku = effects(db_read, network)  # table
+orders::Notifier::notify = pure  # trait, table
+";
+        let report = report(&[file("store.lib", base)], &[file("store.lib", head)]);
+        assert_eq!(
+            report.to_string(),
+            "\
+store (lib)
+  voided:
+    legacy::sku = effects(db_read) -> effects(db_read, network)  # table
+      effect added: network
+    orders::Notifier::notify = effects(network) -> pure  # trait, table
+      effect removed: network (implementors of the trait)
+      property added: idempotent (implementors of the trait)
+      property added: pure (implementors of the trait)
+"
+        );
+        assert_eq!(
+            store(head, base),
+            "\
+store (lib)
+  voided:
+    orders::Notifier::notify = pure -> effects(network)  # trait, table
+      effect added: network (callers through the trait)
+      property removed: idempotent (callers through the trait)
+      property removed: pure (callers through the trait)
+  strengthened:
+    legacy::sku = effects(db_read, network) -> effects(db_read)  # table
+      effect removed: network
+"
+        );
+        // Where the claims come from: a `#[warrant]`, a default, the table.
+        let base = "\
+# default `store::old` = pure
+a = pure
+b = pure  # table
+old::c = pure  # default `store::old`
+old::d = pure  # table
+";
+        let head = "\
+# default `store::old` = pure
+a = pure  # table
+b = pure
+old::c = pure  # table
+old::d = pure  # default `store::old`
+";
+        assert_eq!(
+            store(base, head),
+            "\
+store (lib)
+  coverage:
+    a = pure  # (none) -> table
+      claims now from a claims-table entry
+    b = pure  # table -> (none)
+      claims no longer from a claims-table entry
+    old::c = pure  # default `store::old` -> table
+      covered by default `store::old` -> claims from a claims-table entry
+    old::d = pure  # table -> default `store::old`
+      claims from a claims-table entry -> covered by default `store::old`
+"
+        );
+    }
+
+    /// A v6 file has no `table` lines: against a v7 one, the lines are
+    /// added (or, backwards, removed) as coverage, which a note explains;
+    /// a change to an entry across the bump can't be seen.
+    #[test]
+    fn a_v6_base_against_a_v7_head() {
+        let v6 = |body: &str| vec![("app.bin.claims".to_owned(), file_v(6, "app.bin", body))];
+        let v7 = |body: &str| vec![file("app.bin", body)];
+        let old = "receipt::heading_text = pure\n";
+        let new = "receipt::Heading::label = pure  # table\nreceipt::heading_text = pure\n";
+        let forward = report(&v6(old), &v7(new));
+        assert!(!forward.is_voided());
+        assert_eq!(
+            forward.to_string(),
+            "\
+app (bin)
+  note: the base is v6, which has no lines for functions whose claims come from a claims-table \
+entry, so the `table` lines are listed as added
+  coverage:
+    added: receipt::Heading::label = pure  # table
+"
+        );
+        let backward = report(&v7(new), &v6(old));
+        assert!(!backward.is_voided());
+        assert_eq!(
+            backward.to_string(),
+            "\
+app (bin)
+  note: the head is v6, which has no lines for functions whose claims come from a claims-table \
+entry, so the `table` lines are listed as removed
+  coverage:
+    removed: receipt::Heading::label = pure  # table
+"
+        );
+        // No `table` line, no note; the header alone changes nothing.
+        assert!(report(&v6(old), &v7(old)).is_empty());
+        let v5 = vec![("app.bin.claims".to_owned(), file_v(5, "app.bin", old))];
+        assert!(
+            report(&v5, &v7(new))
+                .to_string()
+                .contains("the base is v5,")
+        );
+    }
+
+    /// `fixtures/shop`'s snapshot, regenerated for v7, against itself as v5
+    /// (the three trait method declarations unmarked, no `table` lines):
+    /// only the `table` lines changed, added.
     #[test]
     fn the_shop_across_the_bump() {
         let files = [
@@ -1533,8 +1694,13 @@ is read as an ordinary function's
         let base: Vec<(String, String)> = head
             .iter()
             .map(|(name, text)| {
+                let text: String = text
+                    .replacen("# warrant claims v7:", "# warrant claims v5:", 1)
+                    .lines()
+                    .filter(|line| !line.ends_with("  # table"))
+                    .map(|line| format!("{line}\n"))
+                    .collect();
                 let text = text
-                    .replacen("# warrant claims v6:", "# warrant claims v5:", 1)
                     .replace("  # trait, ", "  # ")
                     .replace("  # trait\n", "\n");
                 (name.clone(), text)
@@ -1542,7 +1708,21 @@ is read as an ordinary function's
             .collect();
         assert_ne!(base, head);
         assert!(base.iter().all(|(_, text)| !text.contains("trait\n")));
-        assert!(report(&base, &head).is_empty());
+        let report = report(&base, &head);
+        assert!(!report.is_voided());
+        let added: Vec<String> = report
+            .files
+            .iter()
+            .flat_map(|file| &file.entries)
+            .map(|entry| entry.what.to_string())
+            .collect();
+        assert_eq!(
+            added,
+            [
+                "added: receipt::Heading::label = pure  # table",
+                "added: legacy::sku = effects(db_read)  # table",
+            ]
+        );
     }
 
     /// A file that can't be read stops the diff, naming its side and file;
@@ -1558,7 +1738,7 @@ is read as an ordinary function's
         assert_eq!(error.side, Side::Base);
         assert_eq!(
             error.to_string(),
-            "store.lib.claims: line 1: the snapshot is format v4, too old to read (v5 to v6 are \
+            "store.lib.claims: line 1: the snapshot is format v4, too old to read (v5 to v7 are \
              read); rerun `cargo dylint` with a newer warrant-lint and commit the files"
         );
         let error = diff(vec![file("store.lib", "")], vec![bad]).unwrap_err();

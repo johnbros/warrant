@@ -556,6 +556,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
                 cx,
                 &self.config.defaults,
                 |def_id| self.default_for(cx, def_id),
+                |def_id| self.tabled(cx, def_id),
                 |def_id| {
                     let governing = self.governing(cx, def_id)?;
                     governing.inherited.is_some().then_some(governing.claims)
@@ -1241,6 +1242,35 @@ impl Warrant {
             return None;
         }
         Some(entry)
+    }
+
+    /// The claims a claims-table entry gives local function `def_id`, one
+    /// with no `#[warrant]` and no default (#52, provisional), where calls
+    /// to it see them: in this crate, if a macro from another crate
+    /// generated it (#22); in the workspace's other crates, which are
+    /// "outside" for the table, if they can reach it (it is reachable from
+    /// outside a library crate). Not for a trait impl method: calls to it
+    /// are keyed by its trait method, whose entry is about every impl.
+    ///
+    /// The key is the function's path with the crate's name first, as
+    /// another crate would name it (`paths::function_path`); a re-export
+    /// that gives it a shorter visible path elsewhere changes the key there.
+    fn tabled(&self, cx: &LateContext<'_>, def_id: DefId) -> Option<Claims> {
+        let tcx = cx.tcx;
+        let local = def_id.as_local()?;
+        if tcx.trait_item_of(def_id).is_some() {
+            return None;
+        }
+        let library = !tcx
+            .crate_types()
+            .contains(&rustc_structures::CrateType::Executable);
+        if !generated_elsewhere(tcx, def_id)
+            && !(library && cx.effective_visibilities.is_reachable(local))
+        {
+            return None;
+        }
+        let path = paths::function_path(tcx, def_id)?;
+        Some(self.config.table.lookup(&path)?.claims.clone())
     }
 
     /// For a local trait impl method with no `#[warrant]` of its own, whose

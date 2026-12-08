@@ -1,4 +1,4 @@
-# warrant claims v6: crate `store` (lib). Written by warrant-lint; do not edit.
+# warrant claims v7: crate `store` (lib). Written by warrant-lint; do not edit.
 <cart::Cart as std::default::Default>::default = pure
 <log::LogLines as std::iter::Iterator>::next = effects(fs)
 <std::vec::Vec<units::Qty<_>> as units::Unit>::unit = deterministic, pure
@@ -14,6 +14,7 @@ db::export_prices = assert(idempotent), effects(fs)
 db::load_price = effects(db_read)
 db::save_order = effects(db_write)
 db::set_price = assert(idempotent), effects(db_write)
+legacy::sku = effects(db_read)  # table
 log::LogLines::open = pure
 orders::Notifier::notify = effects(network)  # trait
 orders::place_order = effects(db_read, db_write)

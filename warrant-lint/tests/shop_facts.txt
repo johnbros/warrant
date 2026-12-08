@@ -21,7 +21,7 @@ app (bin)
   fn publish_price = idempotent, effects(db_read, fs)
   fn quote_and_log = effects(db_read, fs)
   fn quote_with_tax = effects(db_read)
-  fn receipt::Heading::label
+  fn receipt::Heading::label = pure  # table
   fn receipt::heading_text = pure
   fn receipt::receipt_line = pure
   fn receipt::receipt_lines = pure
@@ -114,7 +114,7 @@ app (bin)
   call taxed_note -> audit::append
   call taxed_note -> pricing::sales_tax in store
   vouched game::position_hash (declared: deterministic, pure) -> <Pos as std::hash::Hash>::hash in sim, taken as deterministic, pure: calls `<sim::Pos as std::hash::Hash>::hash`
-  snapshot: 31 lines
+  snapshot: 32 lines
 labels (lib)
   fn derive_label
   snapshot: none
@@ -164,7 +164,8 @@ store (lib)
   fn db::load_price = effects(db_read)
   fn db::save_order = effects(db_write)
   fn db::set_price = assert(idempotent), effects(db_write)
-  fn legacy::sku
+  fn legacy::sku = effects(db_read)  # table
+  fn legacy::width
   fn log::LogLines::open = pure
   fn orders::Notifier::notify = effects(network)  # trait
   fn orders::place_order = effects(db_read, db_write)
@@ -183,6 +184,7 @@ store (lib)
   impl <units::Qty<u32> as units::Unit>::unit of units::Unit::unit
   impl <units::Qty<u64> as units::Unit>::unit of units::Unit::unit
   call <cart::Cart as std::default::Default>::default -> cart::Cart::new
+  call legacy::sku -> legacy::width
   call orders::place_order -> cart::Cart::add
   call orders::place_order -> cart::Cart::new
   call orders::place_order -> db::load_price
@@ -191,4 +193,4 @@ store (lib)
   call pricing::each_line_price -> pricing::line_price
   call pricing::quote -> db::load_price
   call pricing::quote -> pricing::apply_discount
-  snapshot: 29 lines
+  snapshot: 30 lines

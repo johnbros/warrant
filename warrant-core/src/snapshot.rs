@@ -2,7 +2,7 @@
 //! written to a file that is committed with the code (#13, provisional).
 //!
 //! ```text
-//! # warrant claims v6: crate `store` (lib). Written by warrant-lint; do not edit.
+//! # warrant claims v7: crate `store` (lib). Written by warrant-lint; do not edit.
 //! cart::Cart::add = pure
 //! db::export_prices = assert(idempotent), effects(fs)
 //! ```
@@ -14,7 +14,7 @@
 //! has none:
 //!
 //! ```text
-//! # warrant claims v6: crate `sim` (lib). Written by warrant-lint; do not edit.
+//! # warrant claims v7: crate `sim` (lib). Written by warrant-lint; do not edit.
 //! # default `sim` = deterministic, pure
 //! # default `sim::debug` = effects(console)
 //! sim::Rule::apply = deterministic, pure  # trait, default `sim`
@@ -25,6 +25,15 @@
 //! sim::world::step = deterministic, pure  # default `sim`, allow(warrant_effects)
 //! ```
 //!
+//! A function with no `#[warrant]` and no default whose claims come from a
+//! claims-table entry that names it (#52) has a line too, marked `table`:
+//! a function a macro from another crate generated in this one (#22), or
+//! one that other crates of the workspace can call, which see the entry:
+//!
+//! ```text
+//! receipt::Heading::label = pure  # table
+//! ```
+//!
 //! A line's other marks ([`Marks`]) say what kind of function it is, a
 //! trait method's declaration (#48), and where its claims are not the whole
 //! story: they hold only apart from the streams and callbacks the function
@@ -32,7 +41,7 @@
 //! `expect` (#41).
 //!
 //! [`SnapshotFile`] reads a whole file back, in the current format or the
-//! one before it, for the contract diff ([`crate::diff`]).
+//! two before it, for the contract diff ([`crate::diff`]).
 //!
 //! The lint collects the entries and writes the file; this module only says
 //! what the file contains, so the format is testable on stable. The text
@@ -56,11 +65,15 @@ use crate::{Claims, SyntaxError};
 /// `trait` mark on trait method declarations (#48), whose claims a contract
 /// diff reads with the opposite variance; a reader of `5` rejects the mark
 /// rather than misreading it, but the bump says which reader applies.
-pub const SNAPSHOT_VERSION: u32 = 6;
+/// `7` added lines for functions whose claims come from a claims-table
+/// entry, marked `table` (#52), which a reader of `6` rejects; an older file
+/// simply lacks those lines.
+pub const SNAPSHOT_VERSION: u32 = 7;
 
 /// The oldest version [`SnapshotFile::parse`] reads. A v5 file differs
-/// from a v6 one only in having no `trait` mark, so a diff across the bump
-/// works; anything older is an error.
+/// from a v6 one only in having no `trait` mark, and a v6 one from a v7 one
+/// only in having no `table` lines, so a diff across either bump works;
+/// anything older is an error.
 pub const SNAPSHOT_OLDEST_READ: u32 = 5;
 
 /// What a snapshot's first line says after its version and crate.
@@ -83,8 +96,11 @@ pub const SNAPSHOT_MARKS: &str = "  # ";
 /// - `trait`: the function is a trait method's declaration, so its claims
 ///   are two promises with opposite variance: an upper bound for callers
 ///   through the trait, and the bound every impl must keep to (v6, #48).
-/// - ``default `module` ``: the claims are the default for `module`, the
-///   function having no `#[warrant]` of its own (#26).
+/// - Where the claims come from, when not from the function's own
+///   `#[warrant]`, one of:
+///   - `table`: a claims-table entry that names the function, which nothing
+///     checks against its body (v7, #52);
+///   - ``default `module` ``: the default for `module` (#26).
 /// - ``apart from `r`, `f` ``: the claims hold apart from these parameters,
 ///   in declaration order: streams and callbacks the function is handed,
 ///   which its callers answer for where they pass them (#36).
@@ -98,10 +114,20 @@ pub const SNAPSHOT_MARKS: &str = "  # ";
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Marks {
     trait_method: bool,
-    default: Option<String>,
+    from: Option<Source>,
     apart_from: Vec<String>,
     allowed: BTreeSet<String>,
     expected: BTreeSet<String>,
+}
+
+/// Where a line's claims come from, when not from the function's own
+/// `#[warrant]`: one place or the other, never both.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Source {
+    /// A claims-table entry.
+    Table,
+    /// The default for this module.
+    Default(String),
 }
 
 impl Marks {
@@ -115,9 +141,15 @@ impl Marks {
         self.trait_method = true;
     }
 
-    /// The claims are the default for `module`.
+    /// The claims are the default for `module`. Replaces [`Marks::set_table`].
     pub fn set_default(&mut self, module: impl Into<String>) {
-        self.default = Some(module.into());
+        self.from = Some(Source::Default(module.into()));
+    }
+
+    /// The claims come from a claims-table entry. Replaces
+    /// [`Marks::set_default`].
+    pub fn set_table(&mut self) {
+        self.from = Some(Source::Table);
     }
 
     /// The claims hold apart from parameter `name`. Parameters are listed in
@@ -147,7 +179,15 @@ impl Marks {
 
     /// The module whose default the claims are, if they are one.
     pub fn default_module(&self) -> Option<&str> {
-        self.default.as_deref()
+        match &self.from {
+            Some(Source::Default(module)) => Some(module),
+            _ => None,
+        }
+    }
+
+    /// Whether the claims come from a claims-table entry.
+    pub fn is_table(&self) -> bool {
+        self.from == Some(Source::Table)
     }
 
     /// The parameters the claims hold apart from, in order.
@@ -168,7 +208,7 @@ impl Marks {
     /// Whether there is nothing to mark.
     pub fn is_empty(&self) -> bool {
         !self.trait_method
-            && self.default.is_none()
+            && self.from.is_none()
             && self.apart_from.is_empty()
             && self.allowed.is_empty()
             && self.expected.is_empty()
@@ -176,8 +216,9 @@ impl Marks {
 
     /// Reads marks as [`Marks`]'s `Display` writes them (what follows
     /// [`SNAPSHOT_MARKS`] on a line). `None` for anything else: empty text,
-    /// an unknown mark, marks out of order, or lists that are not sorted or
-    /// repeat a name, so each set of marks has exactly one spelling.
+    /// an unknown mark, marks out of order, both `table` and a default, or
+    /// lists that are not sorted or repeat a name, so each set of marks has
+    /// exactly one spelling.
     pub fn parse(text: &str) -> Option<Marks> {
         let mut marks = Marks::new();
         let mut rest = text;
@@ -185,9 +226,20 @@ impl Marks {
             if let Some(after) = rest.strip_prefix("trait") {
                 marks.trait_method = true;
                 rest = after;
+            } else if let Some(after) = rest.strip_prefix("table") {
+                if marks.from.replace(Source::Table).is_some() {
+                    return None;
+                }
+                rest = after;
             } else if let Some(after) = rest.strip_prefix("default `") {
                 let (module, after) = after.split_once('`')?;
-                marks.default = Some(module.to_owned());
+                if marks
+                    .from
+                    .replace(Source::Default(module.to_owned()))
+                    .is_some()
+                {
+                    return None;
+                }
                 rest = after;
             } else if let Some(mut after) = rest.strip_prefix("apart from ") {
                 loop {
@@ -216,7 +268,7 @@ impl Marks {
             }
             rest = rest.strip_prefix(", ")?;
         }
-        let empty_name = marks.default.as_deref() == Some("")
+        let empty_name = marks.default_module() == Some("")
             || marks.apart_from.iter().any(String::is_empty)
             || marks.allowed.contains("")
             || marks.expected.contains("");
@@ -231,8 +283,10 @@ impl fmt::Display for Marks {
         if self.trait_method {
             parts.push("trait".to_owned());
         }
-        if let Some(module) = &self.default {
-            parts.push(format!("default `{module}`"));
+        match &self.from {
+            Some(Source::Table) => parts.push("table".to_owned()),
+            Some(Source::Default(module)) => parts.push(format!("default `{module}`")),
+            None => {}
         }
         if !self.apart_from.is_empty() {
             let names: Vec<String> = self.apart_from.iter().map(|n| format!("`{n}`")).collect();
@@ -332,6 +386,8 @@ pub enum ReadErrorKind {
     Claims(SyntaxError),
     /// A `trait` mark in a v5 file, which has none.
     TraitMarkInV5,
+    /// A `table` mark in a file older than v7, which has none.
+    TableMarkBeforeV7(u32),
 }
 
 impl fmt::Display for ReadError {
@@ -369,6 +425,12 @@ impl fmt::Display for ReadError {
             ReadErrorKind::Claims(error) => write!(f, "{error}"),
             ReadErrorKind::TraitMarkInV5 => {
                 f.write_str("the `trait` mark is v6's, and the header says v5")
+            }
+            ReadErrorKind::TableMarkBeforeV7(version) => {
+                write!(
+                    f,
+                    "the `table` mark is v7's, and the header says v{version}"
+                )
             }
         }
     }
@@ -425,6 +487,12 @@ impl SnapshotFile {
             if marks.is_trait() && file.version < 6 {
                 return Err(error(number, ReadErrorKind::TraitMarkInV5));
             }
+            if marks.is_table() && file.version < 7 {
+                return Err(error(
+                    number,
+                    ReadErrorKind::TableMarkBeforeV7(file.version),
+                ));
+            }
             file.lines.push(SnapshotLine {
                 path: path.to_owned(),
                 claims: claims(number, text)?,
@@ -435,7 +503,7 @@ impl SnapshotFile {
     }
 }
 
-/// Reads a header, ``# warrant claims v6: crate `store` (lib). Written by
+/// Reads a header, ``# warrant claims v7: crate `store` (lib). Written by
 /// warrant-lint; do not edit.``, as `(version, crate, kind)`. The version
 /// is checked first, so an old or new file is reported as such even if the
 /// rest of its header differs.
@@ -585,7 +653,7 @@ mod tests {
     fn renders_a_header_then_sorted_lines_in_attribute_syntax() {
         assert_eq!(
             sample().render("store", "lib"),
-            "# warrant claims v6: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v7: crate `store` (lib). Written by warrant-lint; do not edit.\n\
              <cart::Cart as std::default::Default>::default = pure\n\
              cart::Cart::add = pure\n\
              db::export_prices = assert(idempotent), effects(fs)\n\
@@ -614,7 +682,7 @@ mod tests {
         snapshot.add("sim::hash", &claims("assert(deterministic), pure"));
         assert_eq!(
             snapshot.render("sim", "lib"),
-            "# warrant claims v6: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v7: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              sim::hash = pure, assert(deterministic)\n\
              sim::sorted_ids = assert(deterministic), effects(may_panic)\n\
              sim::step = deterministic, pure\n"
@@ -646,7 +714,7 @@ mod tests {
         assert!(!snapshot.is_empty());
         assert_eq!(
             snapshot.render("sim", "lib"),
-            "# warrant claims v6: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v7: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              # default `sim` = deterministic, pure\n\
              # default `sim::debug` = effects(console)\n\
              sim::debug::trace = effects(console)  # default `sim::debug`\n\
@@ -658,7 +726,7 @@ mod tests {
         assert!(!only_default.is_empty());
         assert_eq!(
             only_default.render("sim", "lib"),
-            "# warrant claims v6: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v7: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              # default `sim` = deterministic, pure\n"
         );
     }
@@ -680,7 +748,7 @@ mod tests {
     fn empty_snapshot_is_only_the_header() {
         assert_eq!(
             Snapshot::new().render("app", "bin"),
-            "# warrant claims v6: crate `app` (bin). Written by warrant-lint; do not edit.\n"
+            "# warrant claims v7: crate `app` (bin). Written by warrant-lint; do not edit.\n"
         );
     }
 
@@ -728,7 +796,7 @@ mod tests {
         assert_eq!(snapshot.duplicate_paths(), ["outer::inner"]);
         assert_eq!(
             snapshot.render("c", "lib"),
-            "# warrant claims v6: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v7: crate `c` (lib). Written by warrant-lint; do not edit.\n\
              other = pure\n\
              outer::inner = effects(fs)\n\
              outer::inner = pure\n\
@@ -759,7 +827,7 @@ mod tests {
         let text = snapshot.render("store", "lib");
         assert_eq!(
             text,
-            "# warrant claims v6: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v7: crate `store` (lib). Written by warrant-lint; do not edit.\n\
              <std::vec::Vec<units::Qty<_>> as units::Unit>::unit = pure\n\
              <units::Cents as std::convert::From<u32>>::from = pure\n\
              <units::Cents as std::convert::From<u64>>::from = pure\n\
@@ -831,9 +899,9 @@ mod tests {
     }
 
     /// The marks of #36 and #41, alone and after a default's, in their fixed
-    /// order: `trait` (#48), default, the parameters the claims hold apart from (in the
-    /// order given, each once), then `allow(...)` and `expect(...)`, each
-    /// sorted and without repeats.
+    /// order: `trait` (#48), `table` (#52) or a default, the parameters the
+    /// claims hold apart from (in the order given, each once), then
+    /// `allow(...)` and `expect(...)`, each sorted and without repeats.
     #[test]
     fn marks_are_written_in_a_fixed_order() {
         let mut snapshot = Snapshot::new();
@@ -871,15 +939,25 @@ mod tests {
         all.add_allowed("warrant_effects");
         all.add_apart_from("hook");
         snapshot.add_marked("sim::everything", &claims("pure"), all);
+        let mut tabled = Marks::new();
+        tabled.set_table();
+        snapshot.add_marked("receipt::Heading::label", &claims("pure"), tabled);
+        let mut tabled_trait = Marks::new();
+        tabled_trait.set_trait();
+        tabled_trait.set_table();
+        tabled_trait.add_allowed("warrant_effects");
+        snapshot.add_marked("legacy::Source::read", &claims("effects(fs)"), tabled_trait);
         assert_eq!(
             snapshot.render("c", "lib"),
-            "# warrant claims v6: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v7: crate `c` (lib). Written by warrant-lint; do not edit.\n\
              Rule::apply = deterministic, pure  # trait, default `sim`\n\
              allowed = deterministic, pure  # default `wrepro`, allow(warrant_effects)\n\
              apply = pure  # apart from `f`, `g`\n\
              f = pure  # expect(warrant_effects, warrant_unverified)\n\
+             legacy::Source::read = effects(fs)  # trait, table, allow(warrant_effects)\n\
              orders::Notifier::notify = effects(network)  # trait\n\
              read_one = deterministic, pure  # default `probe`, apart from `r`\n\
+             receipt::Heading::label = pure  # table\n\
              sim::everything = pure  # trait, default `sim`, apart from `out`, `hook`, \
              allow(warrant_effects, warrant_unknown_callee), expect(warrant_deterministic)\n"
         );
@@ -938,6 +1016,25 @@ mod tests {
         alone.set_trait();
         assert!(!alone.is_empty());
         assert_eq!(Marks::parse("trait"), Some(alone));
+        let mut tabled = Marks::new();
+        tabled.set_table();
+        assert!(tabled.is_table() && !tabled.is_empty());
+        assert_eq!(tabled.default_module(), None);
+        assert_eq!(Marks::parse("table"), Some(tabled.clone()));
+        tabled.set_trait();
+        tabled.add_apart_from("r");
+        tabled.add_expected("warrant_effects");
+        let text = "trait, table, apart from `r`, expect(warrant_effects)";
+        assert_eq!(tabled.to_string(), text);
+        assert_eq!(Marks::parse(text), Some(tabled.clone()));
+        // One source or the other: each replaces the other.
+        tabled.set_default("sim");
+        assert!(!tabled.is_table());
+        assert_eq!(tabled.default_module(), Some("sim"));
+        tabled.set_table();
+        assert!(tabled.is_table());
+        assert_eq!(tabled.default_module(), None);
+        assert!(!marks.is_table());
         assert_eq!(marks.default_module(), Some("sim"));
         assert_eq!(marks.apart_from(), ["r", "f"]);
         assert_eq!(marks.allowed().collect::<Vec<_>>(), ["warrant_effects"]);
@@ -964,6 +1061,13 @@ mod tests {
             "trait,default `sim`",
             "trait ",
             "allow(warrant_effects), trait",
+            "table, default `sim`",
+            "default `sim`, table",
+            "table, table",
+            "table, trait",
+            "tables",
+            "table ",
+            "allow(warrant_effects), table",
         ] {
             assert_eq!(Marks::parse(bad), None, "{bad}");
         }
@@ -1001,6 +1105,9 @@ mod tests {
             "<a::B as a::Src<Item = u8>>::read",
             &claims("assert(idempotent), effects(fs)"),
         );
+        let mut tabled = Marks::new();
+        tabled.set_table();
+        snapshot.add_marked("Heading::label", &claims("pure"), tabled);
         let text = snapshot.render("sim", "lib");
         let file = SnapshotFile::parse(&text).unwrap();
         assert_eq!(file.version, SNAPSHOT_VERSION);
@@ -1049,10 +1156,10 @@ mod tests {
         assert!(app.defaults.is_empty() && app.lines.is_empty());
     }
 
-    /// The format before this one reads, as long as it has no `trait` mark,
-    /// which it can't have.
+    /// The two formats before this one read, as long as they have no mark
+    /// they can't have: `trait` before v6, `table` before v7.
     #[test]
-    fn a_v5_file_reads_without_trait_marks() {
+    fn older_files_read_without_newer_marks() {
         let v5 = "# warrant claims v5: crate `store` (lib). Written by warrant-lint; do not edit.\n\
                   # default `store::fixed` = pure\n\
                   orders::Notifier::notify = effects(network)\n\
@@ -1069,6 +1176,30 @@ mod tests {
                 kind: ReadErrorKind::TraitMarkInV5
             })
         );
+        let tabled = v5.replace("effects(network)\n", "effects(network)  # table\n");
+        assert_eq!(
+            SnapshotFile::parse(&tabled),
+            Err(ReadError {
+                line: 3,
+                kind: ReadErrorKind::TableMarkBeforeV7(5)
+            })
+        );
+        let v6 = marked.replacen("v5", "v6", 1);
+        let file = SnapshotFile::parse(&v6).unwrap();
+        assert_eq!(file.version, 6);
+        assert!(file.lines[0].marks.is_trait());
+        assert!(file.lines.iter().all(|line| !line.marks.is_table()));
+        let tabled = v6.replace("pure  # default `store::fixed`", "pure  # table");
+        let error = SnapshotFile::parse(&tabled).unwrap_err();
+        assert_eq!(
+            (error.line, error.to_string()),
+            (
+                4,
+                "line 4: the `table` mark is v7's, and the header says v6".to_owned()
+            )
+        );
+        let file = SnapshotFile::parse(&tabled.replacen("v6", "v7", 1)).unwrap();
+        assert!(file.lines[1].marks.is_table());
     }
 
     /// What does not read, and the line it is reported on.
@@ -1084,19 +1215,19 @@ mod tests {
             "f = pure\n",
             "# warrant claims: crate `store` (lib). Written by warrant-lint; do not edit.\n",
             "# warrant claims vx: crate `store` (lib). Written by warrant-lint; do not edit.\n",
-            "# warrant claims v6: crate `store` (lib).\n",
-            "# warrant claims v6: crate `store` (rlib). Written by warrant-lint; do not edit.\n",
-            "# warrant claims v6: crate `` (lib). Written by warrant-lint; do not edit.\n",
-            "# warrant claims v6: crate store (lib). Written by warrant-lint; do not edit.\n",
+            "# warrant claims v7: crate `store` (lib).\n",
+            "# warrant claims v7: crate `store` (rlib). Written by warrant-lint; do not edit.\n",
+            "# warrant claims v7: crate `` (lib). Written by warrant-lint; do not edit.\n",
+            "# warrant claims v7: crate store (lib). Written by warrant-lint; do not edit.\n",
         ] {
             assert_eq!(kind(bad), (1, ReadErrorKind::NotAHeader), "{bad}");
         }
-        let versioned = |version: u32| header.replacen("v6", &format!("v{version}"), 1);
+        let versioned = |version: u32| header.replacen("v7", &format!("v{version}"), 1);
         assert_eq!(kind(&versioned(4)), (1, ReadErrorKind::Version(4)));
-        assert_eq!(kind(&versioned(7)), (1, ReadErrorKind::Version(7)));
+        assert_eq!(kind(&versioned(8)), (1, ReadErrorKind::Version(8)));
         assert_eq!(
-            SnapshotFile::parse(&versioned(7)).unwrap_err().to_string(),
-            "line 1: the snapshot is format v7, newer than this reader (v5 to v6 are read); \
+            SnapshotFile::parse(&versioned(8)).unwrap_err().to_string(),
+            "line 1: the snapshot is format v8, newer than this reader (v5 to v7 are read); \
              update cargo-warrant"
         );
         for bad in [

@@ -1,4 +1,4 @@
-# warrant claims v6: crate `sim` (lib). Written by warrant-lint; do not edit.
+# warrant claims v7: crate `sim` (lib). Written by warrant-lint; do not edit.
 # default `sim` = deterministic, pure
 # default `sim::render` = pure
 # default `sim::rendr` = pure

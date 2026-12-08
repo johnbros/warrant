@@ -14,12 +14,12 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v2: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v3: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
 //! call→3f1c…→77e1…
-//! snapshot→# warrant claims v6: crate `store` (lib). Written by warrant-lint; do not edit.
+//! snapshot→# warrant claims v7: crate `store` (lib). Written by warrant-lint; do not edit.
 //! snapshot→pricing::quote = effects(db_read)
 //! ```
 //!
@@ -29,7 +29,9 @@
 //! - `fn <hash> <path>` for every function of the unit, with or without
 //!   claims, and, for one with a line in the claims snapshot, two more
 //!   fields: that line's claims and marks (empty for none), as the snapshot
-//!   writes them. Sorted by hash.
+//!   writes them. Sorted by hash. Since v3 (#52) that includes a function
+//!   whose claims come from a claims-table entry, marked `table`, which
+//!   before had no line and read as having no claims.
 //! - `impl <impl> <trait method>` for each impl method of a trait in the
 //!   workspace, followed by `inherits` when the impl has no claims of its
 //!   own and is held to the trait method's declared contract.
@@ -71,8 +73,10 @@ use std::fmt;
 use crate::{Claims, Marks};
 
 /// The version in a facts file's first line. A reader rejects any other,
-/// and `cargo-warrant` rechecks a unit whose facts carry another.
-pub const FACTS_VERSION: u32 = 2;
+/// and `cargo-warrant` rechecks a unit whose facts carry another. `3` gave
+/// functions whose claims come from a claims-table entry their line (#52),
+/// so facts a v2 lint wrote, without them, are rechecked.
+pub const FACTS_VERSION: u32 = 3;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -475,7 +479,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v2: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v3: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -537,6 +541,14 @@ mod tests {
                         Marks::parse("trait").unwrap(),
                     )),
                 },
+                Function {
+                    hash: h(6),
+                    path: "legacy::sku".to_owned(),
+                    line: Some((
+                        Claims::parse("effects(db_read)").unwrap(),
+                        Marks::parse("table").unwrap(),
+                    )),
+                },
             ],
             impls: vec![ImplOf {
                 impl_fn: h(4),
@@ -585,10 +597,11 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v2: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v3: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
+             fn\t00000000000000000000000000000006\tlegacy::sku\teffects(db_read)\ttable\n\
              impl\t00000000000000000000000000000004\t00000000000000000000000000000003\tinherits\n\
              call\t00000000000000000000000000000001\t00000000000000000000000000000002\n\
              call\t00000000000000000000000000000002\t00000000000000000000000000000001\n\
@@ -600,7 +613,7 @@ mod tests {
         );
         let read = Facts::parse(&text).unwrap();
         assert_eq!(read.render(), text);
-        assert_eq!(read.functions.len(), 3);
+        assert_eq!(read.functions.len(), 4);
         assert_eq!(read.calls.len(), 2);
         assert_eq!(read.exceeds, sample().exceeds);
         assert_eq!(read.vouched.len(), 2);
@@ -620,7 +633,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v2: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v3: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -629,7 +642,7 @@ mod tests {
     fn errors() {
         assert_eq!(Facts::parse(""), Err(FactsError::NotAHeader));
         assert_eq!(
-            Facts::parse("# warrant claims v6: crate `a` (lib)"),
+            Facts::parse("# warrant claims v7: crate `a` (lib)"),
             Err(FactsError::NotAHeader)
         );
         assert_eq!(
@@ -637,10 +650,10 @@ mod tests {
             Err(FactsError::Version(0))
         );
         assert_eq!(
-            Facts::parse("# warrant facts v3: anything\n"),
-            Err(FactsError::Version(3))
+            Facts::parse("# warrant facts v2: anything\n"),
+            Err(FactsError::Version(2))
         );
-        let header = "# warrant facts v2: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v3: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -664,7 +677,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v2"
+            "line 1: the facts are format v1, and this reader reads v3"
         );
     }
 }

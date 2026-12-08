@@ -11,7 +11,9 @@
 //! - *propagated*: its own line is voided in the same diff, and its
 //!   consumers are listed under its own entry;
 //! - *asserted*: it asserts a property the callee no longer has, so the lint
-//!   passes its body and the assertion is now in doubt;
+//!   passes its body and the assertion is now in doubt; also a caller whose
+//!   claims come from a claims-table entry (marked `table`, #52) and no
+//!   longer cover the callee's, since nothing checks its body at all;
 //! - *absorbed*: its claims already cover the callee's new ones;
 //! - *silenced*: an `allow` or `expect` on its line covers the finding;
 //! - *breaks*: its claims do not cover the callee's, and the lint reports
@@ -566,7 +568,13 @@ impl Graph {
         if voided.contains(&(file.to_owned(), path.to_owned())) {
             return Kind::Propagated;
         }
+        // A claims-table entry is an unchecked assertion: the lint checks
+        // nothing in the body of a function whose claims come from one
+        // (#52), so a callee that no longer fits them puts the entry in
+        // doubt, and nothing reports it.
+        let tabled = governing.marks.is_some_and(Marks::is_table);
         let lints = match new {
+            None if tabled => return Kind::Asserted,
             None => {
                 // An unknown callee: an error under a checked property, a
                 // warning otherwise.
@@ -586,6 +594,9 @@ impl Graph {
                     } else {
                         Kind::Asserted
                     };
+                }
+                if tabled {
+                    return Kind::Asserted;
                 }
                 lints_of(&in_body)
             }
@@ -765,7 +776,7 @@ mod tests {
         (
             format!("{name}.claims"),
             format!(
-                "# warrant claims v6: crate `{crate_name}` ({kind}). Written by warrant-lint; \
+                "# warrant claims v7: crate `{crate_name}` ({kind}). Written by warrant-lint; \
                  do not edit.\n{body}"
             ),
         )
@@ -861,6 +872,97 @@ store (lib)
           silenced: silences = effects(db_read)  # allow(warrant_effects)
           breaks: top = effects(db_read)  (through helper)
 "
+        );
+    }
+
+    /// Lines from claims-table entries (#52): one widened in `dylint.toml`
+    /// is voided like any other, with its callers in other crates; a caller
+    /// whose claims come from an entry has its body checked by nothing, so
+    /// one that no longer covers its callee is *asserted*, not *breaks*.
+    #[test]
+    fn lines_from_the_claims_table() {
+        let base = [
+            file(
+                "store.lib",
+                "legacy::sku = effects(db_read)  # table\nquote = effects(db_read)\n",
+            ),
+            file(
+                "app.bin",
+                "generated = effects(db_read)  # table\n\
+                 generated_wide = effects(db_read, db_write)  # table\n\
+                 sku_for = effects(db_read)\n",
+            ),
+        ];
+        let head = [
+            file(
+                "store.lib",
+                "legacy::sku = effects(db_read, network)  # table\n\
+                 quote = effects(db_read, db_write)\n",
+            ),
+            base[1].clone(),
+        ];
+        let mut report = diff(base, head).unwrap();
+        let graph = Graph::new([
+            unit(
+                "store.lib",
+                &[
+                    (1, "quote", "effects(db_read, db_write)"),
+                    (2, "legacy::sku", "effects(db_read, network)  # table"),
+                ],
+                &[],
+                &[],
+            ),
+            unit(
+                "app.bin",
+                &[
+                    (10, "generated", "effects(db_read)  # table"),
+                    (11, "generated_wide", "effects(db_read, db_write)  # table"),
+                    (12, "sku_for", "effects(db_read)"),
+                    (13, "main", ""),
+                ],
+                &[],
+                &[(10, 1), (11, 1), (12, 2), (13, 10), (13, 12)],
+            ),
+        ]);
+        report.add_consumers(&graph);
+        assert_eq!(
+            report.to_string(),
+            "\
+store (lib)
+  voided:
+    legacy::sku = effects(db_read) -> effects(db_read, network)  # table
+      effect added: network
+      consumers:
+        app (bin)
+          breaks: sku_for = effects(db_read)
+    quote = effects(db_read) -> effects(db_read, db_write)
+      effect added: db_write
+      consumers:
+        app (bin)
+          asserted: generated = effects(db_read)  # table
+          absorbed: generated_wide = effects(db_read, db_write)  # table
+"
+        );
+
+        // A callee removed: unknown to the caller from the table too.
+        let base = [file("store.lib", "quote = effects(db_read)\n")];
+        let head = [file("store.lib", "")];
+        let mut report = diff(base, head).unwrap();
+        let graph = Graph::new([
+            unit("store.lib", &[(1, "quote", "")], &[], &[]),
+            unit(
+                "app.bin",
+                &[(10, "generated", "effects(db_read)  # table")],
+                &[],
+                &[(10, 1)],
+            ),
+        ]);
+        report.add_consumers(&graph);
+        assert!(
+            report
+                .to_string()
+                .ends_with("          asserted: generated = effects(db_read)  # table\n"),
+            "{report}"
         );
     }
 
