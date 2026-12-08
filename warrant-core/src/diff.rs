@@ -1,0 +1,1397 @@
+//! The contract diff (Milestone 2, #48, provisional): what changed between
+//! two sets of claims snapshots, classified by what it means for the
+//! callers of each function.
+//!
+//! [`diff`] takes the snapshot files of two revisions, `(file name, text)`,
+//! and returns a [`Report`] whose `Display` is the output of
+//! `cargo warrant diff`:
+//!
+//! ```text
+//! store (lib)
+//!   voided:
+//!     orders::Notifier::notify = effects(network) -> effects(console, network)  # trait
+//!       effect added: console (callers through the trait)
+//!     pricing::quote = effects(db_read) -> effects(db_read, network)
+//!       effect added: network
+//!   warrant weakened:
+//!     db::set_price = idempotent, effects(db_write) -> assert(idempotent), effects(db_write)
+//!       idempotent: checked -> asserted
+//!   coverage:
+//!     added: cart::Cart::clear = pure
+//! ```
+//!
+//! A line is keyed by its crate file and its path: the same path on both
+//! sides is the same function, and a rename is a removed line and an added
+//! one, never guessed. Each changed line is listed once, under the most
+//! severe [`Class`] any of its changes has, with every change on its own
+//! indented line. The text depends only on the two sets of files: files are
+//! listed by name, classes in a fixed order, lines by path.
+//!
+//! What callers see is compared, by the model the lint checks with: the
+//! effects bound, and the properties closed under implication (`pure` and
+//! `deterministic` each imply `idempotent`), each *checked* or *asserted*.
+//! A trait method's declaration (marked `trait`) binds callers through the
+//! trait and every impl at once, so narrowing it is voided too, for its
+//! implementors. A changed default is reported once, with the number of
+//! lines that carry it; the lines whose only change is the default's are
+//! not listed again.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use crate::{Claims, Marks, Property, ReadError, SnapshotFile, SnapshotLine};
+
+/// Which of the two revisions a file comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The revision compared against.
+    Base,
+    /// The revision compared.
+    Head,
+}
+
+/// A snapshot file that could not be read, so no diff was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffError {
+    /// The side the file is on.
+    pub side: Side,
+    /// The file's name, as given to [`diff`].
+    pub file: String,
+    /// What is wrong with it.
+    pub error: ReadError,
+}
+
+impl fmt::Display for DiffError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.file, self.error)
+    }
+}
+
+impl std::error::Error for DiffError {}
+
+/// What a change means for the callers of a function, from the most severe
+/// to the least. A changed line is listed under the most severe class any
+/// of its changes has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Class {
+    /// Breaks callers (or, for a trait method's declaration, implementors)
+    /// that rely on the claim: an effect added, a property removed, a lint
+    /// silenced, a parameter the claims hold apart from added, a default
+    /// removed, lines that can't be told apart.
+    Voided,
+    /// The claim reads the same to callers, but a property went from
+    /// checked to asserted, so nothing proves it any more.
+    Weakened,
+    /// Safe for callers: the reverse of each voiding change, and a property
+    /// going from asserted to checked.
+    Strengthened,
+    /// What is covered changed: a line or a crate file added or removed, a
+    /// default added, a covered function turned exception or the reverse.
+    /// Also where a line goes whose changes change no claim (a lint moved
+    /// between `allow` and `expect`).
+    Coverage,
+}
+
+impl Class {
+    /// Every class, in the order the report lists them.
+    pub const ALL: [Class; 4] = [
+        Class::Voided,
+        Class::Weakened,
+        Class::Strengthened,
+        Class::Coverage,
+    ];
+
+    /// The heading the report lists the class under.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Class::Voided => "voided",
+            Class::Weakened => "warrant weakened",
+            Class::Strengthened => "strengthened",
+            Class::Coverage => "coverage",
+        }
+    }
+}
+
+impl fmt::Display for Class {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// The result of [`diff`]. Its `Display` is the report's text, which ends
+/// with a newline.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    files: Vec<FileReport>,
+}
+
+/// What changed in one crate file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileReport {
+    /// `crate (kind)`.
+    heading: String,
+    /// Said under the heading, before the classes.
+    note: Option<&'static str>,
+    /// Sorted by class, then key.
+    entries: Vec<Entry>,
+}
+
+/// One changed line (of a function or a default), or the file itself.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Entry {
+    class: Class,
+    /// What the entry is (the file, a default, a function), then its path
+    /// or module: the order within a class.
+    key: (u8, String),
+    /// The entry's own line.
+    head: String,
+    /// One indented line per change.
+    changes: Vec<String>,
+}
+
+/// The kinds of entry, in the order they are listed within a class.
+const FILE: u8 = 0;
+const DEFAULT: u8 = 1;
+const FUNCTION: u8 = 2;
+
+impl Report {
+    /// Whether nothing changed.
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// Whether anything was voided: what `cargo warrant diff` exits 1 for.
+    pub fn is_voided(&self) -> bool {
+        self.count(Class::Voided) > 0
+    }
+
+    /// How many entries (changed lines, defaults and files) are listed
+    /// under `class`.
+    pub fn count(&self, class: Class) -> usize {
+        self.files
+            .iter()
+            .flat_map(|file| &file.entries)
+            .filter(|entry| entry.class == class)
+            .count()
+    }
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.files.is_empty() {
+            return writeln!(f, "no claims changed");
+        }
+        for file in &self.files {
+            writeln!(f, "{}", file.heading)?;
+            if let Some(note) = file.note {
+                writeln!(f, "  note: {note}")?;
+            }
+            for class in Class::ALL {
+                let mut entries = file.entries.iter().filter(|e| e.class == class).peekable();
+                if entries.peek().is_none() {
+                    continue;
+                }
+                writeln!(f, "  {class}:")?;
+                for entry in entries {
+                    writeln!(f, "    {}", entry.head)?;
+                    for change in &entry.changes {
+                        writeln!(f, "      {change}")?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Compares the snapshot files of two revisions, each given as
+/// `(file name, text)` with unique names (`store.lib.claims`). A file on
+/// one side only was added or removed. Fails on the first file, by name,
+/// base before head, that [`SnapshotFile::parse`] can't read.
+pub fn diff(
+    base: impl IntoIterator<Item = (String, String)>,
+    head: impl IntoIterator<Item = (String, String)>,
+) -> Result<Report, DiffError> {
+    let base = read_all(base, Side::Base)?;
+    let head = read_all(head, Side::Head)?;
+    let names: BTreeSet<&String> = base.keys().chain(head.keys()).collect();
+    let files = names
+        .into_iter()
+        .filter_map(|name| diff_file(name, base.get(name), head.get(name)))
+        .collect();
+    Ok(Report { files })
+}
+
+fn read_all(
+    files: impl IntoIterator<Item = (String, String)>,
+    side: Side,
+) -> Result<BTreeMap<String, SnapshotFile>, DiffError> {
+    let files: BTreeMap<String, String> = files.into_iter().collect();
+    files
+        .into_iter()
+        .map(|(file, text)| match SnapshotFile::parse(&text) {
+            Ok(snapshot) => Ok((file, snapshot)),
+            Err(error) => Err(DiffError { side, file, error }),
+        })
+        .collect()
+}
+
+/// What one crate file's changes are, or `None` if it has none.
+fn diff_file(
+    name: &str,
+    base: Option<&SnapshotFile>,
+    head: Option<&SnapshotFile>,
+) -> Option<FileReport> {
+    let lines = |file: Option<&SnapshotFile>| file.map(|f| f.lines.clone()).unwrap_or_default();
+    let mut base_lines = lines(base);
+    let mut head_lines = lines(head);
+    // A v5 line has no `trait` mark: it takes the mark from the other
+    // side's line for the same path, so the bump itself reports nothing.
+    let mut note = None;
+    if let (Some(b), Some(h)) = (base, head) {
+        match (b.version < 6, h.version < 6) {
+            (true, false) => inherit_trait_marks(&mut base_lines, &head_lines),
+            (false, true) => inherit_trait_marks(&mut head_lines, &base_lines),
+            (true, true) => {
+                note = Some(
+                    "both sides are v5, which does not mark trait method declarations, \
+                     so a change to one is read as an ordinary function's",
+                )
+            }
+            (false, false) => {}
+        }
+    }
+    let defaults = |file: Option<&SnapshotFile>| -> BTreeMap<String, Claims> {
+        file.map(|f| f.defaults.iter().cloned().collect())
+            .unwrap_or_default()
+    };
+    let base_defaults = defaults(base);
+    let head_defaults = defaults(head);
+
+    let mut entries = Vec::new();
+    match (base, head) {
+        (None, Some(_)) => entries.push(file_entry(format!("file added: {name}"))),
+        (Some(_), None) => entries.push(file_entry(format!("file removed: {name}"))),
+        _ => {}
+    }
+
+    let modules: BTreeSet<&String> = base_defaults.keys().chain(head_defaults.keys()).collect();
+    for module in modules {
+        let entry = match (base_defaults.get(module), head_defaults.get(module)) {
+            (Some(old), Some(new)) if old == new => continue,
+            (Some(old), Some(new)) => {
+                let (count, traits) = covered_by(&head_lines, module);
+                let changes = claim_changes(old, new, Role::Default { traits });
+                Entry {
+                    class: class_of(&changes),
+                    key: (DEFAULT, module.clone()),
+                    head: format!(
+                        "default `{module}` = {old} -> {new}  ({})",
+                        count_text(count, traits)
+                    ),
+                    changes: texts(changes),
+                }
+            }
+            (None, Some(new)) => Entry {
+                class: Class::Coverage,
+                key: (DEFAULT, module.clone()),
+                head: format!(
+                    "added: default `{module}` = {new}  ({})",
+                    count_text_at(&head_lines, module)
+                ),
+                changes: Vec::new(),
+            },
+            (Some(old), None) => Entry {
+                // The functions it covered usually still exist, and are no
+                // longer checked.
+                class: Class::Voided,
+                key: (DEFAULT, module.clone()),
+                head: format!(
+                    "removed: default `{module}` = {old}  ({})",
+                    count_text_at(&base_lines, module)
+                ),
+                changes: Vec::new(),
+            },
+            (None, None) => unreachable!("the module comes from one of the two maps"),
+        };
+        entries.push(entry);
+    }
+
+    let mut paths: BTreeMap<&str, (Vec<&SnapshotLine>, Vec<&SnapshotLine>)> = BTreeMap::new();
+    for line in &base_lines {
+        paths.entry(&line.path).or_default().0.push(line);
+    }
+    for line in &head_lines {
+        paths.entry(&line.path).or_default().1.push(line);
+    }
+    for (path, (old, new)) in paths {
+        if old.len() > 1 || new.len() > 1 {
+            entries.extend(duplicates_entry(path, old, new));
+            continue;
+        }
+        let (old, new) = (old.first().copied(), new.first().copied());
+        if old == new || only_the_defaults_change(old, new, &base_defaults, &head_defaults) {
+            continue;
+        }
+        entries.push(line_entry(path, old, new));
+    }
+
+    if entries.is_empty() {
+        return None;
+    }
+    entries.sort();
+    let file = head.or(base).expect("a file on at least one side");
+    Some(FileReport {
+        heading: format!("{} ({})", file.crate_name, file.kind),
+        note,
+        entries,
+    })
+}
+
+/// Marks each of `lines` that has a line marked `trait` in `from` with the
+/// same path.
+fn inherit_trait_marks(lines: &mut [SnapshotLine], from: &[SnapshotLine]) {
+    let traits: BTreeSet<&str> = from
+        .iter()
+        .filter(|line| line.marks.is_trait())
+        .map(|line| line.path.as_str())
+        .collect();
+    for line in lines {
+        if traits.contains(line.path.as_str()) {
+            line.marks.set_trait();
+        }
+    }
+}
+
+fn file_entry(head: String) -> Entry {
+    Entry {
+        class: Class::Coverage,
+        key: (FILE, String::new()),
+        head,
+        changes: Vec::new(),
+    }
+}
+
+/// How many of `lines` carry the default for `module`, and how many of
+/// those are trait method declarations.
+fn covered_by(lines: &[SnapshotLine], module: &str) -> (usize, usize) {
+    let covered = lines
+        .iter()
+        .filter(|line| line.marks.default_module() == Some(module));
+    let traits = covered.clone().filter(|line| line.marks.is_trait()).count();
+    (covered.count(), traits)
+}
+
+fn count_text_at(lines: &[SnapshotLine], module: &str) -> String {
+    let (count, traits) = covered_by(lines, module);
+    count_text(count, traits)
+}
+
+/// `11 functions`, `3 functions; 1 is a trait method`.
+fn count_text(count: usize, traits: usize) -> String {
+    let functions = plural(count, "function", "functions");
+    match traits {
+        0 => functions,
+        1 => format!("{functions}; 1 is a trait method"),
+        n => format!("{functions}; {n} are trait methods"),
+    }
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// Whether a function's line changed only as the default it carries did:
+/// on each side the line is there exactly when the default is, carries it,
+/// and has its claims, and the line's other marks are the same (none, if it
+/// is on one side only). The default's own entry counts it.
+fn only_the_defaults_change(
+    old: Option<&SnapshotLine>,
+    new: Option<&SnapshotLine>,
+    base_defaults: &BTreeMap<String, Claims>,
+    head_defaults: &BTreeMap<String, Claims>,
+) -> bool {
+    let Some(module) = new.or(old).and_then(|line| line.marks.default_module()) else {
+        return false;
+    };
+    let (old_default, new_default) = (base_defaults.get(module), head_defaults.get(module));
+    if old_default == new_default {
+        return false;
+    }
+    let fits = |line: Option<&SnapshotLine>, default: Option<&Claims>| match (line, default) {
+        (None, None) => true,
+        (Some(line), Some(claims)) => {
+            line.marks.default_module() == Some(module) && line.claims == *claims
+        }
+        _ => false,
+    };
+    if !fits(old, old_default) || !fits(new, new_default) {
+        return false;
+    }
+    match (old, new) {
+        (Some(old), Some(new)) => old.marks == new.marks,
+        (Some(line), None) | (None, Some(line)) => {
+            line.marks.apart_from().is_empty()
+                && line.marks.allowed().next().is_none()
+                && line.marks.expected().next().is_none()
+        }
+        (None, None) => false,
+    }
+}
+
+/// Lines that share a path can't be told apart. Identical ones cancel; if
+/// any are left, they are voided, listed for a person to compare.
+fn duplicates_entry(path: &str, old: Vec<&SnapshotLine>, new: Vec<&SnapshotLine>) -> Option<Entry> {
+    let mut old = old;
+    let mut added = Vec::new();
+    for line in new {
+        match old.iter().position(|other| *other == line) {
+            Some(index) => {
+                old.remove(index);
+            }
+            None => added.push(line),
+        }
+    }
+    if old.is_empty() && added.is_empty() {
+        return None;
+    }
+    let mut removed: Vec<String> = old.iter().map(|line| format!("- {line}")).collect();
+    removed.sort();
+    let mut added: Vec<String> = added.iter().map(|line| format!("+ {line}")).collect();
+    added.sort();
+    Some(Entry {
+        class: Class::Voided,
+        key: (FUNCTION, path.to_owned()),
+        head: format!("{path}: more than one line, can't be told apart; compare by hand"),
+        changes: removed.into_iter().chain(added).collect(),
+    })
+}
+
+/// The entry for a function's line that changed, was added or was removed.
+fn line_entry(path: &str, old: Option<&SnapshotLine>, new: Option<&SnapshotLine>) -> Entry {
+    let key = (FUNCTION, path.to_owned());
+    let (old, new) = match (old, new) {
+        (Some(old), Some(new)) => (old, new),
+        (None, Some(line)) | (Some(line), None) => {
+            let word = if old.is_none() { "added" } else { "removed" };
+            return Entry {
+                class: Class::Coverage,
+                key,
+                head: format!("{word}: {line}"),
+                changes: Vec::new(),
+            };
+        }
+        (None, None) => unreachable!("a path has a line on at least one side"),
+    };
+    let role = if old.marks.is_trait() || new.marks.is_trait() {
+        Role::TraitMethod
+    } else {
+        Role::Function
+    };
+    let mut changes = claim_changes(&old.claims, &new.claims, role);
+    changes.extend(mark_changes(&old.marks, &new.marks));
+    let claims = if old.claims == new.claims {
+        old.claims.to_string()
+    } else {
+        format!("{} -> {}", old.claims, new.claims)
+    };
+    let marks = if old.marks == new.marks {
+        if old.marks.is_empty() {
+            String::new()
+        } else {
+            format!("  # {}", old.marks)
+        }
+    } else {
+        format!(
+            "  # {} -> {}",
+            marks_text(&old.marks),
+            marks_text(&new.marks)
+        )
+    };
+    Entry {
+        class: class_of(&changes),
+        key,
+        head: format!("{path} = {claims}{marks}"),
+        changes: texts(changes),
+    }
+}
+
+fn marks_text(marks: &Marks) -> String {
+    if marks.is_empty() {
+        "(none)".to_owned()
+    } else {
+        marks.to_string()
+    }
+}
+
+/// One change to a line, and its class; `None` for a change that changes
+/// no claim.
+type Change = (Option<Class>, String);
+
+/// The most severe class among the changes; [`Class::Coverage`] if none
+/// has one.
+fn class_of(changes: &[Change]) -> Class {
+    changes
+        .iter()
+        .filter_map(|(class, _)| *class)
+        .min()
+        .unwrap_or(Class::Coverage)
+}
+
+fn texts(changes: Vec<Change>) -> Vec<String> {
+    changes.into_iter().map(|(_, text)| text).collect()
+}
+
+/// Whose claims a line's are, which decides what narrowing them means.
+#[derive(Clone, Copy)]
+enum Role {
+    /// A function: callers rely on its claims as an upper bound.
+    Function,
+    /// A trait method's declaration: callers through the trait rely on it
+    /// as an upper bound, and every impl must keep to it.
+    TraitMethod,
+    /// A default, covering `traits` trait method declarations among its
+    /// functions.
+    Default { traits: usize },
+}
+
+/// How a property is warranted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Warrant {
+    Checked,
+    Asserted,
+}
+
+impl Warrant {
+    const fn name(self) -> &'static str {
+        match self {
+            Warrant::Checked => "checked",
+            Warrant::Asserted => "asserted",
+        }
+    }
+}
+
+/// The properties callers see, closed under implication, each with its
+/// warrant. `pure` is always checked. `deterministic` is asserted when it
+/// is. `idempotent` is implied by `pure` and by `deterministic`, whose
+/// effects bound (always checked) is safe to repeat, so it is asserted
+/// only when written `assert(idempotent)` (which the grammar allows with
+/// neither).
+fn warrants(claims: &Claims) -> BTreeMap<Property, Warrant> {
+    let warrant = |property| {
+        if claims.is_asserted(property) {
+            Warrant::Asserted
+        } else {
+            Warrant::Checked
+        }
+    };
+    let mut warrants = BTreeMap::new();
+    if claims.is_pure() {
+        warrants.insert(Property::Pure, Warrant::Checked);
+    }
+    if claims.is_deterministic() {
+        warrants.insert(Property::Deterministic, warrant(Property::Deterministic));
+    }
+    if claims.is_idempotent() || claims.is_pure() || claims.is_deterministic() {
+        warrants.insert(Property::Idempotent, warrant(Property::Idempotent));
+    }
+    warrants
+}
+
+/// The changes from claims `old` to `new`: each effect added or removed,
+/// each property (after the closure) removed or added, each property whose
+/// warrant changed.
+fn claim_changes(old: &Claims, new: &Claims, role: Role) -> Vec<Change> {
+    // Widening breaks callers; narrowing breaks implementors of a trait
+    // method, and is safe otherwise.
+    let widened = |text: String| match role {
+        Role::TraitMethod => (
+            Some(Class::Voided),
+            format!("{text} (callers through the trait)"),
+        ),
+        Role::Function | Role::Default { .. } => (Some(Class::Voided), text),
+    };
+    let narrowed = |text: String| match role {
+        Role::TraitMethod => (
+            Some(Class::Voided),
+            format!("{text} (implementors of the trait)"),
+        ),
+        Role::Default { traits } if traits > 0 => (
+            Some(Class::Voided),
+            format!(
+                "{text} (implementors of {})",
+                plural(traits, "trait method", "trait methods")
+            ),
+        ),
+        Role::Function | Role::Default { .. } => (Some(Class::Strengthened), text),
+    };
+    let mut changes = Vec::new();
+    for effect in new.effects.difference(&old.effects) {
+        changes.push(widened(format!("effect added: {effect}")));
+    }
+    for effect in old.effects.difference(&new.effects) {
+        changes.push(narrowed(format!("effect removed: {effect}")));
+    }
+    let (old_claims, new_claims) = (old, new);
+    let (old, new) = (warrants(old), warrants(new));
+    for property in old.keys().filter(|p| !new.contains_key(p)) {
+        changes.push(widened(format!("property removed: {property}")));
+    }
+    for property in new.keys().filter(|p| !old.contains_key(p)) {
+        changes.push(narrowed(format!("property added: {property}")));
+    }
+    for (property, &before) in &old {
+        let Some(&after) = new.get(property) else {
+            continue;
+        };
+        if before != after {
+            let class = match after {
+                Warrant::Asserted => Class::Weakened,
+                Warrant::Checked => Class::Strengthened,
+            };
+            changes.push((
+                Some(class),
+                format!("{property}: {} -> {}", before.name(), after.name()),
+            ));
+        }
+    }
+    if changes.is_empty() && old_claims != new_claims {
+        // `pure` becoming `idempotent, pure`: the closure is the same.
+        changes.push((None, "written differently; callers see the same".to_owned()));
+    }
+    changes
+}
+
+/// The changes to a line's marks: lints silenced or no longer silenced
+/// (`allow` and `expect` compared as one set), parameters the claims hold
+/// apart from, the default that covers it, and the `trait` mark.
+fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let lints = |marks: &Marks| -> BTreeMap<String, String> {
+        let mut lints: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        for lint in marks.allowed() {
+            lints.entry(lint.to_owned()).or_default().push("allow");
+        }
+        for lint in marks.expected() {
+            lints.entry(lint.to_owned()).or_default().push("expect");
+        }
+        lints
+            .into_iter()
+            .map(|(lint, words)| (lint, words.join(", ")))
+            .collect()
+    };
+    let (old_lints, new_lints) = (lints(old), lints(new));
+    let names: BTreeSet<&String> = old_lints.keys().chain(new_lints.keys()).collect();
+    for lint in names {
+        match (old_lints.get(lint), new_lints.get(lint)) {
+            (None, Some(how)) => changes.push((
+                Some(Class::Voided),
+                format!("lint silenced: {lint} ({how})"),
+            )),
+            (Some(_), None) => changes.push((
+                Some(Class::Strengthened),
+                format!("lint no longer silenced: {lint}"),
+            )),
+            (Some(before), Some(after)) if before != after => {
+                changes.push((None, format!("lint moved: {lint}: {before} -> {after}")))
+            }
+            _ => {}
+        }
+    }
+
+    let (old_apart, new_apart) = (old.apart_from(), new.apart_from());
+    for name in new_apart.iter().filter(|n| !old_apart.contains(n)) {
+        changes.push((Some(Class::Voided), format!("apart from added: `{name}`")));
+    }
+    for name in old_apart.iter().filter(|n| !new_apart.contains(n)) {
+        changes.push((
+            Some(Class::Strengthened),
+            format!("apart from removed: `{name}`"),
+        ));
+    }
+    let as_set = |names: &[String]| names.iter().cloned().collect::<BTreeSet<String>>();
+    if old_apart != new_apart && as_set(old_apart) == as_set(new_apart) {
+        let list = |names: &[String]| {
+            let names: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+            names.join(", ")
+        };
+        changes.push((
+            None,
+            format!(
+                "apart from reordered: {} -> {}",
+                list(old_apart),
+                list(new_apart)
+            ),
+        ));
+    }
+
+    match (old.default_module(), new.default_module()) {
+        (Some(module), None) => changes.push((
+            Some(Class::Coverage),
+            format!("became an exception to default `{module}`"),
+        )),
+        (None, Some(module)) => changes.push((
+            Some(Class::Coverage),
+            format!("no longer an exception: covered by default `{module}`"),
+        )),
+        (Some(before), Some(after)) if before != after => changes.push((
+            Some(Class::Coverage),
+            format!("covered by default `{before}` -> `{after}`"),
+        )),
+        _ => {}
+    }
+    match (old.is_trait(), new.is_trait()) {
+        (false, true) => changes.push((
+            Some(Class::Coverage),
+            "now a trait method declaration".to_owned(),
+        )),
+        (true, false) => changes.push((
+            Some(Class::Coverage),
+            "no longer a trait method declaration".to_owned(),
+        )),
+        _ => {}
+    }
+    changes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A snapshot file of format `version` for `crate.kind`, with `body`
+    /// after the header.
+    fn file_v(version: u32, name: &str, body: &str) -> String {
+        let (crate_name, kind) = name.split_once('.').unwrap();
+        format!(
+            "# warrant claims v{version}: crate `{crate_name}` ({kind}). Written by \
+             warrant-lint; do not edit.\n{body}"
+        )
+    }
+
+    /// A current-format file named after `crate.kind`, with `body`.
+    fn file(name: &str, body: &str) -> (String, String) {
+        (format!("{name}.claims"), file_v(6, name, body))
+    }
+
+    fn report(base: &[(String, String)], head: &[(String, String)]) -> Report {
+        diff(base.to_vec(), head.to_vec()).unwrap()
+    }
+
+    /// The report for one crate, `store (lib)`, between two bodies.
+    fn store(base: &str, head: &str) -> String {
+        report(&[file("store.lib", base)], &[file("store.lib", head)]).to_string()
+    }
+
+    #[test]
+    fn nothing_changed() {
+        let body = "a = pure\nb = effects(fs)\n";
+        let report = report(&[file("store.lib", body)], &[file("store.lib", body)]);
+        assert!(report.is_empty());
+        assert!(!report.is_voided());
+        assert_eq!(report.to_string(), "no claims changed\n");
+        let empty = diff(Vec::new(), Vec::new()).unwrap();
+        assert_eq!(empty.to_string(), "no claims changed\n");
+    }
+
+    /// The four classes, in their order, each line sorted by path within
+    /// its class, with one indented line per change.
+    #[test]
+    fn each_class_in_order() {
+        let base = "\
+cart::Cart::add = pure
+db::export_prices = idempotent, effects(fs)
+db::set_price = idempotent, effects(db_write)
+orders::place_order = effects(db_read, db_write)
+pricing::quote = effects(db_read)
+";
+        let head = "\
+cart::Cart::add = pure
+cart::Cart::clear = pure
+db::export_prices = assert(idempotent), effects(fs)
+db::set_price = assert(idempotent), effects(db_write)
+orders::place_order = effects(db_write)
+pricing::quote = effects(db_read, network)
+";
+        let report = report(&[file("store.lib", base)], &[file("store.lib", head)]);
+        assert_eq!(
+            report.to_string(),
+            "\
+store (lib)
+  voided:
+    pricing::quote = effects(db_read) -> effects(db_read, network)
+      effect added: network
+  warrant weakened:
+    db::export_prices = idempotent, effects(fs) -> assert(idempotent), effects(fs)
+      idempotent: checked -> asserted
+    db::set_price = idempotent, effects(db_write) -> assert(idempotent), effects(db_write)
+      idempotent: checked -> asserted
+  strengthened:
+    orders::place_order = effects(db_read, db_write) -> effects(db_write)
+      effect removed: db_read
+  coverage:
+    added: cart::Cart::clear = pure
+"
+        );
+        assert!(report.is_voided());
+        assert_eq!(report.count(Class::Voided), 1);
+        assert_eq!(report.count(Class::Weakened), 2);
+        assert_eq!(report.count(Class::Strengthened), 1);
+        assert_eq!(report.count(Class::Coverage), 1);
+    }
+
+    /// A weakened warrant alone voids nothing: callers see the same claim.
+    #[test]
+    fn weakened_is_not_voided() {
+        let report = report(
+            &[file("store.lib", "f = idempotent, effects(db_write)\n")],
+            &[file(
+                "store.lib",
+                "f = assert(idempotent), effects(db_write)\n",
+            )],
+        );
+        assert!(!report.is_voided());
+        assert_eq!(report.count(Class::Weakened), 1);
+    }
+
+    /// Properties are compared closed under implication: `pure` and
+    /// `deterministic` imply `idempotent`, checked.
+    #[test]
+    fn properties_are_closed_under_implication() {
+        assert_eq!(
+            store("f = idempotent, effects(fs)\n", "f = pure\n"),
+            "\
+store (lib)
+  strengthened:
+    f = idempotent, effects(fs) -> pure
+      effect removed: fs
+      property added: pure
+"
+        );
+        assert_eq!(
+            store("f = pure\n", "f = idempotent, effects(fs)\n"),
+            "\
+store (lib)
+  voided:
+    f = pure -> idempotent, effects(fs)
+      effect added: fs
+      property removed: pure
+"
+        );
+        // Asserted, then implied by a checked `pure`: checked.
+        assert_eq!(
+            store("f = assert(idempotent), effects(fs)\n", "f = pure\n"),
+            "\
+store (lib)
+  strengthened:
+    f = assert(idempotent), effects(fs) -> pure
+      effect removed: fs
+      property added: pure
+      idempotent: asserted -> checked
+"
+        );
+        // `deterministic`, even asserted, implies `idempotent` checked: its
+        // effects bound is.
+        assert_eq!(
+            store(
+                "f = deterministic, effects(may_panic)\n",
+                "f = assert(deterministic), effects(may_panic)\n"
+            ),
+            "\
+store (lib)
+  warrant weakened:
+    f = deterministic, effects(may_panic) -> assert(deterministic), effects(may_panic)
+      deterministic: checked -> asserted
+"
+        );
+        assert_eq!(
+            store("f = deterministic, pure\n", "f = pure\n"),
+            "\
+store (lib)
+  voided:
+    f = deterministic, pure -> pure
+      property removed: deterministic
+"
+        );
+        // `pure` does not imply `deterministic`.
+        assert_eq!(
+            store("f = deterministic, effects(may_panic)\n", "f = pure\n"),
+            "\
+store (lib)
+  voided:
+    f = deterministic, effects(may_panic) -> pure
+      effect removed: may_panic
+      property removed: deterministic
+      property added: pure
+"
+        );
+        // The same closure, written differently.
+        assert_eq!(
+            store("f = pure\n", "f = idempotent, pure\n"),
+            "\
+store (lib)
+  coverage:
+    f = pure -> idempotent, pure
+      written differently; callers see the same
+"
+        );
+    }
+
+    /// `allow` and `expect` are compared as one set of silenced lints; the
+    /// parameters a claim holds apart from as a set.
+    #[test]
+    fn silenced_lints_and_parameters() {
+        assert_eq!(
+            store(
+                "a = pure\nb = pure  # allow(warrant_effects)\nc = pure  # allow(warrant_effects)\n",
+                "a = pure  # expect(warrant_effects, warrant_unverified)\nb = pure\n\
+                 c = pure  # expect(warrant_effects)\n"
+            ),
+            "\
+store (lib)
+  voided:
+    a = pure  # (none) -> expect(warrant_effects, warrant_unverified)
+      lint silenced: warrant_effects (expect)
+      lint silenced: warrant_unverified (expect)
+  strengthened:
+    b = pure  # allow(warrant_effects) -> (none)
+      lint no longer silenced: warrant_effects
+  coverage:
+    c = pure  # allow(warrant_effects) -> expect(warrant_effects)
+      lint moved: warrant_effects: allow -> expect
+"
+        );
+        assert_eq!(
+            store(
+                "read = pure  # apart from `r`\napply = pure  # apart from `f`, `g`\n\
+                 each = pure  # apart from `f`\n",
+                "read = pure\napply = pure  # apart from `g`, `f`\n\
+                 each = pure  # apart from `items`\n"
+            ),
+            "\
+store (lib)
+  voided:
+    each = pure  # apart from `f` -> apart from `items`
+      apart from added: `items`
+      apart from removed: `f`
+  strengthened:
+    read = pure  # apart from `r` -> (none)
+      apart from removed: `r`
+  coverage:
+    apply = pure  # apart from `f`, `g` -> apart from `g`, `f`
+      apart from reordered: `f`, `g` -> `g`, `f`
+"
+        );
+    }
+
+    /// A line that changes in several ways is listed once, under the most
+    /// severe class, with every change: a covered function that gets its
+    /// own, wider `#[warrant]`.
+    #[test]
+    fn a_covered_line_turned_exception() {
+        let base = "\
+# default `sim` = deterministic, pure
+step = deterministic, pure  # default `sim`
+trace = deterministic, pure  # default `sim`
+";
+        let head = "\
+# default `sim` = deterministic, pure
+step = deterministic, pure
+trace = effects(console)
+";
+        assert_eq!(
+            report(&[file("sim.lib", base)], &[file("sim.lib", head)]).to_string(),
+            "\
+sim (lib)
+  voided:
+    trace = deterministic, pure -> effects(console)  # default `sim` -> (none)
+      effect added: console
+      property removed: deterministic
+      property removed: idempotent
+      property removed: pure
+      became an exception to default `sim`
+  coverage:
+    step = deterministic, pure  # default `sim` -> (none)
+      became an exception to default `sim`
+"
+        );
+        assert_eq!(
+            report(&[file("sim.lib", head)], &[file("sim.lib", base)]).to_string(),
+            "\
+sim (lib)
+  strengthened:
+    trace = effects(console) -> deterministic, pure  # (none) -> default `sim`
+      effect removed: console
+      property added: deterministic
+      property added: idempotent
+      property added: pure
+      no longer an exception: covered by default `sim`
+  coverage:
+    step = deterministic, pure  # (none) -> default `sim`
+      no longer an exception: covered by default `sim`
+"
+        );
+    }
+
+    /// A changed default is reported once, with the number of lines at head
+    /// that carry it; covered lines whose only change is the default's are
+    /// not listed again, and one that also changed otherwise is.
+    #[test]
+    fn a_changed_default_is_counted_once() {
+        let base = "\
+# default `sim` = deterministic, pure
+# default `sim::render` = pure
+advance = deterministic, pure  # default `sim`
+read_byte = deterministic, pure  # default `sim`, apart from `r`
+render::sway = pure  # default `sim::render`
+step = deterministic, pure  # default `sim`
+tick = deterministic, pure  # default `sim`
+trace = effects(console)
+";
+        let head = "\
+# default `sim` = pure
+# default `sim::render` = pure
+advance = pure  # default `sim`
+read_byte = pure  # default `sim`, apart from `r`
+render::sway = pure  # default `sim::render`
+step = pure  # default `sim`
+tick = pure  # default `sim`, allow(warrant_effects)
+trace = effects(console)
+";
+        let report = report(&[file("sim.lib", base)], &[file("sim.lib", head)]);
+        assert_eq!(
+            report.to_string(),
+            "\
+sim (lib)
+  voided:
+    default `sim` = deterministic, pure -> pure  (4 functions)
+      property removed: deterministic
+    tick = deterministic, pure -> pure  # default `sim` -> default `sim`, allow(warrant_effects)
+      property removed: deterministic
+      lint silenced: warrant_effects (allow)
+"
+        );
+        assert_eq!(report.count(Class::Voided), 2);
+    }
+
+    /// A default added is coverage, a default removed voided (what it
+    /// covered is no longer checked), each with the lines it covers at head
+    /// (at base, removed) counted and not listed. A default that covers
+    /// nothing counts 0.
+    #[test]
+    fn defaults_added_and_removed() {
+        let base = "\
+# default `sim::rendr` = pure
+step = effects(console)
+";
+        let head = "\
+# default `sim` = deterministic, pure
+advance = deterministic, pure  # default `sim`
+step = deterministic, pure  # default `sim`
+tick = deterministic, pure  # default `sim`, allow(warrant_effects)
+";
+        assert_eq!(
+            report(&[file("sim.lib", base)], &[file("sim.lib", head)]).to_string(),
+            "\
+sim (lib)
+  voided:
+    removed: default `sim::rendr` = pure  (0 functions)
+  strengthened:
+    step = effects(console) -> deterministic, pure  # (none) -> default `sim`
+      effect removed: console
+      property added: deterministic
+      property added: idempotent
+      property added: pure
+      no longer an exception: covered by default `sim`
+  coverage:
+    added: default `sim` = deterministic, pure  (3 functions)
+    added: tick = deterministic, pure  # default `sim`, allow(warrant_effects)
+"
+        );
+        assert_eq!(
+            report(&[file("sim.lib", head)], &[file("sim.lib", base)]).to_string(),
+            "\
+sim (lib)
+  voided:
+    removed: default `sim` = deterministic, pure  (3 functions)
+    step = deterministic, pure -> effects(console)  # default `sim` -> (none)
+      effect added: console
+      property removed: deterministic
+      property removed: idempotent
+      property removed: pure
+      became an exception to default `sim`
+  coverage:
+    added: default `sim::rendr` = pure  (0 functions)
+    removed: tick = deterministic, pure  # default `sim`, allow(warrant_effects)
+"
+        );
+    }
+
+    /// A trait method's declaration binds callers through the trait and
+    /// every impl: widening it voids the callers, narrowing it the
+    /// implementors. An impl's line is an ordinary function's.
+    #[test]
+    fn trait_methods_are_voided_both_ways() {
+        let base = "\
+<mailer::Pager as orders::Notifier>::notify = effects(console, network)
+orders::Notifier::notify = effects(network)  # trait
+units::Unit::unit = deterministic, pure  # trait
+units::Unit::weight = effects(db_read)  # trait
+";
+        let head = "\
+<mailer::Pager as orders::Notifier>::notify = effects(network)
+orders::Notifier::notify = effects(console, network)  # trait
+units::Unit::unit = assert(deterministic), effects(may_panic)  # trait
+units::Unit::weight = pure  # trait
+";
+        assert_eq!(
+            store(base, head),
+            "\
+store (lib)
+  voided:
+    orders::Notifier::notify = effects(network) -> effects(console, network)  # trait
+      effect added: console (callers through the trait)
+    units::Unit::unit = deterministic, pure -> assert(deterministic), effects(may_panic)  # trait
+      effect added: may_panic (callers through the trait)
+      property removed: pure (callers through the trait)
+      deterministic: checked -> asserted
+    units::Unit::weight = effects(db_read) -> pure  # trait
+      effect removed: db_read (implementors of the trait)
+      property added: idempotent (implementors of the trait)
+      property added: pure (implementors of the trait)
+  strengthened:
+    <mailer::Pager as orders::Notifier>::notify = effects(console, network) -> effects(network)
+      effect removed: console
+"
+        );
+    }
+
+    /// A default that covers trait method declarations: narrowing it voids
+    /// their implementors; one that covers none is only strengthened.
+    #[test]
+    fn a_default_covering_a_trait_method() {
+        let base = "\
+# default `sim` = pure
+# default `sim::fixed` = pure
+Rule::apply = pure  # trait, default `sim`
+fixed::step = pure  # default `sim::fixed`
+step = pure  # default `sim`
+";
+        let head = "\
+# default `sim` = deterministic, pure
+# default `sim::fixed` = deterministic, pure
+Rule::apply = deterministic, pure  # trait, default `sim`
+fixed::step = deterministic, pure  # default `sim::fixed`
+step = deterministic, pure  # default `sim`
+";
+        assert_eq!(
+            report(&[file("sim.lib", base)], &[file("sim.lib", head)]).to_string(),
+            "\
+sim (lib)
+  voided:
+    default `sim` = pure -> deterministic, pure  (2 functions; 1 is a trait method)
+      property added: deterministic (implementors of 1 trait method)
+  strengthened:
+    default `sim::fixed` = pure -> deterministic, pure  (1 function)
+      property added: deterministic
+"
+        );
+        assert_eq!(
+            report(&[file("sim.lib", head)], &[file("sim.lib", base)]).to_string(),
+            "\
+sim (lib)
+  voided:
+    default `sim` = deterministic, pure -> pure  (2 functions; 1 is a trait method)
+      property removed: deterministic
+    default `sim::fixed` = deterministic, pure -> pure  (1 function)
+      property removed: deterministic
+"
+        );
+    }
+
+    /// Lines that share a path can't be told apart: identical ones cancel,
+    /// and the rest are voided, to compare by hand.
+    #[test]
+    fn duplicate_paths() {
+        let base = "outer::inner = effects(fs)\nouter::inner = pure\nother = pure\n";
+        assert_eq!(store(base, base), "no claims changed\n");
+        assert_eq!(
+            store(
+                base,
+                "outer::inner = effects(fs, network)\nouter::inner = pure\nother = pure\n"
+            ),
+            "\
+store (lib)
+  voided:
+    outer::inner: more than one line, can't be told apart; compare by hand
+      - outer::inner = effects(fs)
+      + outer::inner = effects(fs, network)
+"
+        );
+        // One of two removed: still voided, as nothing says which.
+        assert_eq!(
+            store(base, "outer::inner = pure\nother = pure\n"),
+            "\
+store (lib)
+  voided:
+    outer::inner: more than one line, can't be told apart; compare by hand
+      - outer::inner = effects(fs)
+"
+        );
+    }
+
+    /// A crate file added or removed is coverage, and its lines are
+    /// listed as added or removed, but a default removed with it is voided.
+    #[test]
+    fn files_added_and_removed() {
+        let sim = file(
+            "sim.lib",
+            "# default `sim` = pure\nstep = pure  # default `sim`\ntrace = effects(console)\n",
+        );
+        let store = file("store.lib", "f = pure\n");
+        let report = diff(vec![sim.clone()], vec![store.clone()]).unwrap();
+        assert_eq!(
+            report.to_string(),
+            "\
+sim (lib)
+  voided:
+    removed: default `sim` = pure  (1 function)
+  coverage:
+    file removed: sim.lib.claims
+    removed: trace = effects(console)
+store (lib)
+  coverage:
+    file added: store.lib.claims
+    added: f = pure
+"
+        );
+        assert!(report.is_voided());
+        let report = diff(vec![store.clone()], vec![sim.clone(), store]).unwrap();
+        assert_eq!(
+            report.to_string(),
+            "\
+sim (lib)
+  coverage:
+    file added: sim.lib.claims
+    added: default `sim` = pure  (1 function)
+    added: trace = effects(console)
+"
+        );
+        assert!(!report.is_voided());
+    }
+
+    /// Files are listed by name, whatever order they are given in.
+    #[test]
+    fn files_are_sorted_by_name() {
+        let base = [
+            file("store.lib", "f = pure\n"),
+            file("app.bin", "g = pure\n"),
+        ];
+        let head = [
+            file("app.bin", "g = effects(fs)\n"),
+            file("store.lib", "f = effects(fs)\n"),
+        ];
+        let forward = report(&base, &head).to_string();
+        let mut reversed_base = base.to_vec();
+        reversed_base.reverse();
+        assert_eq!(report(&reversed_base, &head).to_string(), forward);
+        assert!(forward.starts_with("app (bin)\n"), "{forward}");
+        assert!(forward.contains("\nstore (lib)\n"), "{forward}");
+    }
+
+    /// A v5 file has no `trait` mark: its lines take it from the other
+    /// side's line for the same path, so the bump reports nothing, and a
+    /// change across it is read with the trait's variance.
+    #[test]
+    fn a_v5_base_against_a_v6_head() {
+        let v5 = |body: &str| vec![("store.lib.claims".to_owned(), file_v(5, "store.lib", body))];
+        let v6 = |body: &str| vec![file("store.lib", body)];
+        let old = "a = pure\norders::Notifier::notify = effects(network)\n";
+        let new = "a = pure\norders::Notifier::notify = effects(network)  # trait\n";
+        assert!(report(&v5(old), &v6(new)).is_empty());
+        assert!(report(&v6(new), &v5(old)).is_empty());
+        let narrowed = "a = pure\norders::Notifier::notify = pure  # trait\n";
+        let expected = "\
+store (lib)
+  voided:
+    orders::Notifier::notify = effects(network) -> pure  # trait
+      effect removed: network (implementors of the trait)
+      property added: idempotent (implementors of the trait)
+      property added: pure (implementors of the trait)
+";
+        assert_eq!(report(&v5(old), &v6(narrowed)).to_string(), expected);
+        // Both v5: nothing tells a trait method apart, and the report says
+        // so.
+        assert_eq!(
+            report(&v5(old), &v5("a = pure\norders::Notifier::notify = pure\n")).to_string(),
+            "\
+store (lib)
+  note: both sides are v5, which does not mark trait method declarations, so a change to one \
+is read as an ordinary function's
+  strengthened:
+    orders::Notifier::notify = effects(network) -> pure
+      effect removed: network
+      property added: idempotent
+      property added: pure
+"
+        );
+    }
+
+    /// `fixtures/shop`'s snapshot, regenerated for v6, against itself as v5
+    /// (the three trait method declarations unmarked): nothing changed.
+    #[test]
+    fn the_shop_across_the_bump() {
+        let files = [
+            (
+                "app.bin.claims",
+                include_str!("../../fixtures/shop/warrant/app.bin.claims"),
+            ),
+            (
+                "sim.lib.claims",
+                include_str!("../../fixtures/shop/warrant/sim.lib.claims"),
+            ),
+            (
+                "store.lib.claims",
+                include_str!("../../fixtures/shop/warrant/store.lib.claims"),
+            ),
+        ];
+        let head: Vec<(String, String)> = files
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.to_string()))
+            .collect();
+        let base: Vec<(String, String)> = head
+            .iter()
+            .map(|(name, text)| {
+                let text = text
+                    .replacen("# warrant claims v6:", "# warrant claims v5:", 1)
+                    .replace("  # trait, ", "  # ")
+                    .replace("  # trait\n", "\n");
+                (name.clone(), text)
+            })
+            .collect();
+        assert_ne!(base, head);
+        assert!(base.iter().all(|(_, text)| !text.contains("trait\n")));
+        assert!(report(&base, &head).is_empty());
+    }
+
+    /// A file that can't be read stops the diff, naming its side and file;
+    /// base files are read first.
+    #[test]
+    fn an_unreadable_file_is_an_error() {
+        let v4 = (
+            "store.lib.claims".to_owned(),
+            file_v(4, "store.lib", "f = pure\n"),
+        );
+        let bad = file("app.bin", "f = pure  # fails\n");
+        let error = diff(vec![v4.clone()], vec![bad.clone()]).unwrap_err();
+        assert_eq!(error.side, Side::Base);
+        assert_eq!(
+            error.to_string(),
+            "store.lib.claims: line 1: the snapshot is format v4, too old to read (v5 to v6 are \
+             read); rerun `cargo dylint` with a newer warrant-lint and commit the files"
+        );
+        let error = diff(vec![file("store.lib", "")], vec![bad]).unwrap_err();
+        assert_eq!(error.side, Side::Head);
+        assert_eq!(error.file, "app.bin.claims");
+        assert_eq!(error.error.line, 2);
+    }
+}

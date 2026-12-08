@@ -14,9 +14,13 @@
 //!   the function's docs: [`Claims::to_marker`], [`Claims::from_marker`].
 //! - Tables of claims for code without attributes: [`Table`].
 //! - Default claims for whole crates or modules: [`Defaults`].
-//! - The committed snapshot of every claim in a crate: [`Snapshot`].
+//! - The committed snapshot of every claim in a crate: [`Snapshot`], read
+//!   back by [`SnapshotFile`].
+//! - The contract diff between two snapshots, classified by what it means
+//!   for callers: [`diff`].
 
 mod defaults;
+pub mod diff;
 mod grammar;
 mod snapshot;
 mod table;
@@ -27,7 +31,8 @@ use std::fmt;
 pub use defaults::{DefaultError, DefaultErrorKind, Defaults};
 pub use grammar::{ClaimsBuilder, SyntaxError};
 pub use snapshot::{
-    Marks, SNAPSHOT_MARKS, SNAPSHOT_SEPARATOR, SNAPSHOT_VERSION, Snapshot, parse_snapshot_line,
+    Marks, ReadError, ReadErrorKind, SNAPSHOT_MARKS, SNAPSHOT_OLDEST_READ, SNAPSHOT_SEPARATOR,
+    SNAPSHOT_VERSION, Snapshot, SnapshotFile, SnapshotLine, parse_snapshot_line,
 };
 pub use table::{Entry, EntryError, EntryErrorKind, Found, Pattern, PatternError, Table};
 

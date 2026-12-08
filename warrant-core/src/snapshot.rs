@@ -31,6 +31,9 @@
 //! is handed (#36), or a finding against them was silenced with `allow` or
 //! `expect` (#41).
 //!
+//! [`SnapshotFile`] reads a whole file back, in the current format or the
+//! one before it, for the contract diff ([`crate::diff`]).
+//!
 //! The lint collects the entries and writes the file; this module only says
 //! what the file contains, so the format is testable on stable. The text
 //! depends only on the set of entries: no line numbers, file names, absolute
@@ -39,7 +42,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::Claims;
+use crate::{Claims, SyntaxError};
 
 /// The version in a snapshot's first line. Bump it when the line format
 /// changes in a way a reader could misread. `3` added the lines for
@@ -54,6 +57,14 @@ use crate::Claims;
 /// diff reads with the opposite variance; a reader of `5` rejects the mark
 /// rather than misreading it, but the bump says which reader applies.
 pub const SNAPSHOT_VERSION: u32 = 6;
+
+/// The oldest version [`SnapshotFile::parse`] reads. A v5 file differs
+/// from a v6 one only in having no `trait` mark, so a diff across the bump
+/// works; anything older is an error.
+pub const SNAPSHOT_OLDEST_READ: u32 = 5;
+
+/// What a snapshot's first line says after its version and crate.
+const SNAPSHOT_HEADER_END: &str = ". Written by warrant-lint; do not edit.";
 
 /// The separator between a function's path and its claims. Claims and marks
 /// never contain `=`, so a reader splits what precedes the marks at its
@@ -253,6 +264,204 @@ pub fn parse_snapshot_line(line: &str) -> Option<(&str, &str, Marks)> {
     Some((path, claims, marks))
 }
 
+/// One function's line of a snapshot file, read back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotLine {
+    /// The function's path, as the lint prints it.
+    pub path: String,
+    /// Its claims.
+    pub claims: Claims,
+    /// Its marks, empty if it has none.
+    pub marks: Marks,
+}
+
+impl fmt::Display for SnapshotLine {
+    /// The line as [`Snapshot::render`] writes it (with the claims in their
+    /// canonical spelling), without the newline.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{SNAPSHOT_SEPARATOR}{}", self.path, self.claims)?;
+        if !self.marks.is_empty() {
+            write!(f, "{SNAPSHOT_MARKS}{}", self.marks)?;
+        }
+        Ok(())
+    }
+}
+
+/// A whole snapshot file, read back: its header, its defaults and its
+/// functions' lines, in the order the file has them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotFile {
+    /// The format version in the header, [`SNAPSHOT_OLDEST_READ`] to
+    /// [`SNAPSHOT_VERSION`].
+    pub version: u32,
+    /// The crate the header names.
+    pub crate_name: String,
+    /// The kind of target the header names, `lib` or `bin`.
+    pub kind: String,
+    /// `(module, claims)` for each ``# default `module` = claims`` line.
+    pub defaults: Vec<(String, Claims)>,
+    /// Each function's line.
+    pub lines: Vec<SnapshotLine>,
+}
+
+/// Why [`SnapshotFile::parse`] could not read a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadError {
+    /// The line it is about, counted from 1.
+    pub line: usize,
+    /// What is wrong with it.
+    pub kind: ReadErrorKind,
+}
+
+/// What [`ReadError`] found wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadErrorKind {
+    /// The file is empty.
+    Empty,
+    /// The first line is not a snapshot's header.
+    NotAHeader,
+    /// The header names a version this reader does not read.
+    Version(u32),
+    /// A line starting with `#` that is neither the header nor a default.
+    NotADefault,
+    /// Two defaults for the same module.
+    DefaultGivenTwice(String),
+    /// A line that does not split into a path, claims and marks.
+    NotAFunction,
+    /// Claims that do not parse, or contradict each other.
+    Claims(SyntaxError),
+    /// A `trait` mark in a v5 file, which has none.
+    TraitMarkInV5,
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: ", self.line)?;
+        match &self.kind {
+            ReadErrorKind::Empty => f.write_str("the file is empty"),
+            ReadErrorKind::NotAHeader => write!(
+                f,
+                "not a claims snapshot's header, which reads ``# warrant claims \
+                 v{SNAPSHOT_VERSION}: crate `name` (lib){SNAPSHOT_HEADER_END}``"
+            ),
+            ReadErrorKind::Version(version) if *version < SNAPSHOT_OLDEST_READ => write!(
+                f,
+                "the snapshot is format v{version}, too old to read (v{SNAPSHOT_OLDEST_READ} \
+                 to v{SNAPSHOT_VERSION} are read); rerun `cargo dylint` with a newer \
+                 warrant-lint and commit the files"
+            ),
+            ReadErrorKind::Version(version) => write!(
+                f,
+                "the snapshot is format v{version}, newer than this reader \
+                 (v{SNAPSHOT_OLDEST_READ} to v{SNAPSHOT_VERSION} are read); update cargo-warrant"
+            ),
+            ReadErrorKind::NotADefault => f.write_str(
+                "a line starting with `#` after the header must be a default, \
+                 ``# default `module` = claims``",
+            ),
+            ReadErrorKind::DefaultGivenTwice(module) => {
+                write!(f, "a second default for module `{module}`")
+            }
+            ReadErrorKind::NotAFunction => f.write_str(
+                "not a function's line, `path = claims`, optionally followed by `  # ` and \
+                 marks as warrant-lint writes them",
+            ),
+            ReadErrorKind::Claims(error) => write!(f, "{error}"),
+            ReadErrorKind::TraitMarkInV5 => {
+                f.write_str("the `trait` mark is v6's, and the header says v5")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+impl SnapshotFile {
+    /// Reads a snapshot file as [`Snapshot::render`] writes it, in format
+    /// [`SNAPSHOT_OLDEST_READ`] to [`SNAPSHOT_VERSION`]. Lines need not be
+    /// sorted; claims are read with [`Claims::parse`], so any spelling the
+    /// attribute accepts reads back.
+    pub fn parse(text: &str) -> Result<SnapshotFile, ReadError> {
+        let mut lines = text
+            .lines()
+            .enumerate()
+            .map(|(index, line)| (index + 1, line));
+        let error = |line, kind| ReadError { line, kind };
+        let (_, header) = lines.next().ok_or(error(1, ReadErrorKind::Empty))?;
+        let (version, crate_name, kind) = parse_header(header)?;
+        let mut file = SnapshotFile {
+            version,
+            crate_name,
+            kind,
+            defaults: Vec::new(),
+            lines: Vec::new(),
+        };
+        let claims = |number, text: &str| {
+            Claims::parse(text).map_err(|e| error(number, ReadErrorKind::Claims(e)))
+        };
+        for (number, line) in lines {
+            if let Some(rest) = line.strip_prefix('#') {
+                let (module, text) = rest
+                    .strip_prefix(" default `")
+                    .and_then(|rest| rest.split_once('`'))
+                    .and_then(|(module, rest)| {
+                        Some((module, rest.strip_prefix(SNAPSHOT_SEPARATOR)?))
+                    })
+                    .filter(|(module, _)| !module.is_empty())
+                    .ok_or(error(number, ReadErrorKind::NotADefault))?;
+                if file.defaults.iter().any(|(known, _)| known == module) {
+                    return Err(error(
+                        number,
+                        ReadErrorKind::DefaultGivenTwice(module.to_owned()),
+                    ));
+                }
+                file.defaults
+                    .push((module.to_owned(), claims(number, text)?));
+                continue;
+            }
+            let (path, text, marks) = parse_snapshot_line(line)
+                .filter(|(path, ..)| !path.is_empty())
+                .ok_or(error(number, ReadErrorKind::NotAFunction))?;
+            if marks.is_trait() && file.version < 6 {
+                return Err(error(number, ReadErrorKind::TraitMarkInV5));
+            }
+            file.lines.push(SnapshotLine {
+                path: path.to_owned(),
+                claims: claims(number, text)?,
+                marks,
+            });
+        }
+        Ok(file)
+    }
+}
+
+/// Reads a header, ``# warrant claims v6: crate `store` (lib). Written by
+/// warrant-lint; do not edit.``, as `(version, crate, kind)`. The version
+/// is checked first, so an old or new file is reported as such even if the
+/// rest of its header differs.
+fn parse_header(line: &str) -> Result<(u32, String, String), ReadError> {
+    let error = |kind| ReadError { line: 1, kind };
+    let (version, rest) = line
+        .strip_prefix("# warrant claims v")
+        .and_then(|rest| rest.split_once(':'))
+        .filter(|(version, _)| !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|(version, rest)| Some((version.parse::<u32>().ok()?, rest)))
+        .ok_or(error(ReadErrorKind::NotAHeader))?;
+    if !(SNAPSHOT_OLDEST_READ..=SNAPSHOT_VERSION).contains(&version) {
+        return Err(error(ReadErrorKind::Version(version)));
+    }
+    let (crate_name, kind) = rest
+        .strip_prefix(" crate `")
+        .and_then(|rest| rest.split_once("` ("))
+        .and_then(|(name, rest)| Some((name, rest.strip_suffix(SNAPSHOT_HEADER_END)?)))
+        .and_then(|(name, rest)| Some((name, rest.strip_suffix(')')?)))
+        .filter(|(name, kind)| {
+            !name.is_empty() && !name.contains('`') && matches!(*kind, "lib" | "bin")
+        })
+        .ok_or(error(ReadErrorKind::NotAHeader))?;
+    Ok((version, crate_name.to_owned(), kind.to_owned()))
+}
+
 /// The claims declared in one crate, ready to be written as a snapshot.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
@@ -323,8 +532,7 @@ impl Snapshot {
         let mut defaults: Vec<&(String, String)> = self.defaults.iter().collect();
         defaults.sort_unstable();
         let mut text = format!(
-            "# warrant claims v{SNAPSHOT_VERSION}: crate `{crate_name}` ({kind}). \
-             Written by warrant-lint; do not edit.\n"
+            "# warrant claims v{SNAPSHOT_VERSION}: crate `{crate_name}` ({kind}){SNAPSHOT_HEADER_END}\n"
         );
         for (module, claims) in defaults {
             text.push_str(&format!(
@@ -773,5 +981,156 @@ mod tests {
             None,
             "a default's line is not a function's"
         );
+    }
+
+    /// A whole file reads back as what was added: the header's crate and
+    /// kind, the defaults, every line with its claims and marks.
+    #[test]
+    fn a_whole_file_reads_back() {
+        let mut snapshot = Snapshot::new();
+        snapshot.add_default("sim", &claims("pure, deterministic"));
+        snapshot.add_default("sim::render", &claims("pure"));
+        let mut declaration = covered("sim");
+        declaration.set_trait();
+        snapshot.add_marked("Rule::apply", &claims("pure, deterministic"), declaration);
+        let mut stream = covered("sim");
+        stream.add_apart_from("r");
+        stream.add_allowed("warrant_effects");
+        snapshot.add_marked("read_byte", &claims("pure, deterministic"), stream);
+        snapshot.add(
+            "<a::B as a::Src<Item = u8>>::read",
+            &claims("assert(idempotent), effects(fs)"),
+        );
+        let text = snapshot.render("sim", "lib");
+        let file = SnapshotFile::parse(&text).unwrap();
+        assert_eq!(file.version, SNAPSHOT_VERSION);
+        assert_eq!(file.crate_name, "sim");
+        assert_eq!(file.kind, "lib");
+        assert_eq!(
+            file.defaults,
+            [
+                ("sim".to_owned(), claims("pure, deterministic")),
+                ("sim::render".to_owned(), claims("pure")),
+            ]
+        );
+        let mut lines: Vec<(String, String, Marks)> = file
+            .lines
+            .iter()
+            .map(|line| {
+                (
+                    line.path.clone(),
+                    line.claims.to_string(),
+                    line.marks.clone(),
+                )
+            })
+            .collect();
+        lines.sort_unstable();
+        let mut added = snapshot.entries.clone();
+        added.sort_unstable();
+        assert_eq!(lines, added);
+        // Each line prints back as it was written.
+        let printed: Vec<String> = file.lines.iter().map(ToString::to_string).collect();
+        let written: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(printed, written);
+        // The fixture's files read, and a binary's header too.
+        for text in [
+            include_str!("../../fixtures/shop/warrant/app.bin.claims"),
+            include_str!("../../fixtures/shop/warrant/sim.lib.claims"),
+            include_str!("../../fixtures/shop/warrant/store.lib.claims"),
+        ] {
+            let file = SnapshotFile::parse(text).unwrap();
+            assert_eq!(
+                file.lines.len(),
+                text.lines().count() - 1 - file.defaults.len()
+            );
+        }
+        let app = SnapshotFile::parse(&Snapshot::new().render("app", "bin")).unwrap();
+        assert_eq!((app.crate_name.as_str(), app.kind.as_str()), ("app", "bin"));
+        assert!(app.defaults.is_empty() && app.lines.is_empty());
+    }
+
+    /// The format before this one reads, as long as it has no `trait` mark,
+    /// which it can't have.
+    #[test]
+    fn a_v5_file_reads_without_trait_marks() {
+        let v5 = "# warrant claims v5: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+                  # default `store::fixed` = pure\n\
+                  orders::Notifier::notify = effects(network)\n\
+                  fixed::f = pure  # default `store::fixed`\n";
+        let file = SnapshotFile::parse(v5).unwrap();
+        assert_eq!(file.version, 5);
+        assert_eq!(file.lines.len(), 2);
+        assert!(file.lines.iter().all(|line| !line.marks.is_trait()));
+        let marked = v5.replace("effects(network)\n", "effects(network)  # trait\n");
+        assert_eq!(
+            SnapshotFile::parse(&marked),
+            Err(ReadError {
+                line: 3,
+                kind: ReadErrorKind::TraitMarkInV5
+            })
+        );
+    }
+
+    /// What does not read, and the line it is reported on.
+    #[test]
+    fn what_does_not_read() {
+        let header = Snapshot::new().render("store", "lib");
+        let kind = |text: &str| {
+            let error = SnapshotFile::parse(text).unwrap_err();
+            (error.line, error.kind)
+        };
+        assert_eq!(kind(""), (1, ReadErrorKind::Empty));
+        for bad in [
+            "f = pure\n",
+            "# warrant claims: crate `store` (lib). Written by warrant-lint; do not edit.\n",
+            "# warrant claims vx: crate `store` (lib). Written by warrant-lint; do not edit.\n",
+            "# warrant claims v6: crate `store` (lib).\n",
+            "# warrant claims v6: crate `store` (rlib). Written by warrant-lint; do not edit.\n",
+            "# warrant claims v6: crate `` (lib). Written by warrant-lint; do not edit.\n",
+            "# warrant claims v6: crate store (lib). Written by warrant-lint; do not edit.\n",
+        ] {
+            assert_eq!(kind(bad), (1, ReadErrorKind::NotAHeader), "{bad}");
+        }
+        let versioned = |version: u32| header.replacen("v6", &format!("v{version}"), 1);
+        assert_eq!(kind(&versioned(4)), (1, ReadErrorKind::Version(4)));
+        assert_eq!(kind(&versioned(7)), (1, ReadErrorKind::Version(7)));
+        assert_eq!(
+            SnapshotFile::parse(&versioned(7)).unwrap_err().to_string(),
+            "line 1: the snapshot is format v7, newer than this reader (v5 to v6 are read); \
+             update cargo-warrant"
+        );
+        for bad in [
+            "# default sim = pure",
+            "# default `sim`= pure",
+            "# default `` = pure",
+            "# a comment",
+        ] {
+            assert_eq!(
+                kind(&format!("{header}{bad}\n")),
+                (2, ReadErrorKind::NotADefault),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            kind(&format!(
+                "{header}# default `sim` = pure\n# default `sim` = effects(fs)\n"
+            )),
+            (3, ReadErrorKind::DefaultGivenTwice("sim".to_owned()))
+        );
+        for bad in ["f", "f =pure", " = pure", "f = pure  # fails", ""] {
+            assert_eq!(
+                kind(&format!("{header}a = pure\n{bad}\n")),
+                (3, ReadErrorKind::NotAFunction),
+                "{bad:?}"
+            );
+        }
+        assert!(matches!(
+            kind(&format!("{header}f = pure, effects(fs)\n")),
+            (2, ReadErrorKind::Claims(_))
+        ));
+        assert!(matches!(
+            kind(&format!("{header}# default `sim` = effects(disk)\n")),
+            (2, ReadErrorKind::Claims(_))
+        ));
     }
 }
