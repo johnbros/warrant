@@ -233,13 +233,27 @@ fn isqrt_method(x: i64) -> i64 {
     x.isqrt()
 }
 // Constant bounds that break `clamp`'s precondition, or a bound that is
-// not a constant, keep its `may_panic`.
+// not a constant, keep its `may_panic`, and the note says which. So do
+// constant expressions that are reversed or fail to evaluate (#27).
+const ONE: i64 = 1 << 16;
+const END: i64 = 40;
+
 #[warrant(pure)]
 fn clamp_reversed(x: i64, f: f64, lo: f64) -> f64 {
     let n = x.clamp(10, -10);
     let nan = f.clamp(f64::NAN, 1.0);
     let open = f.clamp(lo, 1.0);
     n as f64 + nan + open
+}
+
+// rustc rejects the division by zero itself, unless allowed.
+#[allow(unconditional_panic)]
+#[warrant(pure)]
+fn clamp_expressions(v: i64, hi: i64) -> i64 {
+    let runtime = v.clamp(0, hi);
+    let reversed = v.clamp(4 * ONE, -4 * ONE);
+    let by_zero = v.clamp(0, ONE / (END - 40));
+    runtime + reversed + by_zero
 }
 
 // Nor does a trait's entry drop a type's effect, or the type's `"::*"` the
@@ -252,6 +266,7 @@ fn every_other_argument(step: usize) -> Vec<String> {
 
 fn main() {
     let _ = clamp_reversed(1, 0.5, 0.0);
+    let _ = clamp_expressions(1, 2);
     let _ = clamp_method(1, 0, 2);
     let _ = clamp_trait(1, 0, 2);
     let _ = isqrt_method(4);

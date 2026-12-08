@@ -311,8 +311,11 @@ fn give_to_root(file: &std::fs::File) -> std::io::Result<()> {
 // the one "precondition known to hold" case. On integers it is then `pure,
 // deterministic`; on floats `pure`, and `deterministic` too when neither
 // bound is zero (std: only a zero result among zeros of both signs may
-// differ). Bounds may be literals, negated literals or constants.
+// differ). Bounds may be any constant expression rustc can evaluate (#27):
+// literals, constants, and operators and casts on them.
 const PERCENT: u32 = 100;
+const ONE: i64 = 1 << 16;
+const END: i64 = 40;
 
 #[warrant(pure, deterministic)]
 fn clamped(x: i64, n: u32, b: u8, f: f64, g: f32) -> f64 {
@@ -325,6 +328,15 @@ fn clamped(x: i64, n: u32, b: u8, f: f64, g: f32) -> f64 {
 #[warrant(pure)]
 fn clamped_to_zero(f: f64) -> f64 {
     f.clamp(0.0, 1.0)
+}
+
+// The cases from #27, fixed-point code's usual bounds.
+#[warrant(pure, deterministic)]
+fn clamped_by_expressions(v: i64, f: f64) -> f64 {
+    let a = v.clamp(0, ONE / 2) + v.clamp(-4 * ONE, 4 * ONE) + v.clamp(0, END << 16);
+    let b = v.clamp(i32::MIN as i64, i32::MAX as i64) + v.clamp(-ONE, !0 & ONE);
+    let c = f.clamp(-(ONE as f64) / 2.0, END as f64 * 0.5);
+    (a + b) as f64 + c
 }
 
 // `write!` into a `&mut [u8]` or a `Cursor` (#22): `pure`, but not
@@ -340,7 +352,7 @@ fn formats_in_memory(n: u32) -> Vec<u8> {
 }
 
 fn main() {
-    let _ = clamped(1, 2, 3, 0.5, 0.5) + clamped_to_zero(0.5);
+    let _ = clamped(1, 2, 3, 0.5, 0.5) + clamped_to_zero(0.5) + clamped_by_expressions(1, 0.5);
     let _ = formats_in_memory(1);
     let items = vec![Item {
         name: " A ".into(),

@@ -59,6 +59,7 @@
 #![warn(unused_extern_crates)]
 
 extern crate rustc_ast;
+extern crate rustc_const_eval;
 extern crate rustc_errors;
 extern crate rustc_hir;
 extern crate rustc_lint;
@@ -69,6 +70,7 @@ extern crate rustc_span;
 extern crate rustc_structures;
 
 mod config;
+mod eval;
 mod paths;
 mod snapshot;
 mod workspace;
@@ -2826,84 +2828,66 @@ fn crate_modules(tcx: TyCtxt<'_>, krate: &str, bin: bool) -> Vec<String> {
     modules
 }
 
-/// A number written as a constant in the code: a literal, a negated one, or
-/// a `const` item or associated constant (`u8::MAX`), evaluated.
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
-enum Constant {
-    Signed(i128),
-    Unsigned(u128),
-    Float(f64),
-}
-
-/// The value of `expr` if it is a constant number of a primitive type
-/// (see [`Constant`]); `None` for anything else.
-fn constant<'tcx>(cx: &LateContext<'tcx>, expr: &Expr<'tcx>) -> Option<Constant> {
-    let tcx = cx.tcx;
-    let ty = cx.typeck_results().expr_ty(expr);
-    match expr.kind {
-        ExprKind::Lit(lit) => match lit.node {
-            rustc_ast::LitKind::Int(value, _) => match ty.kind() {
-                ty::Int(_) => i128::try_from(value.get()).ok().map(Constant::Signed),
-                ty::Uint(_) => Some(Constant::Unsigned(value.get())),
-                _ => None,
-            },
-            rustc_ast::LitKind::Float(symbol, _) => symbol
-                .as_str()
-                .replace('_', "")
-                .parse::<f64>()
-                .ok()
-                .map(Constant::Float),
-            _ => None,
-        },
-        ExprKind::Unary(UnOp::Neg, inner) => match constant(cx, inner)? {
-            Constant::Signed(value) => value.checked_neg().map(Constant::Signed),
-            Constant::Float(value) => Some(Constant::Float(-value)),
-            Constant::Unsigned(_) => None,
-        },
-        ExprKind::Path(ref qpath) => {
-            let Res::Def(DefKind::Const | DefKind::AssocConst, def_id) =
-                cx.qpath_res(qpath, expr.hir_id)
-            else {
-                return None;
-            };
-            if tcx.generics_of(def_id).count() != 0 {
-                return None;
-            }
-            let value = tcx.const_eval_poly(def_id).ok()?;
-            let mir::ConstValue::Scalar(mir::interpret::Scalar::Int(int)) = value else {
-                return None;
-            };
-            match *ty.kind() {
-                ty::Int(_) => Some(Constant::Signed(int.to_int(int.size()))),
-                ty::Uint(_) => Some(Constant::Unsigned(int.to_uint(int.size()))),
-                ty::Float(ty::FloatTy::F64) => Some(Constant::Float(f64::from_bits(int.to_u64()))),
-                ty::Float(ty::FloatTy::F32) => {
-                    Some(Constant::Float(f64::from(f32::from_bits(int.to_u32()))))
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-/// The one "precondition known to hold" case (#22 gaps follow-up,
-/// provisional): `clamp` with bounds written as constants. `f32::clamp`
-/// and `f64::clamp` panic only if `min > max` or a bound is NaN, and
-/// `Ord::clamp` only if `min > max`; with constant bounds that rule that out,
-/// the call can't panic, so `may_panic` is taken from `callee`'s claims.
-/// A float `clamp` is also `deterministic` when neither bound is zero: std
-/// says its only nondeterminism is the sign of a zero result when the
-/// inputs hold zeros of both signs, which takes a zero bound; the payload of
-/// a NaN it returns is the known hole every float operation has. Only
-/// `Ord::clamp` on integers is covered, whose `Ord` is std's.
+/// The "precondition known to hold" hook (#22 gaps follow-up, #27,
+/// provisional): std functions whose only panic is a precondition on their
+/// arguments, called with constant arguments that rule it out. The call
+/// then can't panic, so `may_panic` is taken from `callee`'s claims. The
+/// arguments are evaluated by rustc's const evaluator (see [`eval`]), so
+/// `ONE / 2` and `i32::MIN as i64` count, not only a literal or a `const`
+/// item.
 ///
-/// Returns a note saying so, for diagnostics about the call, if it applies.
+/// - `f32::clamp` and `f64::clamp` panic only if `min > max` or a bound is
+///   NaN, and `Ord::clamp` only if `min > max`. Only `Ord::clamp` on
+///   integers is covered, whose `Ord` is std's. A float `clamp` is also
+///   `deterministic` when neither bound is zero: std says its only
+///   nondeterminism is the sign of a zero result when the inputs hold zeros
+///   of both signs, which takes a zero bound; the payload of a NaN it
+///   returns is the known hole every float operation has.
+///
+/// Returns a note for diagnostics about the call: that the precondition
+/// holds, or, when the call keeps `may_panic`, which arguments would have
+/// been accepted and why these were not.
 fn precondition_holds<'tcx>(
     cx: &LateContext<'tcx>,
     call: &Call<'tcx>,
     callee: &mut Callee<'_>,
 ) -> Option<String> {
+    let checked = clamp_in_order(cx, call, &callee.name)?;
+    let (claims, _) = callee.claims.as_mut()?;
+    if !claims.effects.contains(&Effect::MayPanic) {
+        return None;
+    }
+    let (note, deterministic) = match checked {
+        Checked::Holds {
+            note,
+            deterministic,
+        } => (note, deterministic),
+        Checked::Fails(note) => return Some(note),
+    };
+    let claims = claims.to_mut();
+    claims.effects.remove(&Effect::MayPanic);
+    if claims.effects.is_empty() {
+        claims.properties.insert(Property::Pure);
+    }
+    if deterministic {
+        claims.properties.insert(Property::Deterministic);
+    }
+    Some(note)
+}
+
+/// What the constant arguments of a call show about its precondition.
+enum Checked {
+    /// It holds: a note saying so, and whether the call is also
+    /// `deterministic`.
+    Holds { note: String, deterministic: bool },
+    /// It is not known to hold: a note saying which arguments are
+    /// accepted, and why these are not.
+    Fails(String),
+}
+
+/// For a `clamp` covered by [`precondition_holds`], whether its bounds are
+/// constants in order; `None` for any other call.
+fn clamp_in_order<'tcx>(cx: &LateContext<'tcx>, call: &Call<'tcx>, name: &str) -> Option<Checked> {
     let tcx = cx.tcx;
     let [_, min, max] = call.arg_exprs[..] else {
         return None;
@@ -2919,45 +2903,44 @@ fn precondition_holds<'tcx>(
     } else {
         return None;
     };
-    let (min, max) = (constant(cx, min)?, constant(cx, max)?);
-    let holds = match (min, max) {
-        (Constant::Float(min), Constant::Float(max)) => {
-            !min.is_nan() && !max.is_nan() && min <= max
-        }
-        (Constant::Signed(min), Constant::Signed(max)) => min <= max,
-        (Constant::Unsigned(min), Constant::Unsigned(max)) => min <= max,
-        _ => false,
+    let (panics, out_of_order) = if float {
+        ("`min > max` or a bound is NaN", "`min > max` or one is NaN")
+    } else {
+        ("`min > max`", "`min > max`")
     };
-    let (claims, _) = callee.claims.as_mut()?;
-    if !holds || !claims.effects.contains(&Effect::MayPanic) {
-        return None;
+    let accepted = format!(
+        "`{name}` panics only if {panics}, so bounds that are constants with `min <= max` are \
+         accepted"
+    );
+    let eval = eval::Evaluator::new(cx);
+    let (Some(min), Some(max)) = (eval.eval(min), eval.eval(max)) else {
+        return Some(Checked::Fails(format!(
+            "{accepted}; these bounds were not both recognised as constant"
+        )));
+    };
+    if eval.le(&min, &max) != Some(true) {
+        return Some(Checked::Fails(format!(
+            "{accepted}; these bounds are constant, but {out_of_order}"
+        )));
     }
-    let claims = claims.to_mut();
-    claims.effects.remove(&Effect::MayPanic);
-    if claims.effects.is_empty() {
-        claims.properties.insert(Property::Pure);
-    }
-    let nonzero = matches!((min, max), (Constant::Float(min), Constant::Float(max)) if min != 0.0 && max != 0.0);
-    let note = if float && nonzero {
-        claims.properties.insert(Property::Deterministic);
+    let nonzero = float && !eval::is_zero_float(&min) && !eval::is_zero_float(&max);
+    let note = if nonzero {
         format!(
-            "`{}` is called with constant bounds that are in order, not NaN and not zero, so it \
-             can't panic, and its result is the same on every run",
-            callee.name
+            "`{name}` is called with constant bounds that are in order, not NaN and not zero, so \
+             it can't panic, and its result is the same on every run"
         )
     } else if float {
         format!(
-            "`{}` is called with constant bounds that are in order and not NaN, so it can't \
-             panic; with a zero bound, the sign of a zero result may differ between runs",
-            callee.name
+            "`{name}` is called with constant bounds that are in order and not NaN, so it can't \
+             panic; with a zero bound, the sign of a zero result may differ between runs"
         )
     } else {
-        format!(
-            "`{}` is called with constant bounds that are in order, so it can't panic",
-            callee.name
-        )
+        format!("`{name}` is called with constant bounds that are in order, so it can't panic")
     };
-    Some(note)
+    Some(Checked::Holds {
+        note,
+        deterministic: nonzero,
+    })
 }
 
 /// The claims a function's body is checked against.

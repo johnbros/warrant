@@ -317,6 +317,7 @@ error: `clamp_method` is declared `pure` but calls `i64::clamp`, which has effec
 LL |     x.clamp(lo, hi)
    |     ^^^^^^^^^^^^^^^
    |
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; these bounds were not both recognised as constant
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `clamp_trait` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
@@ -325,6 +326,7 @@ error: `clamp_trait` is declared `pure` but calls `i64::clamp`, which has effect
 LL |     Ord::clamp(x, lo, hi)
    |     ^^^^^^^^^^^^^^^^^^^^^
    |
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; these bounds were not both recognised as constant
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `isqrt_method` is declared `pure` but calls `i64::isqrt`, which has effect `may_panic`
@@ -336,36 +338,66 @@ LL |     x.isqrt()
    = note: the claims on `i64::isqrt` come from the built-in table: `"i64::isqrt" = "deterministic, effects(may_panic)"`
 
 error: `clamp_reversed` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:239:13
+  --> $DIR/std_fail.rs:243:13
    |
 LL |     let n = x.clamp(10, -10);
    |             ^^^^^^^^^^^^^^^^
    |
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; these bounds are constant, but `min > max`
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `clamp_reversed` is declared `pure` but calls `f64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:240:15
+  --> $DIR/std_fail.rs:244:15
    |
 LL |     let nan = f.clamp(f64::NAN, 1.0);
    |               ^^^^^^^^^^^^^^^^^^^^^^
    |
+   = note: `f64::clamp` panics only if `min > max` or a bound is NaN, so bounds that are constants with `min <= max` are accepted; these bounds are constant, but `min > max` or one is NaN
    = note: the claims on `f64::clamp` come from the built-in table: `"f64::clamp" = "effects(may_panic)"`
 
 error: `clamp_reversed` is declared `pure` but calls `f64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:241:16
+  --> $DIR/std_fail.rs:245:16
    |
 LL |     let open = f.clamp(lo, 1.0);
    |                ^^^^^^^^^^^^^^^^
    |
+   = note: `f64::clamp` panics only if `min > max` or a bound is NaN, so bounds that are constants with `min <= max` are accepted; these bounds were not both recognised as constant
    = note: the claims on `f64::clamp` come from the built-in table: `"f64::clamp" = "effects(may_panic)"`
 
+error: `clamp_expressions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:253:19
+   |
+LL |     let runtime = v.clamp(0, hi);
+   |                   ^^^^^^^^^^^^^^
+   |
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; these bounds were not both recognised as constant
+   = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `clamp_expressions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:254:20
+   |
+LL |     let reversed = v.clamp(4 * ONE, -4 * ONE);
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; these bounds are constant, but `min > max`
+   = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `clamp_expressions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:255:19
+   |
+LL |     let by_zero = v.clamp(0, ONE / (END - 40));
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; these bounds were not both recognised as constant
+   = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
 error: `every_other_argument` calls `std::env::Args::step_by`, which has effect `may_panic` that `every_other_argument` does not declare
-  --> $DIR/std_fail.rs:250:5
+  --> $DIR/std_fail.rs:264:5
    |
 LL |     std::env::args().step_by(step).collect()
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: the claims on `std::env::Args::step_by` combine two entries in the built-in table, `"std::env::*" = "effects(env)"` for its type and `"std::iter::Iterator::step_by" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
-error: aborting due to 38 previous errors; 1 warning emitted
+error: aborting due to 41 previous errors; 1 warning emitted
 

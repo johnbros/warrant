@@ -172,7 +172,7 @@ Provisional (#14, #15).
   - function values (pointers, `dyn Fn`, closures in fields), which are reported as unknown, because the lint does not track what a value can hold;
   - other crates' unannotated impls of a trait with a table entry, which the entry vouches for, because a dependency's bodies are not re-checked (its own build warns);
   - destructors run through a `dyn` made in unclaimed code, inside std through a `&mut` (`vec.clear()`), or in generic code, because the lint can't see the type being dropped there;
-  - preconditions: a callee's `may_panic` stays even when your arguments rule the panic out, because the table states the worst case; `clamp` with constant bounds is the only exception;
+  - preconditions: a callee's `may_panic` stays even when your arguments rule the panic out, because the table states the worst case; `clamp` with bounds that are constant expressions in order (`clamp(0, ONE / 2)`, `clamp(i32::MIN as i64, i32::MAX as i64)`) is the only exception;
   - a `[warrant_lint.default]` module compiled out by `cfg`, which is reported as a typo, because the lint sees only the build it runs in.
 
 ## Using it on your crate
