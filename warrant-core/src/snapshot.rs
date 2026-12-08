@@ -2,7 +2,7 @@
 //! written to a file that is committed with the code (#13, provisional).
 //!
 //! ```text
-//! # warrant claims v4: crate `store` (lib). Written by warrant-lint; do not edit.
+//! # warrant claims v5: crate `store` (lib). Written by warrant-lint; do not edit.
 //! cart::Cart::add = pure
 //! db::export_prices = assert(idempotent), effects(fs)
 //! ```
@@ -11,49 +11,227 @@
 //! first line, one per module, sorted. A function a default covers, with no
 //! `#[warrant]` of its own, has a line like any other, marked with the
 //! default it comes from (#26); one with its own `#[warrant]` (an exception)
-//! has an unmarked line:
+//! has none:
 //!
 //! ```text
-//! # warrant claims v4: crate `sim` (lib). Written by warrant-lint; do not edit.
+//! # warrant claims v5: crate `sim` (lib). Written by warrant-lint; do not edit.
 //! # default `sim` = deterministic, pure
 //! # default `sim::debug` = effects(console)
 //! sim::debug::trace = effects(console)  # default `sim::debug`
+//! sim::io::read_one = deterministic, pure  # default `sim`, apart from `r`
+//! sim::world::apply = pure  # apart from `f`, `g`
 //! sim::world::checksum = pure, assert(deterministic)
-//! sim::world::step = deterministic, pure  # default `sim`
+//! sim::world::step = deterministic, pure  # default `sim`, allow(warrant_effects)
 //! ```
+//!
+//! A line's other marks ([`Marks`]) say where its claims are not the whole
+//! story: they hold only apart from the streams and callbacks the function
+//! is handed (#36), or a finding against them was silenced with `allow` or
+//! `expect` (#41).
 //!
 //! The lint collects the entries and writes the file; this module only says
 //! what the file contains, so the format is testable on stable. The text
 //! depends only on the set of entries: no line numbers, file names, absolute
 //! paths or timestamps, and the order entries are added in does not matter.
 
+use std::collections::BTreeSet;
+use std::fmt;
+
 use crate::Claims;
 
 /// The version in a snapshot's first line. Bump it when the line format
 /// changes in a way a reader could misread. `3` added the lines for
 /// defaults (#23), which a reader of `2` would take for a function's line.
-/// `4` added a line for every function a default covers, marked with
-/// [`SNAPSHOT_DEFAULT_MARKER`] (#26), which a reader of `3` would take for
-/// part of the claims.
-pub const SNAPSHOT_VERSION: u32 = 4;
+/// `4` added a line for every function a default covers, marked with the
+/// default (#26), which a reader of `3` would take for part of the claims.
+/// `5` added the marks after the default's, and marks on lines no default
+/// covers (#36, #41): a reader of `4` would take ``, allow(warrant_effects)``
+/// for part of the default's module, and an unmarked line's
+/// ``  # allow(warrant_effects)`` for part of its claims.
+pub const SNAPSHOT_VERSION: u32 = 5;
 
-/// The separator between a function's path and its claims. Claims never
-/// contain `=`, so a reader splits a line at its last ` = `.
+/// The separator between a function's path and its claims. Claims and marks
+/// never contain `=`, so a reader splits what precedes the marks at its
+/// last ` = `.
 pub const SNAPSHOT_SEPARATOR: &str = " = ";
 
-/// What follows the claims on the line of a function whose claims come from
-/// a default, before the default's module in backticks:
-/// ``sim::step = deterministic, pure  # default `sim` ``. Claims never
-/// contain `#`, so a reader splits what follows the separator at this.
-pub const SNAPSHOT_DEFAULT_MARKER: &str = "  # default ";
+/// What separates a function's claims from its [`Marks`], when it has any:
+/// ``sim::step = deterministic, pure  # default `sim` ``. Neither a path
+/// nor claims contain `#` after a space, so a reader splits a line at its
+/// first occurrence of this.
+pub const SNAPSHOT_MARKS: &str = "  # ";
+
+/// What a function's line says besides its claims, in this order, each
+/// only when it applies, separated by `, `:
+///
+/// - ``default `module` ``: the claims are the default for `module`, the
+///   function having no `#[warrant]` of its own (#26).
+/// - ``apart from `r`, `f` ``: the claims hold apart from these parameters,
+///   in declaration order: streams and callbacks the function is handed,
+///   which its callers answer for where they pass them (#36).
+/// - `allow(lint, ...)`, `expect(lint, ...)`: a finding of these lints
+///   against the claims, in the function's body, was silenced by an `allow`
+///   or an `expect`, so the claims may not hold (#41). Each list is sorted.
+///
+/// Module paths, parameter names and lint names never contain a backtick,
+/// a comma or a parenthesis, so the marks read back unambiguously
+/// ([`Marks::parse`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Marks {
+    default: Option<String>,
+    apart_from: Vec<String>,
+    allowed: BTreeSet<String>,
+    expected: BTreeSet<String>,
+}
+
+impl Marks {
+    /// No marks.
+    pub fn new() -> Marks {
+        Marks::default()
+    }
+
+    /// The claims are the default for `module`.
+    pub fn set_default(&mut self, module: impl Into<String>) {
+        self.default = Some(module.into());
+    }
+
+    /// The claims hold apart from parameter `name`. Parameters are listed in
+    /// the order they are added (the lint adds them in declaration order),
+    /// each once.
+    pub fn add_apart_from(&mut self, name: impl Into<String>) {
+        let name = name.into();
+        if !self.apart_from.contains(&name) {
+            self.apart_from.push(name);
+        }
+    }
+
+    /// A finding of `lint` against the claims was silenced by `allow`.
+    pub fn add_allowed(&mut self, lint: impl Into<String>) {
+        self.allowed.insert(lint.into());
+    }
+
+    /// A finding of `lint` against the claims was silenced by `expect`.
+    pub fn add_expected(&mut self, lint: impl Into<String>) {
+        self.expected.insert(lint.into());
+    }
+
+    /// The module whose default the claims are, if they are one.
+    pub fn default_module(&self) -> Option<&str> {
+        self.default.as_deref()
+    }
+
+    /// The parameters the claims hold apart from, in order.
+    pub fn apart_from(&self) -> &[String] {
+        &self.apart_from
+    }
+
+    /// The lints a finding of which was silenced by `allow`, sorted.
+    pub fn allowed(&self) -> impl Iterator<Item = &str> {
+        self.allowed.iter().map(String::as_str)
+    }
+
+    /// The lints a finding of which was silenced by `expect`, sorted.
+    pub fn expected(&self) -> impl Iterator<Item = &str> {
+        self.expected.iter().map(String::as_str)
+    }
+
+    /// Whether there is nothing to mark.
+    pub fn is_empty(&self) -> bool {
+        self.default.is_none()
+            && self.apart_from.is_empty()
+            && self.allowed.is_empty()
+            && self.expected.is_empty()
+    }
+
+    /// Reads marks as [`Marks`]'s `Display` writes them (what follows
+    /// [`SNAPSHOT_MARKS`] on a line). `None` for anything else: empty text,
+    /// an unknown mark, marks out of order, or lists that are not sorted or
+    /// repeat a name, so each set of marks has exactly one spelling.
+    pub fn parse(text: &str) -> Option<Marks> {
+        let mut marks = Marks::new();
+        let mut rest = text;
+        loop {
+            if let Some(after) = rest.strip_prefix("default `") {
+                let (module, after) = after.split_once('`')?;
+                marks.default = Some(module.to_owned());
+                rest = after;
+            } else if let Some(mut after) = rest.strip_prefix("apart from ") {
+                loop {
+                    let (name, next) = after.strip_prefix('`')?.split_once('`')?;
+                    marks.add_apart_from(name);
+                    match next.strip_prefix(", ") {
+                        Some(next) if next.starts_with('`') => after = next,
+                        _ => {
+                            after = next;
+                            break;
+                        }
+                    }
+                }
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("allow(") {
+                let (lints, after) = after.split_once(')')?;
+                marks.allowed.extend(lints.split(", ").map(str::to_owned));
+                rest = after;
+            } else {
+                let (lints, after) = rest.strip_prefix("expect(")?.split_once(')')?;
+                marks.expected.extend(lints.split(", ").map(str::to_owned));
+                rest = after;
+            }
+            if rest.is_empty() {
+                break;
+            }
+            rest = rest.strip_prefix(", ")?;
+        }
+        let empty_name = marks.default.as_deref() == Some("")
+            || marks.apart_from.iter().any(String::is_empty)
+            || marks.allowed.contains("")
+            || marks.expected.contains("");
+        // Only the canonical spelling reads back.
+        (!marks.is_empty() && !empty_name && marks.to_string() == text).then_some(marks)
+    }
+}
+
+impl fmt::Display for Marks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(module) = &self.default {
+            parts.push(format!("default `{module}`"));
+        }
+        if !self.apart_from.is_empty() {
+            let names: Vec<String> = self.apart_from.iter().map(|n| format!("`{n}`")).collect();
+            parts.push(format!("apart from {}", names.join(", ")));
+        }
+        for (word, lints) in [("allow", &self.allowed), ("expect", &self.expected)] {
+            if !lints.is_empty() {
+                let lints: Vec<&str> = lints.iter().map(String::as_str).collect();
+                parts.push(format!("{word}({})", lints.join(", ")));
+            }
+        }
+        f.write_str(&parts.join(", "))
+    }
+}
+
+/// Splits a function's line back into its path, its claims as written, and
+/// its marks (empty if it has none). `None` for a line that is not one: the
+/// header and the defaults' lines (which start with `#`), or one whose marks
+/// do not read back.
+pub fn parse_snapshot_line(line: &str) -> Option<(&str, &str, Marks)> {
+    if line.starts_with('#') {
+        return None;
+    }
+    let (body, marks) = match line.split_once(SNAPSHOT_MARKS) {
+        Some((body, marks)) => (body, Marks::parse(marks)?),
+        None => (line, Marks::new()),
+    };
+    let (path, claims) = body.rsplit_once(SNAPSHOT_SEPARATOR)?;
+    Some((path, claims, marks))
+}
 
 /// The claims declared in one crate, ready to be written as a snapshot.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
-    /// `(path, claims, default)` for each function, in no particular order;
-    /// `default` is the module of the default its claims come from, if
-    /// they do.
-    entries: Vec<(String, String, Option<String>)>,
+    /// `(path, claims, marks)` for each function, in no particular order.
+    entries: Vec<(String, String, Marks)>,
     /// `(module, claims)` for each default that covers a module of the
     /// crate, in no particular order.
     defaults: Vec<(String, String)>,
@@ -65,22 +243,16 @@ impl Snapshot {
         Snapshot::default()
     }
 
-    /// Records that the function printed as `path` declares `claims`.
+    /// Records that the function printed as `path` declares `claims`, with
+    /// no marks.
     pub fn add(&mut self, path: impl Into<String>, claims: &Claims) {
-        self.entries.push((path.into(), claims.to_string(), None));
+        self.add_marked(path, claims, Marks::new());
     }
 
-    /// Records that the function printed as `path` has no `#[warrant]` of
-    /// its own and is covered by the default for `module`, whose claims are
-    /// `claims`.
-    pub fn add_covered(
-        &mut self,
-        path: impl Into<String>,
-        claims: &Claims,
-        module: impl Into<String>,
-    ) {
-        self.entries
-            .push((path.into(), claims.to_string(), Some(module.into())));
+    /// Records that the function printed as `path` has `claims`, with
+    /// `marks`: the default they come from, if they do, and the rest.
+    pub fn add_marked(&mut self, path: impl Into<String>, claims: &Claims, marks: Marks) {
+        self.entries.push((path.into(), claims.to_string(), marks));
     }
 
     /// Records that functions in `module` (the crate's name first) with no
@@ -115,12 +287,12 @@ impl Snapshot {
     /// The file's text: a header naming the format version, the crate and
     /// what kind of target it is (`lib`, `bin`), then one line per default,
     /// ``# default `module` = claims``, sorted by module, then one line per
-    /// entry, `path = claims`, followed by ``  # default `module` `` for a
-    /// function a default covers, sorted by path (then by claims and
-    /// default, so the order is total even when two paths are the same).
-    /// Ends with a newline.
+    /// entry, `path = claims`, followed by [`SNAPSHOT_MARKS`] and its
+    /// [`Marks`] if it has any, sorted by path (then by claims and marks, so
+    /// the order is total even when two paths are the same). Ends with a
+    /// newline.
     pub fn render(&self, crate_name: &str, kind: &str) -> String {
-        let mut entries: Vec<&(String, String, Option<String>)> = self.entries.iter().collect();
+        let mut entries: Vec<&(String, String, Marks)> = self.entries.iter().collect();
         entries.sort_unstable();
         let mut defaults: Vec<&(String, String)> = self.defaults.iter().collect();
         defaults.sort_unstable();
@@ -133,10 +305,10 @@ impl Snapshot {
                 "# default `{module}`{SNAPSHOT_SEPARATOR}{claims}\n"
             ));
         }
-        for (path, claims, default) in entries {
+        for (path, claims, marks) in entries {
             text.push_str(&format!("{path}{SNAPSHOT_SEPARATOR}{claims}"));
-            if let Some(module) = default {
-                text.push_str(&format!("{SNAPSHOT_DEFAULT_MARKER}`{module}`"));
+            if !marks.is_empty() {
+                text.push_str(&format!("{SNAPSHOT_MARKS}{marks}"));
             }
             text.push('\n');
         }
@@ -150,6 +322,13 @@ mod tests {
 
     fn claims(text: &str) -> Claims {
         Claims::parse(text).unwrap()
+    }
+
+    /// The marks of a function the default for `module` covers.
+    fn covered(module: &str) -> Marks {
+        let mut marks = Marks::new();
+        marks.set_default(module);
+        marks
     }
 
     fn sample() -> Snapshot {
@@ -172,7 +351,7 @@ mod tests {
     fn renders_a_header_then_sorted_lines_in_attribute_syntax() {
         assert_eq!(
             sample().render("store", "lib"),
-            "# warrant claims v4: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v5: crate `store` (lib). Written by warrant-lint; do not edit.\n\
              <cart::Cart as std::default::Default>::default = pure\n\
              cart::Cart::add = pure\n\
              db::export_prices = assert(idempotent), effects(fs)\n\
@@ -201,7 +380,7 @@ mod tests {
         snapshot.add("sim::hash", &claims("assert(deterministic), pure"));
         assert_eq!(
             snapshot.render("sim", "lib"),
-            "# warrant claims v4: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v5: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              sim::hash = pure, assert(deterministic)\n\
              sim::sorted_ids = assert(deterministic), effects(may_panic)\n\
              sim::step = deterministic, pure\n"
@@ -218,18 +397,22 @@ mod tests {
             "sim::world::checksum",
             &claims("pure, assert(deterministic)"),
         );
-        snapshot.add_covered("sim::world::step", &claims("pure, deterministic"), "sim");
-        snapshot.add_covered(
+        snapshot.add_marked(
+            "sim::world::step",
+            &claims("pure, deterministic"),
+            covered("sim"),
+        );
+        snapshot.add_marked(
             "sim::debug::trace",
             &claims("effects(console)"),
-            "sim::debug",
+            covered("sim::debug"),
         );
         snapshot.add_default("sim::debug", &claims("effects(console)"));
         snapshot.add_default("sim", &claims("pure, deterministic"));
         assert!(!snapshot.is_empty());
         assert_eq!(
             snapshot.render("sim", "lib"),
-            "# warrant claims v4: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v5: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              # default `sim` = deterministic, pure\n\
              # default `sim::debug` = effects(console)\n\
              sim::debug::trace = effects(console)  # default `sim::debug`\n\
@@ -241,7 +424,7 @@ mod tests {
         assert!(!only_default.is_empty());
         assert_eq!(
             only_default.render("sim", "lib"),
-            "# warrant claims v4: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v5: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              # default `sim` = deterministic, pure\n"
         );
     }
@@ -263,7 +446,7 @@ mod tests {
     fn empty_snapshot_is_only_the_header() {
         assert_eq!(
             Snapshot::new().render("app", "bin"),
-            "# warrant claims v4: crate `app` (bin). Written by warrant-lint; do not edit.\n"
+            "# warrant claims v5: crate `app` (bin). Written by warrant-lint; do not edit.\n"
         );
     }
 
@@ -311,7 +494,7 @@ mod tests {
         assert_eq!(snapshot.duplicate_paths(), ["outer::inner"]);
         assert_eq!(
             snapshot.render("c", "lib"),
-            "# warrant claims v4: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v5: crate `c` (lib). Written by warrant-lint; do not edit.\n\
              other = pure\n\
              outer::inner = effects(fs)\n\
              outer::inner = pure\n\
@@ -342,7 +525,7 @@ mod tests {
         let text = snapshot.render("store", "lib");
         assert_eq!(
             text,
-            "# warrant claims v4: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v5: crate `store` (lib). Written by warrant-lint; do not edit.\n\
              <std::vec::Vec<units::Qty<_>> as units::Unit>::unit = pure\n\
              <units::Cents as std::convert::From<u32>>::from = pure\n\
              <units::Cents as std::convert::From<u64>>::from = pure\n\
@@ -367,49 +550,172 @@ mod tests {
         }
     }
 
-    /// Splits a function's line back into its path, claims and default,
-    /// as a reader of the file would.
-    fn split(line: &str) -> (&str, &str, Option<&str>) {
-        let (path, rest) = line.rsplit_once(SNAPSHOT_SEPARATOR).unwrap();
-        match rest.split_once(SNAPSHOT_DEFAULT_MARKER) {
-            Some((claims, module)) => {
-                let module = module.strip_prefix('`').unwrap().strip_suffix('`').unwrap();
-                (path, claims, Some(module))
-            }
-            None => (path, rest, None),
-        }
-    }
-
     /// A line marked with a default reads back as exactly what was added,
     /// with a path that has its own ` = ` (an associated type binding).
     #[test]
     fn covered_lines_split_back_exactly() {
         let mut snapshot = Snapshot::new();
         snapshot.add_default("sim", &claims("pure, deterministic"));
-        snapshot.add_covered(
+        snapshot.add_marked(
             "<sim::Walk as std::iter::Iterator>::next",
             &claims("pure, deterministic"),
-            "sim",
+            covered("sim"),
         );
-        snapshot.add_covered(
+        snapshot.add_marked(
             "<sim::Boxed as sim::Source<Item = u8>>::read",
             &claims("effects(console)"),
-            "sim::io",
+            covered("sim::io"),
         );
         snapshot.add("sim::step", &claims("pure"));
+        assert_reads_back(&snapshot);
+    }
+
+    /// Every function's line reads back, with [`parse_snapshot_line`], as exactly
+    /// the entry that was added, and its claims as written; the header and
+    /// the defaults' lines are not functions' lines.
+    fn assert_reads_back(snapshot: &Snapshot) {
         let text = snapshot.render("sim", "lib");
-        let mut lines: Vec<(String, String, Option<String>)> = text
+        let mut lines: Vec<(String, String, Marks)> = text
             .lines()
             .filter(|line| !line.starts_with('#'))
             .map(|line| {
-                let (path, rest, default) = split(line);
+                let (path, rest, marks) =
+                    parse_snapshot_line(line).unwrap_or_else(|| panic!("{line}"));
                 assert_eq!(Claims::parse(rest).unwrap().to_string(), rest, "{line}");
-                (path.to_owned(), rest.to_owned(), default.map(str::to_owned))
+                (path.to_owned(), rest.to_owned(), marks)
             })
             .collect();
         let mut added = snapshot.entries.clone();
         added.sort_unstable();
         lines.sort_unstable();
         assert_eq!(lines, added);
+        assert!(
+            text.lines()
+                .filter(|line| line.starts_with('#'))
+                .all(|line| parse_snapshot_line(line).is_none())
+        );
+    }
+
+    /// The marks of #36 and #41, alone and after a default's, in their fixed
+    /// order: default, the parameters the claims hold apart from (in the
+    /// order given, each once), then `allow(...)` and `expect(...)`, each
+    /// sorted and without repeats.
+    #[test]
+    fn marks_are_written_in_a_fixed_order() {
+        let mut snapshot = Snapshot::new();
+        let mut allowed = covered("wrepro");
+        allowed.add_allowed("warrant_effects");
+        allowed.add_allowed("warrant_effects");
+        snapshot.add_marked("allowed", &claims("pure, deterministic"), allowed);
+        let mut expected = Marks::new();
+        expected.add_expected("warrant_unverified");
+        expected.add_expected("warrant_effects");
+        snapshot.add_marked("f", &claims("pure"), expected);
+        let mut stream = covered("probe");
+        stream.add_apart_from("r");
+        snapshot.add_marked("read_one", &claims("pure, deterministic"), stream);
+        let mut callbacks = Marks::new();
+        callbacks.add_apart_from("f");
+        callbacks.add_apart_from("g");
+        callbacks.add_apart_from("f");
+        snapshot.add_marked("apply", &claims("pure"), callbacks);
+        let mut all = covered("sim");
+        all.add_expected("warrant_deterministic");
+        all.add_allowed("warrant_unknown_callee");
+        all.add_apart_from("out");
+        all.add_allowed("warrant_effects");
+        all.add_apart_from("hook");
+        snapshot.add_marked("sim::everything", &claims("pure"), all);
+        assert_eq!(
+            snapshot.render("c", "lib"),
+            "# warrant claims v5: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+             allowed = deterministic, pure  # default `wrepro`, allow(warrant_effects)\n\
+             apply = pure  # apart from `f`, `g`\n\
+             f = pure  # expect(warrant_effects, warrant_unverified)\n\
+             read_one = deterministic, pure  # default `probe`, apart from `r`\n\
+             sim::everything = pure  # default `sim`, apart from `out`, `hook`, \
+             allow(warrant_effects, warrant_unknown_callee), expect(warrant_deterministic)\n"
+        );
+        assert_reads_back(&snapshot);
+    }
+
+    /// A mark adds to the line it is on and changes nothing else, not even
+    /// the order of lines.
+    #[test]
+    fn a_mark_changes_only_its_own_line() {
+        let before = sample().render("store", "lib");
+        let mut marked = Snapshot::new();
+        for (path, text, _) in &sample().entries {
+            let mut marks = Marks::new();
+            if path == "cart::Cart::add" {
+                marks.add_allowed("warrant_effects");
+            }
+            marked.add_marked(path.clone(), &claims(text), marks);
+        }
+        let after = marked.render("store", "lib");
+        let changed: Vec<(&str, &str)> = before
+            .lines()
+            .zip(after.lines())
+            .filter(|(a, b)| a != b)
+            .collect();
+        assert_eq!(
+            changed,
+            [(
+                "cart::Cart::add = pure",
+                "cart::Cart::add = pure  # allow(warrant_effects)"
+            )]
+        );
+    }
+
+    /// Marks read back only as written: anything else is not a line of the
+    /// format, rather than a guess.
+    #[test]
+    fn only_the_canonical_spelling_of_marks_reads_back() {
+        let mut marks = covered("sim");
+        marks.add_apart_from("r");
+        marks.add_apart_from("f");
+        marks.add_allowed("warrant_effects");
+        marks.add_expected("warrant_unverified");
+        let text = "default `sim`, apart from `r`, `f`, allow(warrant_effects), \
+                    expect(warrant_unverified)";
+        assert_eq!(marks.to_string(), text);
+        assert_eq!(Marks::parse(text), Some(marks.clone()));
+        assert_eq!(marks.default_module(), Some("sim"));
+        assert_eq!(marks.apart_from(), ["r", "f"]);
+        assert_eq!(marks.allowed().collect::<Vec<_>>(), ["warrant_effects"]);
+        assert_eq!(marks.expected().collect::<Vec<_>>(), ["warrant_unverified"]);
+        for bad in [
+            "",
+            "default `sim`,",
+            "default `sim` ",
+            "default sim",
+            "default ``",
+            "fails",
+            "allow()",
+            "allow(warrant_unverified, warrant_effects)",
+            "allow(warrant_effects, warrant_effects)",
+            "allow(warrant_effects), default `sim`",
+            "expect(warrant_effects), allow(warrant_effects)",
+            "apart from `r`, `r`",
+            "apart from `r`,`f`",
+            "allow(warrant_effects), apart from `r`",
+            "default `sim`, default `sim`",
+        ] {
+            assert_eq!(Marks::parse(bad), None, "{bad}");
+        }
+        assert_eq!(parse_snapshot_line("f = pure  # fails"), None);
+        assert_eq!(
+            parse_snapshot_line("<a::B as a::Src<Item = u8>>::read = pure  # apart from `r`"),
+            Some((
+                "<a::B as a::Src<Item = u8>>::read",
+                "pure",
+                Marks::parse("apart from `r`").unwrap()
+            ))
+        );
+        assert_eq!(
+            parse_snapshot_line("# default `sim` = pure"),
+            None,
+            "a default's line is not a function's"
+        );
     }
 }

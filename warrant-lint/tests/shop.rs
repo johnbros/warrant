@@ -18,7 +18,17 @@
 //! turns it on, and the files the lint writes must equal the ones committed
 //! in `fixtures/shop/warrant/`, byte for byte, on both runs. When the lint's
 //! output changes on purpose, the test fails and leaves the new files in
-//! place; review them with `git diff` and commit them.
+//! place; review them with `git diff` and commit them. Findings silenced
+//! with `allow` or `expect` print nothing, and are marked on their
+//! function's line in the snapshot instead (#41): at one call site in an
+//! annotated function (`app`'s `replay`), on an annotated function
+//! (`taxed_note`), on a trait impl method that claims more than its trait
+//! method (`mailer::Pager`'s `notify`), on a function a default covers
+//! (`sim::tick`), and on one statement in a closure in one
+//! (`sim::sway_all`). A function that calls through a stream or a callback
+//! it is handed names it on its line (#36): `sim::read_byte` and its
+//! callers, `sim::apply_with`, `store::pricing::each_line_price`; a
+//! `Formatter` or `Hasher` is not named (`sim::Score`'s impls).
 //!
 //! Needs `cargo-dylint` and `dylint-link` on `PATH`.
 
@@ -108,7 +118,7 @@ const EXPECTED: &[&str] = &[
     "error [warrant_unverified] app/src/receipt.rs:60:5: \
      `receipt::receipt_tax` is declared `pure` but calls `store::pricing::sales_tax`, \
      which has no `#[warrant]` claim or table entry",
-    "warning [warrant_unknown_callee] app/src/main.rs:60:13: \
+    "warning [warrant_unknown_callee] app/src/main.rs:61:13: \
      `quote_with_tax` calls `store::pricing::sales_tax`, which has no `#[warrant]` claim \
      or table entry, so the claim `effects(db_read)` on `quote_with_tax` is not fully \
      checked",
@@ -122,7 +132,7 @@ const EXPECTED: &[&str] = &[
     // whose `idempotent` is asserted: the marker's `asserted=` part is read
     // from `store`'s metadata, and `export_prices`'s own call to
     // `std::fs::write` is not reported in `store`.)
-    "error [warrant_idempotent] app/src/main.rs:87:5: \
+    "error [warrant_idempotent] app/src/main.rs:88:5: \
      `retry_checkout` is declared `idempotent` but calls `store::db::save_order`, \
      which is not",
     // (`receipt::heading_text`, declared `pure`, passes: it calls a method
@@ -135,7 +145,7 @@ const EXPECTED: &[&str] = &[
     // what it passes: a closure is checked where it is written
     // (`lines_sum` passes), a named function as if called where it is
     // passed. This does not depend on seeing `each_line_price`'s body.
-    "error [warrant_effects] app/src/main.rs:116:37: \
+    "error [warrant_effects] app/src/main.rs:117:37: \
      `audit_lines` is declared `pure` but calls `audit::append`, which has effect `fs`",
     // A default key naming no crate of the workspace or its dependencies,
     // reported once, at the end of the build of `app`, the first crate by

@@ -2,8 +2,10 @@
 //! the crate being checked, one sorted line per function, in a file
 //! committed with the code, after the defaults that cover the crate's
 //! modules (#23). A function a default covers has a line too, marked with
-//! that default (#26). What the file says is `warrant-core`'s [`Snapshot`];
-//! this module collects the entries and writes the file.
+//! that default (#26). A line also notes findings against its claims that
+//! were silenced (#41), and the parameters its claims hold apart from (#36).
+//! What the file says is `warrant-core`'s [`Snapshot`]; this module collects
+//! the entries and writes the file.
 //!
 //! Off unless `dylint.toml` sets `[warrant_lint] snapshot = "dir"`. Each
 //! crate gets its own file, `<dir>/<crate>.<lib|bin>.claims`, written whole
@@ -22,20 +24,21 @@ use rustc_middle::ty::{
     self, GenericArg, GenericArgKind, Ty, TyCtxt, TypeFoldable, TypeFolder, TypeSuperFoldable,
 };
 use rustc_structures::CrateType;
-use warrant_core::{Defaults, Entry, Snapshot};
+use warrant_core::{Defaults, Entry, Marks, Snapshot};
 
 use crate::claims_of;
 use crate::config::Origin;
 
 /// Writes the snapshot for the crate being checked into `dir`, relative to
 /// the workspace root. `covered` gives the default that covers a function
-/// with no `#[warrant]` of its own, if one does. Problems are reported as
-/// errors.
+/// with no `#[warrant]` of its own, if one does; `noted` adds the rest of a
+/// function's marks. Problems are reported as errors.
 pub fn write<'a>(
     cx: &LateContext<'_>,
     dir: &str,
     defaults: &Defaults<Origin>,
     covered: impl Fn(DefId) -> Option<&'a Entry<Origin>>,
+    noted: impl Fn(DefId, &mut Marks),
 ) {
     let tcx = cx.tcx;
     let sess = tcx.sess;
@@ -62,15 +65,19 @@ pub fn write<'a>(
         if !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) {
             continue;
         }
-        if let Some(claims) = claims_of(cx, def_id) {
-            snapshot.add(snapshot_path(tcx, def_id), &claims);
-        } else if let Some(entry) = covered(def_id) {
-            snapshot.add_covered(
-                snapshot_path(tcx, def_id),
-                &entry.claims,
-                entry.pattern.as_str(),
-            );
-        }
+        let mut marks = Marks::new();
+        let claims = match claims_of(cx, def_id) {
+            Some(claims) => claims,
+            None => match covered(def_id) {
+                Some(entry) => {
+                    marks.set_default(entry.pattern.as_str());
+                    entry.claims.clone()
+                }
+                None => continue,
+            },
+        };
+        noted(def_id, &mut marks);
+        snapshot.add_marked(snapshot_path(tcx, def_id), &claims, marks);
     }
     for path in snapshot.duplicate_paths() {
         tcx.dcx().warn(format!(

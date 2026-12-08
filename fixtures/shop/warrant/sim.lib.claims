@@ -1,9 +1,17 @@
-# warrant claims v4: crate `sim` (lib). Written by warrant-lint; do not edit.
+# warrant claims v5: crate `sim` (lib). Written by warrant-lint; do not edit.
 # default `sim` = deterministic, pure
 # default `sim::render` = pure
 # default `sim::rendr` = pure
+<Score as std::fmt::Display>::fmt = deterministic, pure  # default `sim`
+<Score as std::hash::Hash>::hash = deterministic, pure  # default `sim`
 Rule::apply = deterministic, pure  # default `sim`
 advance = deterministic, pure  # default `sim`
+apply_with = deterministic, pure  # default `sim`, apart from `rule`, `settle`
+read_boxed = deterministic, pure  # default `sim`, apart from `input`
+read_byte = deterministic, pure  # default `sim`, apart from `r`
+read_pos = deterministic, pure  # default `sim`, apart from `source`
 render::sway = pure  # default `sim::render`
 step = deterministic, pure  # default `sim`
+sway_all = deterministic, pure  # default `sim`, expect(warrant_deterministic)
+tick = deterministic, pure  # default `sim`, allow(warrant_effects)
 trace = effects(console)

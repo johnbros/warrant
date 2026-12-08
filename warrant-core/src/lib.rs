@@ -26,7 +26,9 @@ use std::fmt;
 
 pub use defaults::{DefaultError, DefaultErrorKind, Defaults};
 pub use grammar::{ClaimsBuilder, SyntaxError};
-pub use snapshot::{SNAPSHOT_DEFAULT_MARKER, SNAPSHOT_SEPARATOR, SNAPSHOT_VERSION, Snapshot};
+pub use snapshot::{
+    Marks, SNAPSHOT_MARKS, SNAPSHOT_SEPARATOR, SNAPSHOT_VERSION, Snapshot, parse_snapshot_line,
+};
 pub use table::{Entry, EntryError, EntryErrorKind, Found, Pattern, PatternError, Table};
 
 /// Something a function does besides returning a value.
