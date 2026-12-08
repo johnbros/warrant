@@ -267,7 +267,7 @@ Functions in other crates can't carry your `#[warrant]` attributes. Declare thei
 - A trait method called on a type from another crate has two keys, the type's (`i64::clamp`) and the trait's (`std::cmp::Ord::clamp`). An exact entry for the type's key decides alone. Otherwise the call keeps to every entry that matches: it has the effects of each and only the properties all of them give. So `"i64::*" = "pure, deterministic"` does not hide `Ord::clamp`'s `may_panic`, and a trait's entry does not hide a type's `effects(env)`. To give one method on one type its own claims, write its exact type-qualified key.
 - Your entries are layered over the built-in table. An entry with the same key replaces the built-in one; above, `HashMap::new` fills a gap the built-in table leaves on purpose, and `std::fs::read_to_string` replaces the claim it would get from the built-in `"std::fs::*" = "effects(fs)"`.
 - Write paths the way the unknown-callee diagnostic prints them: public paths without generic arguments (`std::vec::Vec::new`, not `alloc::vec::Vec::<T>::new`), trait methods under the trait (`std::clone::Clone::clone`), methods on primitives under the primitive (`str::trim`).
-- `#[warrant]` on the function itself always wins, and the table does not apply to functions you wrote in the crate being checked: annotate them instead (an entry that matches one is ignored, and the unknown-callee error says so). The one exception (provisional, #22): a function a macro from *another* crate generated in yours (a derive's or attribute macro's accessor methods), which can't carry a `#[warrant]`, may be given claims by an entry keyed with your crate's name, `"app::receipt::Heading::label" = "pure"`, as the diagnostic prints it. Such an entry is an unchecked assertion about generated code. Your other crates in the same workspace count as "other crates".
+- `#[warrant]` on the function itself always wins, and the table does not apply to functions you wrote in the crate being checked: annotate them instead (an entry that matches one is ignored, and the unknown-callee error says so). The one exception (provisional, #22): a function a macro from *another* crate generated in yours (a derive's or attribute macro's accessor methods), which can't carry a `#[warrant]`, may be given claims by an entry keyed with your crate's name, `"app::receipt::Heading::label" = "pure"`, as the diagnostic prints it. Such an entry is an unchecked assertion about generated code. Your other crates in the same workspace count as "other crates". A function of your workspace that an entry covers, generated in the crate or called from another, gets a line in the [snapshot](#a-snapshot-of-every-claim), marked `table` (#52).
 - A malformed entry is a compile error that names it.
 - An entry is never checked against the code it describes, so every entry is asserted already: write `idempotent`, not `assert(idempotent)`, which is rejected (likewise `deterministic`).
 - A `pure` entry does not make a function `deterministic`; say both: `"fixed::*" = "pure, deterministic"`.
@@ -289,16 +289,17 @@ A claim that gets wider (`pure` becoming `effects(fs, network)`, `idempotent` be
 snapshot = "warrant"   # a directory, relative to the workspace root
 ```
 
-Each run of `cargo dylint` then writes one file per crate, `warrant/<crate>.lib.claims` or `warrant/<crate>.bin.claims`, listing every function in that crate with a `#[warrant]` or a default claim (private ones, trait methods and impl methods included), one line each, sorted, in the attribute's own syntax. Commit the files like `Cargo.lock`:
+Each run of `cargo dylint` then writes one file per crate, `warrant/<crate>.lib.claims` or `warrant/<crate>.bin.claims`, listing every function in that crate with a `#[warrant]`, a default claim or a claims-table entry (private ones, trait methods and impl methods included), one line each, sorted, in the attribute's own syntax. Commit the files like `Cargo.lock`:
 
 ```text
-# warrant claims v6: crate `store` (lib). Written by warrant-lint; do not edit.
+# warrant claims v7: crate `store` (lib). Written by warrant-lint; do not edit.
 <cart::Cart as std::default::Default>::default = pure
 <units::Cents as std::convert::From<u32>>::from = deterministic, pure
 <units::Prices as std::iter::Iterator>::next = deterministic, pure
 cart::Cart::add = pure
 db::export_prices = assert(idempotent), effects(fs)
 db::set_price = idempotent, effects(db_write)
+legacy::sku = effects(db_read)  # table
 orders::Notifier::notify = effects(network)  # trait
 units::Prices::over = deterministic, pure
 units::Qty::<u8>::small = deterministic, pure
@@ -311,7 +312,7 @@ In CI, check that the committed snapshot is current with [`cargo warrant check`]
 A crate covered by a [default](#a-default-claim-for-a-whole-crate-or-module) lists it after the first line, and every function the default covers has a line like any other, sorted with the rest, ending in ``  # default `module` `` to name the default its claims come from (#26). A function with its own `#[warrant]` (an exception) has a line without the default mark. Functions a default does not cover (derived trait impls, impl methods held to their trait method's `#[warrant]`) have no line, as before (but see silenced findings, below):
 
 ```text
-# warrant claims v6: crate `sim` (lib). Written by warrant-lint; do not edit.
+# warrant claims v7: crate `sim` (lib). Written by warrant-lint; do not edit.
 # default `sim` = deterministic, pure
 # default `sim::render` = pure
 Rule::apply = deterministic, pure  # trait, default `sim`
@@ -333,7 +334,9 @@ A function that calls through a stream or a callback it is handed (above, *I/O s
 
 A trait method's declaration is marked `trait` (#48), ``orders::Notifier::notify = effects(network)  # trait``: its claims are both what callers through the trait may rely on and what every impl must keep to, so a [contract diff](#contract-diff) reads a change to them in both directions. An impl's own line (`<mailer::Pager as store::orders::Notifier>::notify`) is not marked.
 
-A line's marks follow two spaces and `#`, separated by `, `, in a fixed order: `trait`, then ``default `module` ``, then ``apart from `name`, ... ``, then `allow(...)`, then `expect(...)`, each list of lints sorted. To read a line back, split it at the first `  # `, then split what precedes that at its last ` = `. The format went from `v2` to `v3` when default lines were added (#23), from `v3` to `v4` when covered functions got lines (#26), to `v5` when lines got marks besides the default (#36, #41), and to `v6` with the `trait` mark (#48); each time every file's first line changed once, and the lint rewrites an old file the next time it checks the crate.
+A function with no `#[warrant]` and no default whose claims come from a [claims-table entry](#declaring-effects-for-code-you-dont-own) that names it has a line marked `table` (#52): ``legacy::sku = effects(db_read)  # table``, ``receipt::Heading::label = pure  # table``. Callers are checked against the entry, but nothing checks the function's body against it, and the mark says so; without the line, a change to the entry in `dylint.toml` would show nowhere in the snapshot. That is a function a macro from another crate generated in yours, or a function of a library crate that your other crates can call (`legacy::sku` is public; `fixtures/shop`'s private `legacy::width`, which the same `"store::legacy::*"` entry matches, gets no line, since nothing outside `store` can call it, and inside `store` the table does not apply). Trait impl methods get no `table` line, since their calls are keyed by the trait method, and neither do functions of std or your dependencies: their entries are reviewed in `dylint.toml` itself.
+
+A line's marks follow two spaces and `#`, separated by `, `, in a fixed order: `trait`, then where the claims come from, `table` or ``default `module` `` (never both), then ``apart from `name`, ... ``, then `allow(...)`, then `expect(...)`, each list of lints sorted. To read a line back, split it at the first `  # `, then split what precedes that at its last ` = `. The format went from `v2` to `v3` when default lines were added (#23), from `v3` to `v4` when covered functions got lines (#26), to `v5` when lines got marks besides the default (#36, #41), to `v6` with the `trait` mark (#48), and to `v7` with the `table` lines (#52); each time every file's first line changed once, and the lint rewrites an old file the next time it checks the crate.
 
 Known limits: cargo does not recheck a crate that has not changed, so `cargo dylint` rewrites a deleted or hand-edited snapshot file only the next time that crate is checked (`touch` a source file, or start clean), and a crate removed from the workspace leaves its file behind (`cargo warrant check` reports all three); the snapshot reflects the features and targets `cargo dylint` checked (`--tests` builds are skipped, so claims in `#[cfg(test)]` code are not listed); two binaries with the same name in different packages would share one file. If two functions in one crate print the same path (two `fn inner` in different blocks of one function, or two impls that differ only in lifetimes, such as `impl Tr for fn(&u8)` beside `impl<'a> Tr for fn(&'a u8)`), both lines are written and the lint warns that they can't be told apart.
 
@@ -370,11 +373,13 @@ store (lib)
 - **voided**: callers that rely on the claim break. An effect added, a property removed (`pure` and `deterministic` each imply `idempotent`, so `idempotent, effects(fs)` becoming `pure` removes nothing), a lint newly silenced with `allow` or `expect`, a parameter added to `apart from`, a default removed, or lines that can't be told apart. A trait method's declaration (marked `trait`) is voided both ways: widening it breaks callers through the trait, narrowing it breaks implementors.
 - **warrant weakened**: a property went from checked to asserted. Callers see the same claim, but nothing proves it any more.
 - **strengthened**: the reverse of a voiding change, or a property going from asserted to checked.
-- **coverage**: a line, a default or a crate's file added or removed, a covered function turned exception or the reverse.
+- **coverage**: a line, a default or a crate's file added or removed, a covered function turned exception or the reverse, or claims that came from a claims-table entry now coming from somewhere else, or the reverse.
+
+A line marked `table` is compared like any other, so widening an entry in `dylint.toml` (`"store::legacy::*" = "effects(db_read, network)"`) voids the lines it gives claims to.
 
 Each changed line is listed once, under the most severe class among its changes, with one indented line per change. A changed default is listed once, with how many functions carry it; its covered lines are not listed again unless they changed otherwise. The same path at both revisions is the same function, and a rename is a removed line and an added one. The output depends only on the files compared.
 
-Run it anywhere in the workspace. It reads each revision's files with `git`, from the directory that revision's own `dylint.toml` names (`--dir` overrides it), and builds nothing, so it needs neither the nightly nor `cargo dylint`; the working tree's files are as fresh as your last `cargo dylint` run. It reads the current snapshot format and the one before it (v5, from before the `trait` mark), so a diff across the bump reports nothing. The exit status is 0 when nothing is voided, 1 when something is, and 2 when the diff could not be made (a bad revision, a file it can't read), so it can gate a merge; a deliberate widening is accepted by the reviewer who lets it through.
+Run it anywhere in the workspace. It reads each revision's files with `git`, from the directory that revision's own `dylint.toml` names (`--dir` overrides it), and builds nothing, so it needs neither the nightly nor `cargo dylint`; the working tree's files are as fresh as your last `cargo dylint` run. It reads the current snapshot format and the two before it: v5, from before the `trait` mark, so a diff across that bump reports nothing, and v6, from before the `table` lines, which a diff against v7 lists as added, with a note saying why. The exit status is 0 when nothing is voided, 1 when something is, and 2 when the diff could not be made (a bad revision, a file it can't read), so it can gate a merge; a deliberate widening is accepted by the reviewer who lets it through.
 
 ### Who a voided claim affects
 
@@ -403,7 +408,7 @@ store (lib)
 
 - **propagated**: the caller's own claim is voided in the same diff; its consumers are listed under its own line.
 - **absorbed**: its claims already cover the callee's new ones, so its own callers are unaffected.
-- **asserted**: it asserts a property the callee no longer has (`assert(idempotent)` over a callee that now writes), so the lint passes it and the assertion is now in doubt. Only the diff shows these.
+- **asserted**: it asserts a property the callee no longer has (`assert(idempotent)` over a callee that now writes), so the lint passes it and the assertion is now in doubt. Only the diff shows these. A caller whose claims come from a claims-table entry (`# table`) and no longer cover the callee's is listed here too: nothing checks its body.
 - **silenced**: an `allow` or `expect` on it covers the new finding.
 - **breaks**: its claims don't cover the callee's; the lint reports it.
 - **unclaimed**: it claims nothing, so nothing checks what it relies on. Its callers are followed in turn, and shown with the chain that reaches them (`through ...`); the callers of a function with claims are not, since the lint checks them against that function's claims.
