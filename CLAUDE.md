@@ -19,7 +19,7 @@ being asked.
 - `warrant-core/`: claim vocabulary and marker encoding. No dependencies. The
   only place the vocabulary is defined.
 - `warrant-macros/`: the `#[warrant(...)]` attribute. Must build on stable.
-- `cargo-warrant/`: **planned (M2a)**. The CLI, `cargo warrant diff` first.
+- `cargo-warrant/`: the CLI. `cargo warrant diff` (M2a) compares committed snapshots between two revisions; `--consumers` and `check` come in M2b and M2c.
   Stable, no rustc dependency, a member of the root workspace; the parsing
   and diff logic it calls live in `warrant-core`.
 - `warrant-lint/`: the Dylint library. Its own workspace, on the nightly pinned
