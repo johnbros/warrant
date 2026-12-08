@@ -8,7 +8,7 @@ It is very early. The full design, and everything that is still undecided, is in
 
 ## What works today
 
-Milestone 1 is done: **effects within one crate**. You declare what a function does besides returning, and a lint that runs inside the compiler checks every call against it.
+Milestone 1 is done: **effects within one crate**. You declare what a function does besides returning, and a lint that runs inside the compiler checks every call against it. From Milestone 2, [`cargo warrant diff`](#contract-diff) compares the claims of two git revisions and says which ones a change voids.
 
 ```rust
 use warrant_macros::warrant;
@@ -347,18 +347,58 @@ Known limits: cargo does not recheck a crate that has not changed, so a deleted 
 
 [`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, a `deterministic` function called from a `deterministic` one in another crate, an asserted `idempotent` called from another crate, an iterator whose `next` claims `effects(fs)` iterated from another crate, types whose snapshot lines show how paths are printed (a lifetime parameter, generic impls), a `dylint.toml` entry, an entry for a method a proc-macro derive generates in `app` (the `labels` crate), a function passed to another crate's higher-order function, `allow` and `expect` that the snapshot marks, an unknown callee from another crate, which is an error in a `pure` function and a warning in one with only `effects(...)`, a crate (`sim`) checked against a default claim and called from `app`, and its committed claims snapshot in [`fixtures/shop/warrant/`](fixtures/shop/warrant/).
 
+## Contract diff
+
+The snapshot shows every claim change as a changed line, but a reviewer still has to work out what each one means for the code that relies on it. `cargo warrant diff` does that (#48, provisional): it compares the committed snapshot files of two git revisions and sorts each changed line by what it means for callers.
+
+```sh
+cargo install --path cargo-warrant      # from a checkout of this repository
+cargo warrant diff main                 # main against the working tree
+cargo warrant diff main HEAD            # or two revisions
+```
+
+```text
+sim (lib)
+  voided:
+    default `sim` = deterministic, pure -> pure  (11 functions; 1 is a trait method)
+      property removed: deterministic
+store (lib)
+  voided:
+    orders::Notifier::notify = effects(network) -> effects(console, network)  # trait
+      effect added: console (callers through the trait)
+    pricing::quote = effects(db_read) -> effects(db_read, network)
+      effect added: network
+  warrant weakened:
+    db::set_price = idempotent, effects(db_write) -> assert(idempotent), effects(db_write)
+      idempotent: checked -> asserted
+  coverage:
+    added: cart::Cart::clear = pure
+```
+
+- **voided**: callers that rely on the claim break. An effect added, a property removed (`pure` and `deterministic` each imply `idempotent`, so `idempotent, effects(fs)` becoming `pure` removes nothing), a lint newly silenced with `allow` or `expect`, a parameter added to `apart from`, a default removed, or lines that can't be told apart. A trait method's declaration (marked `trait`) is voided both ways: widening it breaks callers through the trait, narrowing it breaks implementors.
+- **warrant weakened**: a property went from checked to asserted. Callers see the same claim, but nothing proves it any more.
+- **strengthened**: the reverse of a voiding change, or a property going from asserted to checked.
+- **coverage**: a line, a default or a crate's file added or removed, a covered function turned exception or the reverse.
+
+Each changed line is listed once, under the most severe class among its changes, with one indented line per change. A changed default is listed once, with how many functions carry it; its covered lines are not listed again unless they changed otherwise. The same path at both revisions is the same function, and a rename is a removed line and an added one. The output depends only on the files compared.
+
+Run it anywhere in the workspace. It reads each revision's files with `git`, from the directory that revision's own `dylint.toml` names (`--dir` overrides it), and builds nothing, so it needs neither the nightly nor `cargo dylint`; the working tree's files are as fresh as your last `cargo dylint` run. It reads the current snapshot format and the one before it (v5, from before the `trait` mark), so a diff across the bump reports nothing. The exit status is 0 when nothing is voided, 1 when something is, and 2 when the diff could not be made (a bad revision, a file it can't read), so it can gate a merge; a deliberate widening is accepted by the reviewer who lets it through.
+
+Which callers a voided claim reaches (`--consumers`) and a check that the committed snapshot is current (`cargo warrant check`) are designed but not built yet ([docs/DESIGN.md](docs/DESIGN.md#milestone-2-contract-diff-design)).
+
 ## Layout
 
 | Crate | Purpose | Toolchain |
 |---|---|---|
-| `warrant-core` | claim vocabulary and grammar, the marker format, claims tables | stable |
+| `warrant-core` | claim vocabulary and grammar, the marker format, claims tables, the snapshot format and the contract diff | stable |
 | `warrant-macros` | the `#[warrant(...)]` attribute | stable |
 | `warrant-lint` | the [Dylint](https://github.com/trailofbits/dylint) library that checks claims | pinned nightly |
+| `cargo-warrant` | the command line, `cargo warrant diff` | stable |
 
 ## Development
 
 ```sh
-# stable crates
+# stable crates, cargo-warrant included
 cargo test
 
 # the lint
@@ -366,12 +406,12 @@ cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
 cd warrant-lint && cargo test
 ```
 
-`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`.
+`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status; it needs `git`.
 
 ## Roadmap
 
 1. **Effects within one crate** (done)
-2. **Contract diff** between two git revisions: which warrants are voided, which consumers are affected (in progress; the design is in [docs/DESIGN.md](docs/DESIGN.md#milestone-2-contract-diff-design))
+2. **Contract diff** between two git revisions: which warrants are voided, which consumers are affected (in progress: [`cargo warrant diff`](#contract-diff) works; consumers and `cargo warrant check` are designed in [docs/DESIGN.md](docs/DESIGN.md#milestone-2-contract-diff-design))
 3. Warrant metadata: proven / tested / monitored / asserted per claim, and the risk map of unwarranted claims
 4. Claims that survive serialization, with runtime validators at trust boundaries
 5. Agents open the follow-up PRs on affected consumers
