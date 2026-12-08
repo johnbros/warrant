@@ -29,3 +29,18 @@ impl Notifier for Pager {
         println!("paged about {item}");
     }
 }
+
+/// Beeps, and prints that it did.
+pub struct Beeper;
+
+impl Notifier for Beeper {
+    /// No `#[warrant]` of its own, so it is held to `Notifier::notify`'s
+    /// `effects(network)`, and the trait method's line in `store`'s snapshot
+    /// stands for it. But it prints, accepted with `allow`, so it gets a line
+    /// of its own with the claims it is held to, marked
+    /// `allow(warrant_effects)` (#45).
+    #[cfg_attr(dylint_lib = "warrant_lint", allow(warrant_effects))]
+    fn notify(&self, item: u32) {
+        println!("beeped about {item}");
+    }
+}

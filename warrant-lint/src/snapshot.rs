@@ -4,6 +4,9 @@
 //! modules (#23). A function a default covers has a line too, marked with
 //! that default (#26). A line also notes findings against its claims that
 //! were silenced (#41), and the parameters its claims hold apart from (#36).
+//! A trait impl method held to its trait method's declared contract has a
+//! line only when it has such a silenced finding, with the claims it is
+//! held to (#45).
 //! What the file says is `warrant-core`'s [`Snapshot`]; this module collects
 //! the entries and writes the file.
 //!
@@ -24,20 +27,23 @@ use rustc_middle::ty::{
     self, GenericArg, GenericArgKind, Ty, TyCtxt, TypeFoldable, TypeFolder, TypeSuperFoldable,
 };
 use rustc_structures::CrateType;
-use warrant_core::{Defaults, Entry, Marks, Snapshot};
+use warrant_core::{Claims, Defaults, Entry, Marks, Snapshot};
 
 use crate::claims_of;
 use crate::config::Origin;
 
 /// Writes the snapshot for the crate being checked into `dir`, relative to
 /// the workspace root. `covered` gives the default that covers a function
-/// with no `#[warrant]` of its own, if one does; `noted` adds the rest of a
-/// function's marks. Problems are reported as errors.
+/// with no `#[warrant]` of its own, if one does; `held_to` the claims a
+/// trait impl method with neither is held to, if its trait method has a
+/// declared contract; `noted` adds the rest of a function's marks. Problems
+/// are reported as errors.
 pub fn write<'a>(
     cx: &LateContext<'_>,
     dir: &str,
     defaults: &Defaults<Origin>,
     covered: impl Fn(DefId) -> Option<&'a Entry<Origin>>,
+    held_to: impl Fn(DefId) -> Option<Claims>,
     noted: impl Fn(DefId, &mut Marks),
 ) {
     let tcx = cx.tcx;
@@ -66,17 +72,25 @@ pub fn write<'a>(
             continue;
         }
         let mut marks = Marks::new();
-        let claims = match claims_of(cx, def_id) {
-            Some(claims) => claims,
-            None => match covered(def_id) {
-                Some(entry) => {
-                    marks.set_default(entry.pattern.as_str());
-                    entry.claims.clone()
-                }
-                None => continue,
-            },
-        };
         noted(def_id, &mut marks);
+        let claims = if let Some(claims) = claims_of(cx, def_id) {
+            claims
+        } else if let Some(entry) = covered(def_id) {
+            marks.set_default(entry.pattern.as_str());
+            entry.claims.clone()
+        } else if marks.allowed().next().is_some() || marks.expected().next().is_some() {
+            // An impl method held to its trait method's declared contract
+            // has no line of its own: the trait method's stands for it. Not
+            // when a finding against that contract in its body was silenced
+            // (#45): then the trait's line would read as holding for every
+            // impl, so this one gets a line with the claims it is held to.
+            match held_to(def_id) {
+                Some(claims) => claims,
+                None => continue,
+            }
+        } else {
+            continue;
+        };
         snapshot.add_marked(snapshot_path(tcx, def_id), &claims, marks);
     }
     for path in snapshot.duplicate_paths() {

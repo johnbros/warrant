@@ -153,6 +153,7 @@ fn main() {
     let _ = receipt::heading_text(&receipt::Heading);
     mailer::Mailer.notify(1);
     mailer::Pager.notify(1);
+    mailer::Beeper.notify(1);
     let _ = history::log_size("orders.log");
     let _ = history::longest_entry("orders.log");
     let _ = history::entry_count("orders.log");
@@ -160,5 +161,6 @@ fn main() {
     game::narrate(1);
     let _ = game::camera(0.5);
     let _ = sim::Rule::apply(&game::Gravity, sim::Pos(1));
+    let _ = sim::Rule::apply(&game::Wind, sim::Pos(1));
     game::position_hash(sim::Pos(1), &mut Default::default());
 }
