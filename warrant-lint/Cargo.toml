@@ -53,6 +53,10 @@ name = "traits_table_fail"
 path = "ui/traits_table_fail.rs"
 
 [[example]]
+name = "traits_table_unclaimed"
+path = "ui/traits_table_unclaimed.rs"
+
+[[example]]
 name = "calls_pass"
 path = "ui/calls_pass.rs"
 

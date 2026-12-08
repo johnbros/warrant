@@ -76,7 +76,7 @@ mod snapshot;
 mod workspace;
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -338,15 +338,21 @@ declare_lint! {
     /// that. An impl without one is checked quietly against the entry. If it
     /// keeps to it, nothing is reported and calls that resolve to it get the
     /// entry's claims. If it does not, this warning is reported once, at the
-    /// impl, and every call with a claim that resolves to the impl, or passes
-    /// its type to generic code that may call it, is reported as a call with
-    /// unknown claims (`warrant_unverified` or `warrant_unknown_callee`).
+    /// impl, and every call with a claim in the same crate that resolves to
+    /// the impl, or passes its type to generic code that may call it, is
+    /// reported as a call with unknown claims (`warrant_unverified` or
+    /// `warrant_unknown_callee`). Crates that depend on this one never check
+    /// its body, and assume the entry's claims for it (#16, #34).
     ///
     /// ### Why is this bad?
     ///
     /// Nothing says what the impl does, and it does more than code calling
-    /// the trait assumes. Code that never claims anything is unaffected, so
-    /// this is a warning, not an error.
+    /// the trait assumes. This warning is the only place that shows: other
+    /// crates with claims that use the type are not told. Code that never
+    /// claims anything is unaffected, so this is a warning, not an error. In
+    /// a crate with no claims of its own whose types no crate with claims
+    /// uses, `#![allow(unknown_lints, warrant_impl_exceeds_default)]` at the
+    /// crate root silences it without a dependency on Warrant.
     ///
     /// ### Example
     ///
@@ -428,6 +434,9 @@ struct Warrant {
     /// value it drops, so that each is reported once per function (see
     /// [`Warrant::check_drop_glue`]). Only looked up, never iterated.
     drops_reported: RefCell<Vec<(DefId, String)>>,
+    /// Whether the crate being checked claims anything (see
+    /// [`Warrant::crate_has_claims`]), worked out when first asked.
+    has_claims: OnceCell<bool>,
 }
 
 /// Registers the lints with rustc. Dylint calls this when it loads the library.
@@ -450,6 +459,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             in_progress: RefCell::default(),
             out: Sink::Emit(RefCell::default()),
             drops_reported: RefCell::default(),
+            has_claims: OnceCell::new(),
         })
     }));
 }
@@ -1099,12 +1109,19 @@ impl Warrant {
             Some(claims) => format!("is checked as if `{name}` claimed `{claims}`"),
             None => "is told the call's claims are unknown".into(),
         };
+        // Only markers cross crates, and a dependency's bodies are never
+        // checked again: a crate with claims that uses the type takes the
+        // table's word for the impl, and is told nothing (#16). This warning
+        // is the only place that shows, so it stays in a crate with no
+        // claims too (#34), with a way to silence it there.
         notes.push(format!(
-            "code with a claim that calls `{name}` on a known type, passes the type to generic \
-             code, or converts it to `dyn`, {treated}; only calls where the lint can't see the \
-             type (inside std, or through a `dyn` made elsewhere) still assume the table's claims"
+            "code with a claim in this crate that calls `{name}` on a known type, passes the \
+             type to generic code, or converts it to `dyn`, {treated}; crates that depend on \
+             this one don't check its body and assume the table's claims for it, as do calls \
+             here where the lint can't see the type (inside std, or through a `dyn` made \
+             elsewhere)"
         ));
-        let help = if is_derived(tcx, impl_fn) {
+        let mut helps = vec![if is_derived(tcx, impl_fn) {
             format!(
                 "`{name}` is derived, so it can't carry a claim; implement the trait by hand with \
                  a `#[warrant(...)]` claim to give it one"
@@ -1114,7 +1131,15 @@ impl Warrant {
                 "declare what `{name}` does with `#[warrant(...)]`; it may claim more than the \
                  table does, and code that calls it is then checked against that"
             )
-        };
+        }];
+        if !self.crate_has_claims(cx) {
+            helps.push(
+                "this crate has no claims of its own: if no crate with claims uses this impl, \
+                 `#![allow(unknown_lints, warrant_impl_exceeds_default)]` at the crate root \
+                 silences this warning, and needs no dependency on `warrant-macros`"
+                    .into(),
+            );
+        }
         cx.emit_span_lint(
             WARRANT_IMPL_EXCEEDS_DEFAULT,
             span,
@@ -1125,9 +1150,30 @@ impl Warrant {
                 ),
                 span_notes,
                 notes,
-                helps: vec![help],
+                helps,
             },
         );
+    }
+
+    /// Whether the crate being checked claims anything: a `#[warrant]` on
+    /// one of its functions, or a default in `dylint.toml` for it or one of
+    /// its modules. Worked out once, from the crate's items in definition
+    /// order, so it does not depend on the order they are checked in.
+    fn crate_has_claims(&self, cx: &LateContext<'_>) -> bool {
+        *self.has_claims.get_or_init(|| {
+            let tcx = cx.tcx;
+            let krate = tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE);
+            self.config
+                .defaults
+                .for_crate(krate.as_str())
+                .next()
+                .is_some()
+                || tcx.hir_crate_items(()).definitions().any(|def_id| {
+                    let def_id = def_id.to_def_id();
+                    matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn)
+                        && claims_of(cx, def_id).is_some()
+                })
+        })
     }
 
     /// Checks that a trait impl method with its own `#[warrant]` claims no
@@ -5552,6 +5598,8 @@ mod tests {
             "traits_fail",
             "traits_table_pass",
             "traits_table_fail",
+            // A crate with no claims at all (#34).
+            "traits_table_unclaimed",
             "calls_pass",
             "calls_fail",
             "callbacks_pass",

@@ -215,7 +215,7 @@ note: here it calls `std::fs::remove_file`, which has effect `fs`
 LL |         let _ = std::fs::remove_file(&self.0);
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
-   = note: code with a claim that calls `<Temp as std::ops::Drop>::drop` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
+   = note: code with a claim in this crate that calls `<Temp as std::ops::Drop>::drop` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
    = help: declare what `<Temp as std::ops::Drop>::drop` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
    = note: `#[warn(warrant_impl_exceeds_default)]` on by default
 
