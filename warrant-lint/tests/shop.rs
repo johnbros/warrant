@@ -25,7 +25,11 @@
 //! (`taxed_note`), on a trait impl method that claims more than its trait
 //! method (`mailer::Pager`'s `notify`), on a function a default covers
 //! (`sim::tick`), and on one statement in a closure in one
-//! (`sim::sway_all`). A function that calls through a stream or a callback
+//! (`sim::sway_all`). An impl method held to its trait method's declared
+//! contract has no line unless such a finding in it was silenced; then it
+//! gets one with the claims it is held to (#45): `mailer::Beeper`'s
+//! `notify` (a `#[warrant]` in `store`) and `game::Wind`'s `apply` (a
+//! default in `sim`). A function that calls through a stream or a callback
 //! it is handed names it on its line (#36): `sim::read_byte` and its
 //! callers, `sim::apply_with`, `store::pricing::each_line_price`; a
 //! `Formatter` or `Hasher` is not named (`sim::Score`'s impls).

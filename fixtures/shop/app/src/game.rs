@@ -53,3 +53,17 @@ pub fn position_hash(pos: Pos, hasher: &mut std::collections::hash_map::DefaultH
     use std::hash::Hash;
     pos.hash(hasher);
 }
+
+/// A rule that reports where it pushes.
+pub struct Wind;
+
+impl Rule for Wind {
+    /// Held to `sim::Rule::apply`'s default contract, like `Gravity`'s, but
+    /// the call to `sim::trace` is accepted with `expect`, so the impl gets a
+    /// line with the claims it is held to, marked `expect(...)` (#45).
+    #[cfg_attr(dylint_lib = "warrant_lint", expect(warrant_effects))]
+    fn apply(&self, pos: Pos) -> Pos {
+        sim::trace(pos);
+        Pos(pos.0 + 1)
+    }
+}

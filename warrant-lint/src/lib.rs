@@ -506,6 +506,10 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
                 dir,
                 &self.config.defaults,
                 |def_id| self.default_for(cx, def_id),
+                |def_id| {
+                    let governing = self.governing(cx, def_id)?;
+                    governing.inherited.is_some().then_some(governing.claims)
+                },
                 |def_id, marks| {
                     let Some(noted) = noted.get(&def_id) else {
                         return;
