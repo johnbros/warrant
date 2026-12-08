@@ -10,19 +10,27 @@
 //! `ONE / 2`, `-4 * ONE`, `END << 16` and `i32::MIN as i64` give the value
 //! rustc would give them.
 //!
-//! Anything else is not a constant here: a local, a field, a call, a
-//! generic constant, an operator a type overloads. An operation that fails
-//! in a `const` item fails here too, so an overflow, a division by zero or
-//! a shift by the type's width or more gives no value, never a wrapped one.
+//! One kind of call is followed (#39): `From::from` and `Into::into`
+//! between primitive integer types (or from `bool`), which std implements
+//! only where every value of the source type fits in the target, so
+//! `i128::from(i64::MIN)` is `i64::MIN as i128`. Both types and the trait
+//! are std's, so coherence leaves std's impl as the only one that can run.
+//!
+//! Anything else is not a constant here: a local, a field, any other call
+//! (`TryFrom` and `const fn`s included), a generic constant, an operator a
+//! type overloads. An operation that fails in a `const` item fails here
+//! too, so an overflow, a division by zero or a shift by the type's width
+//! or more gives no value, never a wrapped one.
 
 use rustc_const_eval::const_eval::DummyMachine;
 use rustc_const_eval::interpret::{ImmTy, InterpCx};
 use rustc_hir::def::{DefKind, Res};
+use rustc_hir::def_id::DefId;
 use rustc_hir::{BinOpKind, BlockCheckMode, Expr, ExprKind, UnOp};
 use rustc_lint::LateContext;
 use rustc_middle::mir::{self, BinOp};
-use rustc_middle::ty::{self, LitToConstInput, Ty};
-use rustc_span::DUMMY_SP;
+use rustc_middle::ty::{self, GenericArgsRef, LitToConstInput, Ty};
+use rustc_span::{DUMMY_SP, sym};
 
 /// Evaluates number-valued constant expressions in the body `cx` is in.
 pub struct Evaluator<'a, 'tcx> {
@@ -30,7 +38,7 @@ pub struct Evaluator<'a, 'tcx> {
     ecx: InterpCx<'tcx, DummyMachine>,
 }
 
-/// A value of a primitive integer or float type.
+/// A value of a primitive integer, float or `bool` type.
 pub type Value<'tcx> = ImmTy<'tcx>;
 
 impl<'a, 'tcx> Evaluator<'a, 'tcx> {
@@ -45,11 +53,11 @@ impl<'a, 'tcx> Evaluator<'a, 'tcx> {
     }
 
     /// The value of `expr`, if it is a constant expression of a primitive
-    /// integer or float type; `None` for anything else.
+    /// integer, float or `bool` type; `None` for anything else.
     pub fn eval(&self, expr: &Expr<'tcx>) -> Option<Value<'tcx>> {
         let typeck = self.cx.typeck_results();
         let ty = typeck.expr_ty(expr);
-        if !is_number(ty) || !typeck.expr_adjustments(expr).is_empty() {
+        if !(is_number(ty) || ty.is_bool()) || !typeck.expr_adjustments(expr).is_empty() {
             return None;
         }
         match expr.kind {
@@ -76,7 +84,7 @@ impl<'a, 'tcx> Evaluator<'a, 'tcx> {
                             None
                         }
                     }
-                    (UnOp::Not, _) if ty.is_integral() => {
+                    (UnOp::Not, _) if ty.is_integral() || ty.is_bool() => {
                         let value = self.eval(inner)?;
                         self.ecx.unary_op(mir::UnOp::Not, &value).discard_err()
                     }
@@ -103,7 +111,7 @@ impl<'a, 'tcx> Evaluator<'a, 'tcx> {
             }
             ExprKind::Cast(inner, _) => {
                 let from = typeck.expr_ty(inner);
-                if !is_number(from) {
+                if !(is_number(from) || from.is_bool()) || !is_number(ty) {
                     return None;
                 }
                 let value = self.eval(inner)?;
@@ -113,6 +121,22 @@ impl<'a, 'tcx> Evaluator<'a, 'tcx> {
                 } else {
                     self.ecx.int_to_int_or_float(&value, layout).discard_err()
                 }
+            }
+            // `i128::from(i64::MIN)`, `From::from(1u8)`
+            ExprKind::Call(callee, [arg]) => {
+                let ExprKind::Path(ref qpath) = callee.kind else {
+                    return None;
+                };
+                let Res::Def(DefKind::AssocFn, def_id) = self.cx.qpath_res(qpath, callee.hir_id)
+                else {
+                    return None;
+                };
+                self.conversion(def_id, typeck.node_args(callee.hir_id), arg, ty)
+            }
+            // `i64::MIN.into()`
+            ExprKind::MethodCall(_, receiver, [], _) => {
+                let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
+                self.conversion(def_id, typeck.node_args(expr.hir_id), receiver, ty)
             }
             ExprKind::Path(ref qpath) => {
                 let Res::Def(DefKind::Const | DefKind::AssocConst, def_id) =
@@ -140,6 +164,96 @@ impl<'a, 'tcx> Evaluator<'a, 'tcx> {
                 self.eval(block.expr?)
             }
             _ => None,
+        }
+    }
+
+    /// For a call of `def_id` with generic arguments `args` on `arg`, giving
+    /// a `ty`: if it is an integer conversion (see [`Self::is_conversion`]),
+    /// the value of `arg` converted, as `arg as ty` would convert it.
+    fn conversion(
+        &self,
+        def_id: DefId,
+        args: GenericArgsRef<'tcx>,
+        arg: &Expr<'tcx>,
+        ty: Ty<'tcx>,
+    ) -> Option<Value<'tcx>> {
+        if !self.is_conversion(def_id, args, arg, ty) {
+            return None;
+        }
+        let value = self.eval(arg)?;
+        let layout = self.ecx.layout_of(ty).ok()?;
+        let converted = self.ecx.int_to_int_or_float(&value, layout).discard_err()?;
+        (integer_value(&converted)? == integer_value(&value)?).then_some(converted)
+    }
+
+    /// Whether a call of `def_id` with generic arguments `args` on `arg`,
+    /// giving a `ty`, is `From::from` or `Into::into` from a primitive
+    /// integer or `bool` to a primitive integer.
+    ///
+    /// Keyed on the trait method the call resolves to and on its types:
+    /// with both types primitive, coherence leaves std's impls as the only
+    /// ones (`Into` through its blanket impl over `From`), and std implements
+    /// `From` between these types only where the target holds every value of
+    /// the source (checked on `nightly-2026-10-01`: the 59 such impls are
+    /// all widenings, `bool` to 0 or 1 and each type to itself). The value is
+    /// checked again when converted: one the target can't hold gives no
+    /// value.
+    fn is_conversion(
+        &self,
+        def_id: DefId,
+        args: GenericArgsRef<'tcx>,
+        arg: &Expr<'tcx>,
+        ty: Ty<'tcx>,
+    ) -> bool {
+        let tcx = self.cx.tcx;
+        let Some(trait_id) = tcx.trait_of_assoc(def_id) else {
+            return false;
+        };
+        if args.len() != 2 {
+            return false;
+        }
+        let (to, from) = if tcx.is_diagnostic_item(sym::From, trait_id) {
+            (args.type_at(0), args.type_at(1))
+        } else if tcx.is_diagnostic_item(sym::Into, trait_id) {
+            (args.type_at(1), args.type_at(0))
+        } else {
+            return false;
+        };
+        let integer = |ty: Ty<'_>| matches!(ty.kind(), ty::Int(_) | ty::Uint(_));
+        to == ty
+            && integer(to)
+            && (integer(from) || from.is_bool())
+            && self.cx.typeck_results().expr_ty(arg) == from
+    }
+
+    /// Whether `expr` is a call [`Self::eval`] does not follow: any call but
+    /// an integer conversion (whose argument may still not be constant).
+    pub fn unfollowed_call(&self, expr: &Expr<'tcx>) -> bool {
+        let typeck = self.cx.typeck_results();
+        let ty = typeck.expr_ty(expr);
+        match expr.kind {
+            ExprKind::Call(callee, args) => {
+                if let (ExprKind::Path(qpath), [arg]) = (&callee.kind, args)
+                    && let Res::Def(DefKind::AssocFn, def_id) =
+                        self.cx.qpath_res(qpath, callee.hir_id)
+                {
+                    !self.is_conversion(def_id, typeck.node_args(callee.hir_id), arg, ty)
+                } else {
+                    true
+                }
+            }
+            ExprKind::MethodCall(_, receiver, args, _) => {
+                match (typeck.type_dependent_def_id(expr.hir_id), args) {
+                    (Some(def_id), []) => {
+                        !self.is_conversion(def_id, typeck.node_args(expr.hir_id), receiver, ty)
+                    }
+                    _ => true,
+                }
+            }
+            ExprKind::Block(block, None) if block.stmts.is_empty() => {
+                block.expr.is_some_and(|inner| self.unfollowed_call(inner))
+            }
+            _ => false,
         }
     }
 
@@ -187,6 +301,26 @@ pub fn below(value: &Value<'_>, bound: u64) -> bool {
         }
         Some(int) if value.layout.ty.is_integral() => int.to_uint(int.size()) < u128::from(bound),
         _ => false,
+    }
+}
+
+/// `value`, an unsigned integer, as a `u128`; `None` for any other type.
+pub fn unsigned(value: &Value<'_>) -> Option<u128> {
+    let int = value.to_scalar_int().discard_err()?;
+    matches!(value.layout.ty.kind(), ty::Uint(_)).then(|| int.to_uint(int.size()))
+}
+
+/// `value`, an integer or a `bool`, as a sign and a magnitude, so values of
+/// different types compare as numbers; `None` for a float.
+fn integer_value(value: &Value<'_>) -> Option<(bool, u128)> {
+    let int = value.to_scalar_int().discard_err()?;
+    match value.layout.ty.kind() {
+        ty::Int(_) => {
+            let n = int.to_int(int.size());
+            Some((n < 0, n.unsigned_abs()))
+        }
+        ty::Uint(_) | ty::Bool => Some((false, int.to_uint(int.size()))),
+        _ => None,
     }
 }
 

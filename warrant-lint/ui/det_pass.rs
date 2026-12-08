@@ -4,7 +4,9 @@
 // cells, `Rc`, hash-map lookups, `collect`, unstable sorts, Unicode string
 // methods, operator impls and derived impls on structs of std types; and
 // (#22 follow-up) hashing; and (#28) built-in indexing and arithmetic, and
-// `swap` on an array with constant indices. The lint is silent.
+// `swap` on an array with constant indices (and, #32, indices `x % N` and
+// `x & M`); and (#30) `copy_from_slice` between arrays of one length. The
+// lint is silent.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -529,10 +531,51 @@ fn swapped(x: i64, b: &mut [i64; 3]) -> i64 {
     a[0] + a[1] + b[LAST - 1]
 }
 
+// So does `swap` with an index `x % N` with a constant `N` from 1 to the
+// length, or `x & M` with a constant `M` below it, on `usize` (#32): the
+// ring buffer's wrap-around. Indices converted with `From` from a smaller
+// integer are constants (#39).
+const RING: usize = 8;
+
+#[warrant(pure, deterministic)]
+fn swapped_wrapping(a: &mut [u8; RING], x: usize, y: usize) -> u8 {
+    a.swap(x % RING, 0);
+    a.swap(y & (RING - 1), x % 3);
+    a.swap(7 & y, (x >> 1) % (RING / 2));
+    a.swap(usize::from(3u8), usize::from(true));
+    a[0]
+}
+
+// `copy_from_slice` and `clone_from_slice` between two arrays of one known
+// length can't panic (#30), whether the arrays are behind references or
+// not. `clone_from_slice` clones through `Clone::clone_from`, here std's
+// and a derived impl, both `pure, deterministic`.
+#[derive(Clone)]
+struct Sample(u8, i64);
+
+#[warrant(pure, deterministic)]
+fn copied(dst: &mut [u8; 4], src: &[u8; 4], names: &mut [String; 2], from: &[String; 2]) -> u8 {
+    dst.copy_from_slice(src);
+    let mut local = [0u8; 4];
+    local.copy_from_slice(dst);
+    <[u8]>::copy_from_slice(&mut local, &[1, 2, 3, 4]);
+    names.clone_from_slice(from);
+    let mut cells = [Sample(0, 0), Sample(1, 1)];
+    cells.clone_from_slice(&[Sample(2, 2), Sample(3, 3)]);
+    local[0] + cells[0].0
+}
+
 fn main() {
     let _ = bounded_gain(1.0);
     let _ = built_in_operators([1; 4], &[1, 2], &[1], 0, 1);
     let _ = swapped(1, &mut [1, 2, 3]);
+    let _ = swapped_wrapping(&mut [0; RING], 1, 2);
+    let _ = copied(
+        &mut [0; 4],
+        &[1; 4],
+        &mut [String::new(), String::new()],
+        &[String::new(), String::new()],
+    );
     let key = Key {
         id: 1,
         name: String::from("a"),

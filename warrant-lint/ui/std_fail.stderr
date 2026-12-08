@@ -317,7 +317,7 @@ error: `clamp_method` is declared `pure` but calls `i64::clamp`, which has effec
 LL |     x.clamp(lo, hi)
    |     ^^^^^^^^^^^^^^^
    |
-   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; these bounds were not both recognised as constant
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; neither `min` nor `max` was recognised as constant
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `clamp_trait` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
@@ -326,7 +326,7 @@ error: `clamp_trait` is declared `pure` but calls `i64::clamp`, which has effect
 LL |     Ord::clamp(x, lo, hi)
    |     ^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; these bounds were not both recognised as constant
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; neither `min` nor `max` was recognised as constant
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `isqrt_method` is declared `pure` but calls `i64::isqrt`, which has effect `may_panic`
@@ -361,7 +361,7 @@ error: `clamp_reversed` is declared `pure` but calls `f64::clamp`, which has eff
 LL |     let open = f.clamp(lo, 1.0);
    |                ^^^^^^^^^^^^^^^^
    |
-   = note: `f64::clamp` panics only if `min > max` or a bound is NaN, so bounds that are constants with `min <= max` are accepted; these bounds were not both recognised as constant
+   = note: `f64::clamp` panics only if `min > max` or a bound is NaN, so bounds that are constants with `min <= max` are accepted; `min` was not recognised as constant
    = note: the claims on `f64::clamp` come from the built-in table: `"f64::clamp" = "effects(may_panic)"`
 
 error: `clamp_expressions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
@@ -370,7 +370,7 @@ error: `clamp_expressions` is declared `pure` but calls `i64::clamp`, which has 
 LL |     let runtime = v.clamp(0, hi);
    |                   ^^^^^^^^^^^^^^
    |
-   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; these bounds were not both recognised as constant
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; `max` was not recognised as constant
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `clamp_expressions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
@@ -388,7 +388,7 @@ error: `clamp_expressions` is declared `pure` but calls `i64::clamp`, which has 
 LL |     let by_zero = v.clamp(0, ONE / (END - 40));
    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; these bounds were not both recognised as constant
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; `max` was not recognised as constant
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `swap_unchecked` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
@@ -397,7 +397,7 @@ error: `swap_unchecked` is declared `pure` but calls `slice::swap`, which has ef
 LL |     a.swap(0, i);
    |     ^^^^^^^^^^^^
    |
-   = note: `slice::swap` panics only if an index is out of range, so on an array, indices that are constants below its length (3) are accepted; these indices were not both recognised as constant
+   = note: `slice::swap` panics only if an index is out of range, so on an array, an index that is a constant below its length (3), `x % N` with a constant `N` from 1 to 3, or `x & M` with a constant `M` below 3 is accepted; the second index was not recognised as any of these
    = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
 
 error: `swap_unchecked` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
@@ -406,7 +406,7 @@ error: `swap_unchecked` is declared `pure` but calls `slice::swap`, which has ef
 LL |     a.swap(0, 3);
    |     ^^^^^^^^^^^^
    |
-   = note: `slice::swap` panics only if an index is out of range, so on an array, indices that are constants below its length (3) are accepted; these indices are constant, but not both below 3
+   = note: `slice::swap` panics only if an index is out of range, so on an array, an index that is a constant below its length (3), `x % N` with a constant `N` from 1 to 3, or `x & M` with a constant `M` below 3 is accepted; the second index is a constant, but not below 3
    = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
 
 error: `swap_unchecked` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
@@ -425,13 +425,161 @@ LL |     v.swap(0, 1);
    |
    = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
 
+error: `swap_wrapping` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:290:5
+   |
+LL |     a.swap(x % 0, x % (SHORT + 1));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `slice::swap` panics only if an index is out of range, so on an array, an index that is a constant below its length (3), `x % N` with a constant `N` from 1 to 3, or `x & M` with a constant `M` below 3 is accepted; the first index is `% 0`, and 0 is not from 1 to 3; the second index is `% 4`, and 4 is not from 1 to 3
+   = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
+
+error: `swap_wrapping` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:291:5
+   |
+LL |     a.swap(x & SHORT, 1);
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `slice::swap` panics only if an index is out of range, so on an array, an index that is a constant below its length (3), `x % N` with a constant `N` from 1 to 3, or `x & M` with a constant `M` below 3 is accepted; the first index is `& 3`, and 3 is not below 3
+   = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
+
+error: `swap_wrapping` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:292:5
+   |
+LL |     a.swap(Ring(x) % SHORT, x.min(2));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `slice::swap` panics only if an index is out of range, so on an array, an index that is a constant below its length (3), `x % N` with a constant `N` from 1 to 3, or `x & M` with a constant `M` below 3 is accepted; the first index was not recognised as any of these; the second index is a call, and calls are not followed, apart from `From` and `Into` between integer types
+   = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
+
+error: `swap_wrapping` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:293:5
+   |
+LL |     g.swap(x % N, 0);
+   |     ^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
+
+error: `copy_unchecked` is declared `pure` but calls `slice::copy_from_slice`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:310:5
+   |
+LL |     dst.copy_from_slice(bytes);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `slice::copy_from_slice` panics only if the two lengths differ, so between arrays of the same known length it is accepted; the source, of type `&[u8]`, is not an array of known length
+   = note: the claims on `slice::copy_from_slice` come from the built-in table: `"slice::copy_from_slice" = "deterministic, effects(may_panic)"`
+
+error: `copy_unchecked` is declared `pure` but calls `slice::copy_from_slice`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:311:5
+   |
+LL |     dst.copy_from_slice(&bytes[..4]);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `slice::copy_from_slice` panics only if the two lengths differ, so between arrays of the same known length it is accepted; the source, of type `&[u8]`, is not an array of known length
+   = note: the claims on `slice::copy_from_slice` come from the built-in table: `"slice::copy_from_slice" = "deterministic, effects(may_panic)"`
+
+error: `copy_unchecked` is declared `pure` but calls `slice::copy_from_slice`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:312:5
+   |
+LL |     dst.copy_from_slice(v);
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `slice::copy_from_slice` panics only if the two lengths differ, so between arrays of the same known length it is accepted; the source, of type `&std::vec::Vec<u8>`, is not an array of known length
+   = note: the claims on `slice::copy_from_slice` come from the built-in table: `"slice::copy_from_slice" = "deterministic, effects(may_panic)"`
+
+error: `copy_unchecked` is declared `pure` but calls `slice::copy_from_slice`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:313:5
+   |
+LL |     dst.copy_from_slice(short);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `slice::copy_from_slice` panics only if the two lengths differ, so between arrays of the same known length it is accepted; these are arrays of lengths 4 and 3
+   = note: the claims on `slice::copy_from_slice` come from the built-in table: `"slice::copy_from_slice" = "deterministic, effects(may_panic)"`
+
+error: `copy_unchecked` is declared `pure` but calls `slice::copy_from_slice`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:314:5
+   |
+LL |     g.copy_from_slice(h);
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `slice::copy_from_slice` panics only if the two lengths differ, so between arrays of the same known length it is accepted; the destination and the source, of types `&mut [u8; N]` and `&[u8; N]`, are not arrays of known length
+   = note: the claims on `slice::copy_from_slice` come from the built-in table: `"slice::copy_from_slice" = "deterministic, effects(may_panic)"`
+
+error: `copy_unchecked` is declared `pure` but calls `slice::copy_from_slice`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:315:5
+   |
+LL |     v.clone().as_mut_slice().copy_from_slice(&[0; 2]);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `slice::copy_from_slice` panics only if the two lengths differ, so between arrays of the same known length it is accepted; the destination, of type `&mut [u8]`, is not an array of known length
+   = note: the claims on `slice::copy_from_slice` come from the built-in table: `"slice::copy_from_slice" = "deterministic, effects(may_panic)"`
+
+error: `clone_checked` is declared `pure` but calls `slice::clone_from_slice`, which may call `<Checked as std::clone::Clone>::clone`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:333:5
+   |
+LL |     dst.clone_from_slice(src);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Checked as std::clone::Clone>::clone` is declared here
+  --> $DIR/std_fail.rs:325:5
+   |
+LL |     fn clone(&self) -> Self {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Checked` is passed to `slice::clone_from_slice`, whose claims hold for implementations of `std::clone::Clone::clone` that keep to the table's; `<Checked as std::clone::Clone>::clone` declares `effects(may_panic)`
+   = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
+
+error: `clamp_conversions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:342:20
+   |
+LL |     let fallible = v.clamp(0, i64::try_from(u64::MAX).unwrap_or(i64::MAX));
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; `max` was not recognised as constant: it is a call, and calls are not followed, apart from `From` and `Into` between integer types
+   = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `clamp_conversions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:343:19
+   |
+LL |     let runtime = v.clamp(i64::from(n), 100);
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; `min` was not recognised as constant
+   = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `clamp_conversions` is declared `pure` but calls `f64::clamp`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:344:17
+   |
+LL |     let float = f.clamp(f64::from(1u8), 2.0);
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `f64::clamp` panics only if `min > max` or a bound is NaN, so bounds that are constants with `min <= max` are accepted; `min` was not recognised as constant: it is a call, and calls are not followed, apart from `From` and `Into` between integer types
+   = note: the claims on `f64::clamp` come from the built-in table: `"f64::clamp" = "effects(may_panic)"`
+
+error: `clamp_conversions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:345:17
+   |
+LL |     let calls = v.clamp(i64::min(1, 2), i64::max(3, 4));
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; neither `min` nor `max` was recognised as constant: both are calls, and calls are not followed, apart from `From` and `Into` between integer types
+   = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `clamp_conversions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
+  --> $DIR/std_fail.rs:346:15
+   |
+LL |     let one = v.clamp(n.into(), i64::max(3, 4));
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `i64::clamp` panics only if `min > max`, so bounds that are constants with `min <= max` are accepted; neither `min` nor `max` was recognised as constant: `max` is a call, and calls are not followed, apart from `From` and `Into` between integer types
+   = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
 error: `every_other_argument` calls `std::env::Args::step_by`, which has effect `may_panic` that `every_other_argument` does not declare
-  --> $DIR/std_fail.rs:277:5
+  --> $DIR/std_fail.rs:355:5
    |
 LL |     std::env::args().step_by(step).collect()
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: the claims on `std::env::Args::step_by` combine two entries in the built-in table, `"std::env::*" = "effects(env)"` for its type and `"std::iter::Iterator::step_by" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
-error: aborting due to 45 previous errors; 1 warning emitted
+error: aborting due to 61 previous errors; 1 warning emitted
 

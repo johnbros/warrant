@@ -339,6 +339,19 @@ fn clamped_by_expressions(v: i64, f: f64) -> f64 {
     (a + b) as f64 + c
 }
 
+// Bounds converted with `From` or `Into` between integer types (#39), which
+// std implements only where the target holds every value of the source:
+// `i128::from(i64::MIN)` is `i64::MIN as i128`, as `clippy::cast_lossless`
+// asks it to be written. `bool` converts to 0 or 1.
+#[warrant(pure, deterministic)]
+fn clamped_by_conversions(v: i128, n: u32) -> i128 {
+    let a = v.clamp(i128::from(i64::MIN), i128::from(i64::MAX));
+    let b = v.clamp(From::from(u8::MIN), i64::MAX.into());
+    let c = v.clamp(<i64 as Into<i128>>::into(-ONE), i128::from(ONE) * 2);
+    let d = n.clamp(u32::from(true), u32::from(u16::MAX)) + n.clamp(false as u32, PERCENT.into());
+    a + b + c + i128::from(d)
+}
+
 // `write!` into a `&mut [u8]` or a `Cursor` (#22): `pure`, but not
 // `deterministic`, since formatting is not.
 #[warrant(pure)]
@@ -353,6 +366,7 @@ fn formats_in_memory(n: u32) -> Vec<u8> {
 
 fn main() {
     let _ = clamped(1, 2, 3, 0.5, 0.5) + clamped_to_zero(0.5) + clamped_by_expressions(1, 0.5);
+    let _ = clamped_by_conversions(1, 2);
     let _ = formats_in_memory(1);
     let items = vec![Item {
         name: " A ".into(),

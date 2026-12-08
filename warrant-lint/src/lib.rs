@@ -87,8 +87,8 @@ use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
-    BindingMode, Expr, ExprKind, HirId, ImplItem, ImplItemKind, Mutability, Node, OpaqueTyOrigin,
-    PatKind, UnOp,
+    BinOpKind, BindingMode, Expr, ExprKind, HirId, ImplItem, ImplItemKind, Mutability, Node,
+    OpaqueTyOrigin, PatKind, UnOp,
 };
 use rustc_lint::{LateContext, LateLintPass, Lint, LintContext, LintStore};
 use rustc_middle::hir::nested_filter::OnlyBodies;
@@ -2846,8 +2846,14 @@ fn crate_modules(tcx: TyCtxt<'_>, krate: &str, bin: bool) -> Vec<String> {
 ///   of both signs, which takes a zero bound; the payload of a NaN it
 ///   returns is the known hole every float operation has.
 /// - `slice::swap` panics only if an index is out of range. On an array
-///   (`[T; N]` with `N` known, reached by auto-ref and unsizing), constant
-///   indices below `N` rule that out (#28).
+///   (`[T; N]` with `N` known, reached by auto-ref and unsizing), indices
+///   that are constants below `N` rule that out (#28), and so do `x % M`
+///   with a constant `M` from 1 to `N` and `x & M` with a constant `M`
+///   below `N`, on `usize` (#32).
+/// - `slice::copy_from_slice` and `slice::clone_from_slice` panic only if
+///   the two lengths differ, which two arrays of one known length rule out
+///   (#30). `clone_from_slice` also runs `T::clone_from`, reached through
+///   its `T: Clone` bound and charged as for any call (#16's rule 4).
 ///
 /// Returns a note for diagnostics about the call: that the precondition
 /// holds, or, when the call keeps `may_panic`, which arguments would have
@@ -2857,10 +2863,12 @@ fn precondition_holds<'tcx>(
     call: &Call<'tcx>,
     callee: &mut Callee<'_>,
 ) -> Option<String> {
-    let checked = if paths::function_path(cx.tcx, call.def_id).as_deref() == Some("slice::swap") {
-        swap_in_bounds(cx, call, &callee.name)?
-    } else {
-        clamp_in_order(cx, call, &callee.name)?
+    let checked = match paths::function_path(cx.tcx, call.def_id).as_deref() {
+        Some("slice::swap") => swap_in_bounds(cx, call, &callee.name)?,
+        Some("slice::copy_from_slice" | "slice::clone_from_slice") => {
+            lengths_equal(cx, call, &callee.name)?
+        }
+        _ => clamp_in_order(cx, call, &callee.name)?,
     };
     let (claims, _) = callee.claims.as_mut()?;
     if !claims.effects.contains(&Effect::MayPanic) {
@@ -2923,8 +2931,14 @@ fn clamp_in_order<'tcx>(cx: &LateContext<'tcx>, call: &Call<'tcx>, name: &str) -
     );
     let eval = eval::Evaluator::new(cx);
     let (Some(min), Some(max)) = (eval.eval(min), eval.eval(max)) else {
+        let missing: Vec<(&str, bool)> = [("`min`", min), ("`max`", max)]
+            .into_iter()
+            .filter(|(_, expr)| eval.eval(expr).is_none())
+            .map(|(label, expr)| (label, eval.unfollowed_call(expr)))
+            .collect();
         return Some(Checked::Fails(format!(
-            "{accepted}; these bounds were not both recognised as constant"
+            "{accepted}; {}",
+            not_constant(&missing)
         )));
     };
     if eval.le(&min, &max) != Some(true) {
@@ -2952,8 +2966,49 @@ fn clamp_in_order<'tcx>(cx: &LateContext<'tcx>, call: &Call<'tcx>, name: &str) -
     })
 }
 
+/// Why the arguments `missing`, named by their labels, were not recognised
+/// as constant, and whether each is a call: "`max` was not recognised as
+/// constant: it is a call, ...".
+fn not_constant(missing: &[(&str, bool)]) -> String {
+    let calls: Vec<&str> = missing
+        .iter()
+        .filter(|(_, call)| *call)
+        .map(|(label, _)| *label)
+        .collect();
+    let (subject, it) = match missing {
+        [(one, _)] => (format!("{one} was not"), "it is a call".to_owned()),
+        [(a, _), (b, _)] => (
+            format!("neither {a} nor {b} was"),
+            if calls.len() == 2 {
+                "both are calls".to_owned()
+            } else {
+                calls.concat() + " is a call"
+            },
+        ),
+        _ => return String::new(),
+    };
+    let mut why = format!("{subject} recognised as constant");
+    if !calls.is_empty() {
+        why.push_str(&format!(
+            ": {it}, and calls are not followed, apart from `From` and `Into` between integer \
+             types"
+        ));
+    }
+    why
+}
+
+/// The length of `ty`, if it is an array of known length behind any
+/// references (`[T; 4]`, `&mut [T; 4]`).
+fn array_length<'tcx>(cx: &LateContext<'tcx>, ty: Ty<'tcx>) -> Option<u64> {
+    let ty::Array(_, len) = *ty.peel_refs().kind() else {
+        return None;
+    };
+    rustc_middle::ty::consts::ConstExt::try_to_target_usize(len, cx.tcx)
+}
+
 /// For `slice::swap` called on an array of known length, whether both
-/// indices are constants below it; `None` for any other call, and for a
+/// indices are in range: constants below it, or `usize` operations whose
+/// result is (`x % N`, `x & M`); `None` for any other call, and for a
 /// slice, a `Vec` or an array whose length is generic.
 fn swap_in_bounds<'tcx>(cx: &LateContext<'tcx>, call: &Call<'tcx>, name: &str) -> Option<Checked> {
     let [receiver, a, b] = call.arg_exprs[..] else {
@@ -2961,33 +3016,119 @@ fn swap_in_bounds<'tcx>(cx: &LateContext<'tcx>, call: &Call<'tcx>, name: &str) -
     };
     // `a.swap(1, 2)` on `[T; N]` borrows `a` and unsizes it to `[T]`; the
     // type before those adjustments is the array, behind any references.
-    let receiver = cx.typeck_results().expr_ty(receiver).peel_refs();
-    let ty::Array(_, len) = *receiver.kind() else {
-        return None;
-    };
-    let len = rustc_middle::ty::consts::ConstExt::try_to_target_usize(len, cx.tcx)?;
+    let len = array_length(cx, cx.typeck_results().expr_ty(receiver))?;
     let accepted = format!(
-        "`{name}` panics only if an index is out of range, so on an array, indices that are \
-         constants below its length ({len}) are accepted"
+        "`{name}` panics only if an index is out of range, so on an array, an index that is a \
+         constant below its length ({len}), `x % N` with a constant `N` from 1 to {len}, or \
+         `x & M` with a constant `M` below {len} is accepted"
     );
     let eval = eval::Evaluator::new(cx);
-    let (Some(a), Some(b)) = (eval.eval(a), eval.eval(b)) else {
-        return Some(Checked::Fails(format!(
-            "{accepted}; these indices were not both recognised as constant"
-        )));
-    };
-    if !eval::below(&a, len) || !eval::below(&b, len) {
-        return Some(Checked::Fails(format!(
-            "{accepted}; these indices are constant, but not both below {len}"
-        )));
+    let why: Vec<String> = [("the first index", a), ("the second index", b)]
+        .into_iter()
+        .filter_map(|(label, index)| {
+            let why = index_out_of_range(cx, &eval, index, len)?;
+            Some(format!("{label} {why}"))
+        })
+        .collect();
+    if !why.is_empty() {
+        return Some(Checked::Fails(format!("{accepted}; {}", why.join("; "))));
     }
     Some(Checked::Holds {
         note: format!(
-            "`{name}` is called on an array of length {len} with constant indices below it, so it \
-             can't panic"
+            "`{name}` is called on an array of length {len} with indices that are below it, so \
+             it can't panic"
         ),
         deterministic: false,
     })
+}
+
+/// For an index passed to `swap` on an array of length `len`: `None` if it
+/// is below `len` whatever its operands (see [`swap_in_bounds`]), or why it
+/// is not known to be, completing "the first index ...".
+fn index_out_of_range<'tcx>(
+    cx: &LateContext<'tcx>,
+    eval: &eval::Evaluator<'_, 'tcx>,
+    index: &Expr<'tcx>,
+    len: u64,
+) -> Option<String> {
+    let len128 = u128::from(len);
+    if let Some(value) = eval.eval(index) {
+        return (!eval::below(&value, len)).then(|| format!("is a constant, but not below {len}"));
+    }
+    // A `%` or `&` rustc builds in, on `usize`: the left operand of `%`, and
+    // the other operand of `&`, can be anything.
+    let typeck = cx.typeck_results();
+    let usize_ty = cx.tcx.types.usize;
+    if let ExprKind::Binary(op, left, right) = index.kind
+        && !typeck.is_method_call(index)
+        && typeck.expr_ty(index) == usize_ty
+        && typeck.expr_ty(left) == usize_ty
+        && typeck.expr_ty(right) == usize_ty
+    {
+        let constant = |expr| eval.eval(expr).and_then(|value| eval::unsigned(&value));
+        match op.node {
+            BinOpKind::Rem => {
+                if let Some(n) = constant(right) {
+                    return (n == 0 || n > len128)
+                        .then(|| format!("is `% {n}`, and {n} is not from 1 to {len}"));
+                }
+            }
+            BinOpKind::BitAnd => {
+                let masks: Vec<u128> = [left, right].into_iter().filter_map(constant).collect();
+                if masks.iter().any(|&m| m < len128) {
+                    return None;
+                }
+                if let Some(m) = masks.iter().min() {
+                    return Some(format!("is `& {m}`, and {m} is not below {len}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(if eval.unfollowed_call(index) {
+        "is a call, and calls are not followed, apart from `From` and `Into` between integer \
+         types"
+            .to_owned()
+    } else {
+        "was not recognised as any of these".to_owned()
+    })
+}
+
+/// For `copy_from_slice` or `clone_from_slice`, whether the receiver and
+/// the argument are arrays of one known length; `None` for any other call.
+fn lengths_equal<'tcx>(cx: &LateContext<'tcx>, call: &Call<'tcx>, name: &str) -> Option<Checked> {
+    let [receiver, source] = call.arg_exprs[..] else {
+        return None;
+    };
+    let accepted = format!(
+        "`{name}` panics only if the two lengths differ, so between arrays of the same known \
+         length it is accepted"
+    );
+    // As for `swap`: the types before the call borrows and unsizes them.
+    let typeck = cx.typeck_results();
+    let (receiver, source) = (typeck.expr_ty(receiver), typeck.expr_ty(source));
+    let why = match (array_length(cx, receiver), array_length(cx, source)) {
+        (Some(a), Some(b)) if a == b => {
+            return Some(Checked::Holds {
+                note: format!(
+                    "`{name}` is called between two arrays of length {a}, so it can't panic"
+                ),
+                deterministic: false,
+            });
+        }
+        (Some(a), Some(b)) => format!("these are arrays of lengths {a} and {b}"),
+        (None, Some(_)) => {
+            format!("the destination, of type `{receiver}`, is not an array of known length")
+        }
+        (Some(_), None) => {
+            format!("the source, of type `{source}`, is not an array of known length")
+        }
+        (None, None) => format!(
+            "the destination and the source, of types `{receiver}` and `{source}`, are not \
+             arrays of known length"
+        ),
+    };
+    Some(Checked::Fails(format!("{accepted}; {why}")))
 }
 
 /// The claims a function's body is checked against.

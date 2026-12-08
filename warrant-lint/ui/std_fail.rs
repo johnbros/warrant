@@ -269,6 +269,84 @@ fn swap_unchecked(x: i64, i: usize, s: &mut [i64], v: &mut Vec<i64>) -> i64 {
     a[0]
 }
 
+// Nor with an index `x % N` or `x & M` that may reach the length (#32): a
+// remainder by 0 or by more than the length, a mask that is the length,
+// an index type's own `%`. With a generic length nothing is known, and
+// the note is not given.
+const SHORT: usize = 3;
+
+struct Ring(usize);
+
+impl std::ops::Rem<usize> for Ring {
+    type Output = usize;
+    fn rem(self, _: usize) -> usize {
+        self.0
+    }
+}
+
+#[allow(unconditional_panic)]
+#[warrant(pure)]
+fn swap_wrapping<const N: usize>(a: &mut [i64; SHORT], g: &mut [i64; N], x: usize) -> i64 {
+    a.swap(x % 0, x % (SHORT + 1));
+    a.swap(x & SHORT, 1);
+    a.swap(Ring(x) % SHORT, x.min(2));
+    g.swap(x % N, 0);
+    a[0]
+}
+
+// `copy_from_slice` keeps its `may_panic` unless both sides are arrays of
+// one known length (#30): not from a slice, a range of an array or a
+// `Vec`, not between arrays of different lengths, not with a generic
+// length.
+#[warrant(pure)]
+fn copy_unchecked<const N: usize>(
+    dst: &mut [u8; 4],
+    bytes: &[u8],
+    v: &Vec<u8>,
+    short: &[u8; 3],
+    g: &mut [u8; N],
+    h: &[u8; N],
+) {
+    dst.copy_from_slice(bytes);
+    dst.copy_from_slice(&bytes[..4]);
+    dst.copy_from_slice(v);
+    dst.copy_from_slice(short);
+    g.copy_from_slice(h);
+    v.clone().as_mut_slice().copy_from_slice(&[0; 2]);
+}
+
+// `clone_from_slice` between arrays of one length can't panic itself, but
+// it clones each element through `Clone`, and an impl that may panic is
+// charged where the call reaches it (#16's rule 4).
+struct Checked(u8);
+
+impl Clone for Checked {
+    #[warrant(effects(may_panic))]
+    fn clone(&self) -> Self {
+        assert!(self.0 < 9);
+        Checked(self.0)
+    }
+}
+
+#[warrant(pure)]
+fn clone_checked(dst: &mut [Checked; 2], src: &[Checked; 2]) {
+    dst.clone_from_slice(src);
+}
+
+// Bounds converted with `From` or `Into` are constants only between integer
+// types (#39): not through `TryFrom` and a call on its result, not to a
+// float, not from a runtime value. The note says which bound, and that
+// calls are not followed.
+#[warrant(pure)]
+fn clamp_conversions(v: i64, f: f64, n: u8) -> f64 {
+    let fallible = v.clamp(0, i64::try_from(u64::MAX).unwrap_or(i64::MAX));
+    let runtime = v.clamp(i64::from(n), 100);
+    let float = f.clamp(f64::from(1u8), 2.0);
+    let calls = v.clamp(i64::min(1, 2), i64::max(3, 4));
+    let one = v.clamp(n.into(), i64::max(3, 4));
+    (fallible + runtime + calls + one) as f64 + float
+}
+
 // Nor does a trait's entry drop a type's effect, or the type's `"::*"` the
 // trait's: `step_by` on `std::env::Args` is `env` from `"std::env::*"` and
 // `may_panic` (a zero step) from `Iterator::step_by`.
@@ -281,6 +359,17 @@ fn main() {
     let _ = clamp_reversed(1, 0.5, 0.0);
     let _ = clamp_expressions(1, 2);
     let _ = swap_unchecked(1, 0, &mut [1, 2], &mut vec![1, 2]);
+    let _ = swap_wrapping(&mut [1, 2, 3], &mut [1, 2], 0);
+    copy_unchecked(
+        &mut [0; 4],
+        &[0; 4],
+        &vec![0; 4],
+        &[0; 3],
+        &mut [0; 2],
+        &[0; 2],
+    );
+    clone_checked(&mut [Checked(1), Checked(2)], &[Checked(3), Checked(4)]);
+    let _ = clamp_conversions(1, 0.5, 2);
     let _ = clamp_method(1, 0, 2);
     let _ = clamp_trait(1, 0, 2);
     let _ = isqrt_method(4);
