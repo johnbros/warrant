@@ -6,15 +6,22 @@ decision gets in the way, raise it instead of working around it.
 
 ## Scope
 
-Current scope is **Milestone 1 only**: effects declared with `#[warrant(...)]`,
-checked by the Dylint lint, proven by fixtures. Don't start later milestones
-without being asked.
+Current scope is **Milestone 2**, as designed in `docs/DESIGN.md`'s
+"Milestone 2: contract diff (design)": a diff of the committed claims
+snapshots between two revisions, the consumers each voided claim affects, and
+`cargo warrant check`, built in the slices M2a, M2b and M2c listed there.
+Milestone 1 (effects declared with `#[warrant(...)]`, checked by the Dylint
+lint, proven by fixtures) is closed. Don't start later milestones without
+being asked.
 
 ## Layout
 
 - `warrant-core/`: claim vocabulary and marker encoding. No dependencies. The
   only place the vocabulary is defined.
 - `warrant-macros/`: the `#[warrant(...)]` attribute. Must build on stable.
+- `cargo-warrant/`: **planned (M2a)**. The CLI, `cargo warrant diff` first.
+  Stable, no rustc dependency, a member of the root workspace; the parsing
+  and diff logic it calls live in `warrant-core`.
 - `warrant-lint/`: the Dylint library. Its own workspace, on the nightly pinned
   in `warrant-lint/rust-toolchain.toml`.
 - `warrant-lint/ui/`: UI fixtures, each an example target in

@@ -8,7 +8,7 @@ It is very early. The full design, and everything that is still undecided, is in
 
 ## What works today
 
-Milestone 1 is in progress: **effects within one crate**. You declare what a function does besides returning, and a lint that runs inside the compiler checks every call against it.
+Milestone 1 is done: **effects within one crate**. You declare what a function does besides returning, and a lint that runs inside the compiler checks every call against it.
 
 ```rust
 use warrant_macros::warrant;
@@ -368,8 +368,8 @@ cd warrant-lint && cargo test
 
 ## Roadmap
 
-1. **Effects within one crate** (in progress)
-2. Contract diff between two git revisions: which warrants are voided, which consumers are affected
+1. **Effects within one crate** (done)
+2. **Contract diff** between two git revisions: which warrants are voided, which consumers are affected (in progress; the design is in [docs/DESIGN.md](docs/DESIGN.md#milestone-2-contract-diff-design))
 3. Warrant metadata: proven / tested / monitored / asserted per claim, and the risk map of unwarranted claims
 4. Claims that survive serialization, with runtime validators at trust boundaries
 5. Agents open the follow-up PRs on affected consumers
