@@ -232,6 +232,46 @@ fn magnitude(x: i64) -> i64 {
     labs(x)
 }
 
+// Diagnostics name a method of a type with a lifetime or a type parameter as
+// the claims snapshot does, without the impl's parameters (#29):
+// `Reader::first`, not `Reader::<'a>::first`; `<Reader as
+// std::fmt::Display>::fmt`, not `<Reader<'a> as std::fmt::Display>::fmt`.
+struct Reader<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn first(&self) -> u8 {
+        *self.bytes.first().unwrap()
+    }
+}
+
+impl<'a> fmt::Display for Reader<'a> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:p}", self.bytes)
+    }
+}
+
+struct Wrap<T> {
+    items: Vec<T>,
+}
+
+impl<T: Copy> Wrap<T> {
+    fn head(&self) -> T {
+        *self.items.first().unwrap()
+    }
+
+    #[warrant(effects(console))]
+    fn show(&self) {
+        println!("{}", self.items.len());
+    }
+}
+
+// A callee of the project is named the same way: `Wrap::show`.
+fn show_wrap(wrap: &Wrap<u8>) {
+    wrap.show();
+}
+
 // `main` is a function like any other; this one says what it does.
 #[warrant(effects(console))]
 fn main() {
@@ -257,4 +297,8 @@ fn main() {
     shell::show(1);
     let _ = shell::load();
     let _ = waves();
+    let reader = Reader { bytes: &[1] };
+    let wrap = Wrap { items: vec![1u8] };
+    println!("{} {reader}", reader.first() + wrap.head());
+    show_wrap(&wrap);
 }

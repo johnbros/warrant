@@ -180,6 +180,9 @@ fn write_if_changed(file: &Path, text: &str) -> std::io::Result<()> {
 /// `impl<'a> Tr for fn(&'a u8)`) or that overlap under `specialization`;
 /// [`Snapshot::duplicate_paths`] catches those, and functions of one name
 /// in different blocks of one function.
+///
+/// Diagnostics name every function outside std by this path too (#29, see
+/// `fn_name` in `lib.rs`), so an error and the snapshot agree.
 pub fn snapshot_path(tcx: TyCtxt<'_>, def_id: DefId) -> String {
     // Untrimmed, so a path does not change when an unrelated item with the
     // same name appears elsewhere in the crate graph.

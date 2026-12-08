@@ -153,7 +153,7 @@ note: here it calls `save`, which has effect `db_write`
 LL |         save(self.id);
    |         ^^^^^^^^^^^^^
    = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
-   = note: code with a claim that calls `<Order as std::clone::Clone>::clone` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
+   = note: code with a claim in this crate that calls `<Order as std::clone::Clone>::clone` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
    = help: declare what `<Order as std::clone::Clone>::clone` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
    = note: `#[warn(warrant_impl_exceeds_default)]` on by default
 
@@ -169,7 +169,7 @@ note: here it calls `std::fs::read`, which has effect `fs`
 LL |         let _ = std::fs::read("orders.log");
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: the claims on `std::fmt::Display::fmt` come from the built-in table: `"std::fmt::*" = "pure, deterministic"`
-   = note: code with a claim that calls `<Order as std::fmt::Display>::fmt` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
+   = note: code with a claim in this crate that calls `<Order as std::fmt::Display>::fmt` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
    = help: declare what `<Order as std::fmt::Display>::fmt` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 warning: `<Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`
@@ -184,7 +184,7 @@ note: here it calls `send`, which has effect `network`
 LL |         send(self.0);
    |         ^^^^^^^^^^^^
    = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
-   = note: code with a claim that calls `<Ticks as std::iter::Iterator>::next` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
+   = note: code with a claim in this crate that calls `<Ticks as std::iter::Iterator>::next` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
    = help: declare what `<Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 warning: `<ParseError as std::convert::From<std::num::ParseIntError>>::from` has no `#[warrant]` claim, and does more than the claims the table gives `std::convert::From::from`
@@ -199,7 +199,7 @@ note: here it calls `save`, which has effect `db_write`
 LL |         save(0);
    |         ^^^^^^^
    = note: the claims on `std::convert::From::from` come from the built-in table: `"std::convert::From::from" = "pure, deterministic"`
-   = note: code with a claim that calls `<ParseError as std::convert::From<std::num::ParseIntError>>::from` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
+   = note: code with a claim in this crate that calls `<ParseError as std::convert::From<std::num::ParseIntError>>::from` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
    = help: declare what `<ParseError as std::convert::From<std::num::ParseIntError>>::from` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 error: `lookups` is declared `pure` but calls `<Registry as std::ops::Index<u32>>::index`, which has effect `may_panic`

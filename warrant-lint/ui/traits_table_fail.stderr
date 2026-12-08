@@ -149,7 +149,7 @@ note: here it calls `send`, which has effect `network`
 LL |         send(self.0);
    |         ^^^^^^^^^^^^
    = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
-   = note: code with a claim that calls `<Ticks as std::iter::Iterator>::next` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
+   = note: code with a claim in this crate that calls `<Ticks as std::iter::Iterator>::next` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
    = help: declare what `<Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
    = note: `#[warn(warrant_impl_exceeds_default)]` on by default
 
@@ -338,7 +338,7 @@ note: here it calls `std::fs::metadata`, which has effect `fs`
 LL |         let _ = std::fs::metadata("remote");
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: the claims on `std::ops::Deref::deref` come from the built-in table: `"std::ops::Deref::deref" = "pure, deterministic"`
-   = note: code with a claim that calls `<Remote as std::ops::Deref>::deref` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
+   = note: code with a claim in this crate that calls `<Remote as std::ops::Deref>::deref` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
    = help: declare what `<Remote as std::ops::Deref>::deref` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 error: `remote_retries` is declared `pure` but implicitly calls `<Remote as std::ops::Deref>::deref`, which has no `#[warrant]` claim and does more than the claims the table gives `std::ops::Deref::deref`

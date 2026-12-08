@@ -76,7 +76,7 @@ mod snapshot;
 mod workspace;
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -338,15 +338,21 @@ declare_lint! {
     /// that. An impl without one is checked quietly against the entry. If it
     /// keeps to it, nothing is reported and calls that resolve to it get the
     /// entry's claims. If it does not, this warning is reported once, at the
-    /// impl, and every call with a claim that resolves to the impl, or passes
-    /// its type to generic code that may call it, is reported as a call with
-    /// unknown claims (`warrant_unverified` or `warrant_unknown_callee`).
+    /// impl, and every call with a claim in the same crate that resolves to
+    /// the impl, or passes its type to generic code that may call it, is
+    /// reported as a call with unknown claims (`warrant_unverified` or
+    /// `warrant_unknown_callee`). Crates that depend on this one never check
+    /// its body, and assume the entry's claims for it (#16, #34).
     ///
     /// ### Why is this bad?
     ///
     /// Nothing says what the impl does, and it does more than code calling
-    /// the trait assumes. Code that never claims anything is unaffected, so
-    /// this is a warning, not an error.
+    /// the trait assumes. This warning is the only place that shows: other
+    /// crates with claims that use the type are not told. Code that never
+    /// claims anything is unaffected, so this is a warning, not an error. In
+    /// a crate with no claims of its own whose types no crate with claims
+    /// uses, `#![allow(unknown_lints, warrant_impl_exceeds_default)]` at the
+    /// crate root silences it without a dependency on Warrant.
     ///
     /// ### Example
     ///
@@ -428,6 +434,9 @@ struct Warrant {
     /// value it drops, so that each is reported once per function (see
     /// [`Warrant::check_drop_glue`]). Only looked up, never iterated.
     drops_reported: RefCell<Vec<(DefId, String)>>,
+    /// Whether the crate being checked claims anything (see
+    /// [`Warrant::crate_has_claims`]), worked out when first asked.
+    has_claims: OnceCell<bool>,
 }
 
 /// Registers the lints with rustc. Dylint calls this when it loads the library.
@@ -450,6 +459,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             in_progress: RefCell::default(),
             out: Sink::Emit(RefCell::default()),
             drops_reported: RefCell::default(),
+            has_claims: OnceCell::new(),
         })
     }));
 }
@@ -543,7 +553,7 @@ impl Warrant {
                 &owned
             }
         };
-        let caller_name = cx.tcx.def_path_str(caller);
+        let caller_name = fn_name(cx.tcx, caller);
         let site = Site {
             caller,
             caller_name: &caller_name,
@@ -1069,7 +1079,7 @@ impl Warrant {
             return;
         }
         let TableDefault { trait_fn, findings } = &default;
-        let name = tcx.def_path_str(impl_fn);
+        let name = fn_name(tcx, impl_fn);
         let trait_name = &trait_fn.name;
         const SHOWN: usize = 3;
         let span = report_span(cx, tcx.def_span(impl_fn));
@@ -1099,12 +1109,19 @@ impl Warrant {
             Some(claims) => format!("is checked as if `{name}` claimed `{claims}`"),
             None => "is told the call's claims are unknown".into(),
         };
+        // Only markers cross crates, and a dependency's bodies are never
+        // checked again: a crate with claims that uses the type takes the
+        // table's word for the impl, and is told nothing (#16). This warning
+        // is the only place that shows, so it stays in a crate with no
+        // claims too (#34), with a way to silence it there.
         notes.push(format!(
-            "code with a claim that calls `{name}` on a known type, passes the type to generic \
-             code, or converts it to `dyn`, {treated}; only calls where the lint can't see the \
-             type (inside std, or through a `dyn` made elsewhere) still assume the table's claims"
+            "code with a claim in this crate that calls `{name}` on a known type, passes the \
+             type to generic code, or converts it to `dyn`, {treated}; crates that depend on \
+             this one don't check its body and assume the table's claims for it, as do calls \
+             here where the lint can't see the type (inside std, or through a `dyn` made \
+             elsewhere)"
         ));
-        let help = if is_derived(tcx, impl_fn) {
+        let mut helps = vec![if is_derived(tcx, impl_fn) {
             format!(
                 "`{name}` is derived, so it can't carry a claim; implement the trait by hand with \
                  a `#[warrant(...)]` claim to give it one"
@@ -1114,7 +1131,15 @@ impl Warrant {
                 "declare what `{name}` does with `#[warrant(...)]`; it may claim more than the \
                  table does, and code that calls it is then checked against that"
             )
-        };
+        }];
+        if !self.crate_has_claims(cx) {
+            helps.push(
+                "this crate has no claims of its own: if no crate with claims uses this impl, \
+                 `#![allow(unknown_lints, warrant_impl_exceeds_default)]` at the crate root \
+                 silences this warning, and needs no dependency on `warrant-macros`"
+                    .into(),
+            );
+        }
         cx.emit_span_lint(
             WARRANT_IMPL_EXCEEDS_DEFAULT,
             span,
@@ -1125,9 +1150,30 @@ impl Warrant {
                 ),
                 span_notes,
                 notes,
-                helps: vec![help],
+                helps,
             },
         );
+    }
+
+    /// Whether the crate being checked claims anything: a `#[warrant]` on
+    /// one of its functions, or a default in `dylint.toml` for it or one of
+    /// its modules. Worked out once, from the crate's items in definition
+    /// order, so it does not depend on the order they are checked in.
+    fn crate_has_claims(&self, cx: &LateContext<'_>) -> bool {
+        *self.has_claims.get_or_init(|| {
+            let tcx = cx.tcx;
+            let krate = tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE);
+            self.config
+                .defaults
+                .for_crate(krate.as_str())
+                .next()
+                .is_some()
+                || tcx.hir_crate_items(()).definitions().any(|def_id| {
+                    let def_id = def_id.to_def_id();
+                    matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn)
+                        && claims_of(cx, def_id).is_some()
+                })
+        })
     }
 
     /// Checks that a trait impl method with its own `#[warrant]` claims no
@@ -1158,7 +1204,7 @@ impl Warrant {
             return;
         }
 
-        let name = tcx.def_path_str(impl_fn);
+        let name = fn_name(tcx, impl_fn);
         let trait_name = &bound.name;
         let mut span_notes = Vec::new();
         let mut notes = Vec::new();
@@ -1306,7 +1352,7 @@ impl Warrant {
         {
             return Callee {
                 def_id: impl_fn,
-                name: tcx.def_path_str(impl_fn),
+                name: fn_name(tcx, impl_fn),
                 claims: Some((Cow::Owned(claims), source(default))),
                 keys: Vec::new(),
                 impl_fn: None,
@@ -1318,7 +1364,7 @@ impl Warrant {
         if let Some((claims, default)) = self.declared(cx, def_id) {
             return Callee {
                 def_id,
-                name: tcx.def_path_str(def_id),
+                name: fn_name(tcx, def_id),
                 claims: Some((Cow::Owned(claims), source(default))),
                 keys: Vec::new(),
                 impl_fn,
@@ -1334,7 +1380,7 @@ impl Warrant {
                 paths::function_path(tcx, def_id).and_then(|path| self.config.table.lookup(&path));
             return Callee {
                 def_id,
-                name: tcx.def_path_str(def_id),
+                name: fn_name(tcx, def_id),
                 claims: None,
                 keys: Vec::new(),
                 impl_fn,
@@ -1351,7 +1397,7 @@ impl Warrant {
             && let Some(default) = self.table_default(cx, impl_fn)
             && !default.keeps()
         {
-            let name = tcx.def_path_str(impl_fn);
+            let name = fn_name(tcx, impl_fn);
             return match default.claims() {
                 Some(claims) => Callee {
                     def_id: impl_fn,
@@ -1431,7 +1477,7 @@ impl Warrant {
         }
         Callee {
             def_id,
-            name: path.clone().unwrap_or_else(|| tcx.def_path_str(def_id)),
+            name: path.clone().unwrap_or_else(|| fn_name(tcx, def_id)),
             claims: None,
             keys: [path, typed].into_iter().flatten().collect(),
             impl_fn,
@@ -1733,10 +1779,10 @@ impl Warrant {
                     }
                 }
             };
-            // An impl for a type with no path (`*const T`, `fn()`) prints as
-            // `core::hash::impls::<impl Hash for *const T>::hash`; name it
+            // A std impl for a type with no path (`*const T`, `fn()`) prints
+            // as `core::hash::impls::<impl Hash for *const T>::hash`; name it
             // by the type it was reached for instead.
-            let mut name = tcx.def_path_str(impl_fn);
+            let mut name = fn_name(tcx, impl_fn);
             if name.contains("<impl ") {
                 let trait_path = tcx.def_path_str(tcx.parent(trait_fn));
                 name = format!("<{self_ty} as {trait_path}>::{}", tcx.item_name(impl_fn));
@@ -2049,7 +2095,7 @@ impl Warrant {
         if dropped.is_empty() {
             return;
         }
-        let caller_name = tcx.def_path_str(caller);
+        let caller_name = fn_name(tcx, caller);
         for value in dropped {
             let site = Site {
                 caller,
@@ -3457,7 +3503,7 @@ impl Warrant {
                 brief.notes.push(format!(
                     "see the first report of `{}` in `{}` for how to declare it",
                     repeat.callee,
-                    tcx.def_path_str(caller)
+                    fn_name(tcx, caller)
                 ));
                 kept[i].diag = brief;
             } else {
@@ -3484,7 +3530,7 @@ impl Warrant {
                 "`{}` also calls {keys} with no claims; if one claim fits all of them, one entry \
                  covers everything under `{parent}`:\n[warrant_lint.claims]\n\
                  \"{parent}::*\" = \"...\"",
-                tcx.def_path_str(caller)
+                fn_name(tcx, caller)
             );
             let helps = &mut kept[i].diag.helps;
             helps.insert(1.min(helps.len()), help);
@@ -4654,7 +4700,7 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
             Some(impl_fn) => format!(
                 "add a `#[warrant(...)]` claim to `{name}`, which every implementation must then \
                  keep to, or to `{}`",
-                cx.tcx.def_path_str(impl_fn)
+                fn_name(cx.tcx, impl_fn)
             ),
             None => format!("add a `#[warrant(...)]` claim to `{name}`"),
         };
@@ -4666,7 +4712,7 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
     } else if let Some(impl_fn) = local_impl {
         // A trait from elsewhere with no claims, implemented here: the impl
         // is what the user can annotate.
-        let impl_name = cx.tcx.def_path_str(impl_fn);
+        let impl_name = fn_name(cx.tcx, impl_fn);
         (
             format!(
                 "{} `{impl_name}`, which has no `#[warrant]` claim, and `{name}`, the trait \
@@ -5636,6 +5682,25 @@ fn bang_macro_call(mut span: Span) -> Option<Span> {
     call
 }
 
+/// How a diagnostic names a function. One outside std (the crate being
+/// checked, the rest of the workspace, other dependencies) is named by its
+/// path in the claims snapshot, `snapshot::snapshot_path` (#29): no
+/// lifetimes, and an impl's generic arguments only where they tell impls
+/// apart (`Reader::first` for a method in `impl<'a> Reader<'a>`, not
+/// rustc's `Reader::<'a>::first`), so a name copied from an error can be
+/// searched for in the snapshot. One in another crate starts with that
+/// crate's name (`store::db::save`), as in the table keys a user writes for
+/// it; the crate's own snapshot file leaves it out. A std function is named
+/// as rustc prints it; a std callee with a table entry is named by its key
+/// instead, where it is resolved.
+fn fn_name(tcx: TyCtxt<'_>, def_id: DefId) -> String {
+    if paths::is_std(tcx, def_id) {
+        tcx.def_path_str(def_id)
+    } else {
+        snapshot::snapshot_path(tcx, def_id)
+    }
+}
+
 /// The claims declared on `def_id`, read from the marker `warrant-macros`
 /// leaves behind: the doc attribute that ends with `<!-- warrant/2 -->`,
 /// wherever it is among the item's attributes. The first doc attribute with
@@ -5674,6 +5739,8 @@ mod tests {
             "traits_fail",
             "traits_table_pass",
             "traits_table_fail",
+            // A crate with no claims at all (#34).
+            "traits_table_unclaimed",
             "calls_pass",
             "calls_fail",
             "callbacks_pass",

@@ -581,7 +581,7 @@ note: here it calls `std::time::Instant::now`, which has effect `clock`
 LL |         self.0 ^= bytes.len() as u64 ^ std::time::Instant::now().elapsed().as_nanos() as u64;
    |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: the claims on `std::hash::Hasher::write` come from the built-in table: `"std::hash::Hasher::write" = "pure, deterministic"`
-   = note: code with a claim that calls `<Unclaimed as std::hash::Hasher>::write` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; only calls where the lint can't see the type (inside std, or through a `dyn` made elsewhere) still assume the table's claims
+   = note: code with a claim in this crate that calls `<Unclaimed as std::hash::Hasher>::write` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
    = help: declare what `<Unclaimed as std::hash::Hasher>::write` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
    = note: `#[warn(warrant_impl_exceeds_default)]` on by default
 
