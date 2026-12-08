@@ -77,7 +77,7 @@ mod workspace;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -428,6 +428,20 @@ struct Warrant {
     /// value it drops, so that each is reported once per function (see
     /// [`Warrant::check_drop_glue`]). Only looked up, never iterated.
     drops_reported: RefCell<Vec<(DefId, String)>>,
+    /// For each function, what its line in the claims snapshot says besides
+    /// its claims (see [`Noted`]). Only looked up, never iterated.
+    noted: RefCell<HashMap<DefId, Noted>>,
+}
+
+/// What a function's line in the claims snapshot says besides its claims
+/// and the default they come from.
+#[derive(Default)]
+struct Noted {
+    /// The lints a finding of which against the function's claims, in its
+    /// body, was not reported because the lint is allowed (`allowed`) or
+    /// expected (`expected`) there (#41), by name, sorted.
+    allowed: BTreeSet<String>,
+    expected: BTreeSet<String>,
 }
 
 /// Registers the lints with rustc. Dylint calls this when it loads the library.
@@ -450,6 +464,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             in_progress: RefCell::default(),
             out: Sink::Emit(RefCell::default()),
             drops_reported: RefCell::default(),
+            noted: RefCell::default(),
         })
     }));
 }
@@ -465,15 +480,30 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
 
     /// Writes the claims snapshot, if `dylint.toml` asks for one. This runs
     /// after every other check, and also when they found violations: the
-    /// snapshot records what is claimed, not whether it holds.
+    /// snapshot records what is claimed, not whether it holds (#35).
     fn check_crate_post(&mut self, cx: &LateContext<'tcx>) {
         // Anything not flushed at the end of its function's body.
         self.flush(cx, None);
         self.check_default_keys(cx);
         if let Some(dir) = &self.config.snapshot {
-            snapshot::write(cx, dir, &self.config.defaults, |def_id| {
-                self.default_for(cx, def_id)
-            });
+            let noted = self.noted.borrow();
+            snapshot::write(
+                cx,
+                dir,
+                &self.config.defaults,
+                |def_id| self.default_for(cx, def_id),
+                |def_id, marks| {
+                    let Some(noted) = noted.get(&def_id) else {
+                        return;
+                    };
+                    for lint in &noted.allowed {
+                        marks.add_allowed(lint);
+                    }
+                    for lint in &noted.expected {
+                        marks.add_expected(lint);
+                    }
+                },
+            );
         }
     }
 
@@ -1180,6 +1210,18 @@ impl Warrant {
              every implementation must keep within them"
         ));
         let span = tcx.def_span(impl_fn);
+        // An impl that claims more than its trait method, accepted with
+        // `allow` or `expect`, says so on its line in the snapshot: callers
+        // through the trait believe less than it does.
+        for (lint, found) in [
+            (WARRANT_EFFECTS, !excess.effects.is_empty()),
+            (WARRANT_IDEMPOTENT, !excess.retry_hazards.is_empty()),
+            (WARRANT_DETERMINISTIC, excess.nondeterministic),
+        ] {
+            if found {
+                self.note_silenced(tcx, impl_fn, lint, cx.last_node_with_lint_attrs);
+            }
+        }
 
         if !excess.effects.is_empty() {
             let effects = list_effects(&excess.effects);
@@ -3238,6 +3280,11 @@ impl Warrant {
             let level = tcx.lint_level_spec_at_node(p.lint, p.hir_id);
             level.is_allow() || level.is_expect()
         };
+        // Whatever the rules below make of them, findings the lint is
+        // allowed or expected at go on their function's line.
+        for p in &mine {
+            self.note_silenced(tcx, p.caller, p.lint, p.hir_id);
+        }
 
         // A dropped value's effect that a call in the same function is
         // already reported for is fixed with it.
@@ -3351,6 +3398,26 @@ impl Warrant {
 
         for p in kept {
             tcx.emit_node_span_lint(p.lint, p.hir_id, p.span, p.diag);
+        }
+    }
+}
+
+impl Warrant {
+    /// Notes, for the line of `caller` in the claims snapshot, a finding of
+    /// `lint` against its claims at `hir_id`, if it is not reported because
+    /// the lint is allowed or expected there (#41): by an attribute on the
+    /// function, on anything around `hir_id` in it, on its module or crate,
+    /// or on the command line. The level is rustc's at that node, so the
+    /// note does not depend on the order findings are made in.
+    fn note_silenced(&self, tcx: TyCtxt<'_>, caller: DefId, lint: &'static Lint, hir_id: HirId) {
+        let level = tcx.lint_level_spec_at_node(lint, hir_id);
+        let mut noted = self.noted.borrow_mut();
+        if level.is_allow() {
+            let noted = noted.entry(caller).or_default();
+            noted.allowed.insert(lint.name_lower());
+        } else if level.is_expect() {
+            let noted = noted.entry(caller).or_default();
+            noted.expected.insert(lint.name_lower());
         }
     }
 }

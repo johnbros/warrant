@@ -2,8 +2,8 @@
 //! has almost no `#[warrant]` attributes: `dylint.toml` says every function
 //! in the crate without one is `pure, deterministic` (#23), so each is
 //! checked against that when `sim` is linted, and `app` sees it with that
-//! claim. A function with its own `#[warrant]` is an exception, and is the
-//! only kind of line in `warrant/sim.lib.claims` besides the defaults.
+//! claim. A function with its own `#[warrant]` is an exception, and its line
+//! in `warrant/sim.lib.claims` has no default mark.
 
 pub mod render;
 
@@ -39,4 +39,27 @@ pub trait Rule {
 #[warrant(effects(console))]
 pub fn trace(pos: Pos) {
     println!("{pos:?}");
+}
+
+/// Counts a tick. `unwrap` may panic, which the default's `pure` does not
+/// allow; the author accepts that with `allow`, which passes the build, so
+/// the snapshot says so on the line: ``tick = deterministic, pure  # default
+/// `sim`, allow(warrant_effects)`` (#41).
+#[cfg_attr(dylint_lib = "warrant_lint", allow(warrant_effects))]
+pub fn tick(count: u8) -> u8 {
+    count.checked_add(1).unwrap()
+}
+
+/// Sways every time given. `render::sway` is only `pure`, so calling it
+/// breaks this function's `deterministic`; an `expect` on one statement in
+/// a closure accepts it, and the line says `expect(warrant_deterministic)`.
+pub fn sway_all(times: &[f64]) -> Vec<f64> {
+    times
+        .iter()
+        .map(|&t| {
+            #[cfg_attr(dylint_lib = "warrant_lint", expect(warrant_deterministic))]
+            let swayed = render::sway(t);
+            swayed
+        })
+        .collect()
 }

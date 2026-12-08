@@ -1,4 +1,4 @@
-# warrant claims v4: crate `store` (lib). Written by warrant-lint; do not edit.
+# warrant claims v5: crate `store` (lib). Written by warrant-lint; do not edit.
 <cart::Cart as std::default::Default>::default = pure
 <log::LogLines as std::iter::Iterator>::next = effects(fs)
 <std::vec::Vec<units::Qty<_>> as units::Unit>::unit = deterministic, pure

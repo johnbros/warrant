@@ -18,7 +18,8 @@ snapshot = "warrant"
 # its own is checked as if it said `pure, deterministic`, and code in `app`
 # that calls one sees that claim. `sim::render` is only `pure`. A function
 # with its own `#[warrant]` is an exception; the snapshot lists the defaults
-# in `sim`'s header and the exceptions as lines.
+# in `sim`'s header and every function as a line, an exception without the
+# default mark.
 [warrant_lint.default]
 "sim" = "pure, deterministic"
 "sim::render" = "pure"

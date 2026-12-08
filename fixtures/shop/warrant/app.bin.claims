@@ -1,4 +1,5 @@
-# warrant claims v4: crate `app` (bin). Written by warrant-lint; do not edit.
+# warrant claims v5: crate `app` (bin). Written by warrant-lint; do not edit.
+<mailer::Pager as store::orders::Notifier>::notify = effects(console, network)  # allow(warrant_effects)
 audit::append = effects(fs)
 audit_lines = pure
 cart_total = pure
@@ -21,7 +22,8 @@ receipt::receipt_lines = pure
 receipt::receipt_sku = pure
 receipt::receipt_tax = pure
 receipt::receipt_total = pure
-replay = effects(db_read)
+replay = effects(db_read)  # allow(warrant_effects)
 reprice = idempotent, effects(db_read, db_write)
 retry_checkout = idempotent, effects(db_read, db_write)
 sku_for = effects(db_read)
+taxed_note = pure  # expect(warrant_effects, warrant_unverified)

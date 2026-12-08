@@ -27,7 +27,8 @@ fn quote_and_log(item: u32) -> u32 {
 }
 
 /// Re-records an order. The `db_write` is deliberate and acknowledged, so
-/// the lint is allowed at this one call site.
+/// the lint is allowed at this one call site, and the snapshot's line says
+/// `allow(warrant_effects)` (#41).
 #[warrant(effects(db_read))]
 fn replay(item: u32) {
     let total = db::load_price(item);
@@ -116,6 +117,20 @@ fn audit_lines(lines: &[(u32, u32)]) {
     pricing::each_line_price(lines, audit::append);
 }
 
+/// Notes a price with its tax, under a `pure` claim that does not hold: it
+/// writes the audit log and calls `store::pricing::sales_tax`, which has no
+/// claim. Both are accepted with `expect`, so the build passes and the
+/// snapshot's line says `expect(warrant_effects, warrant_unverified)` (#41).
+#[warrant(pure)]
+#[cfg_attr(
+    dylint_lib = "warrant_lint",
+    expect(warrant_effects, warrant_unverified)
+)]
+fn taxed_note(price: u32) -> u32 {
+    audit::append(price);
+    price + pricing::sales_tax(price)
+}
+
 fn main() {
     let _ = checkout(1);
     let _ = quote_and_log(1);
@@ -133,9 +148,11 @@ fn main() {
     let _ = receipt::receipt_sku(1);
     let _ = sku_for(1);
     let _ = quote_with_tax(1);
+    let _ = taxed_note(1);
     let _ = receipt::receipt_tax(1);
     let _ = receipt::heading_text(&receipt::Heading);
     mailer::Mailer.notify(1);
+    mailer::Pager.notify(1);
     let _ = history::log_size("orders.log");
     let _ = history::longest_entry("orders.log");
     let _ = history::entry_count("orders.log");

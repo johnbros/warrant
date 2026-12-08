@@ -250,7 +250,7 @@ For a crate that must be `deterministic` throughout (a game's simulation, say), 
 - **Derives are exempt**: `#[derive(...)]` output (std's or another crate's) can't carry a `#[warrant]`, and a derived `Debug` is never `deterministic`, so derived impls keep the rules for unannotated impls above. Code that calls them is still checked: `format!("{p:?}")` in a covered function is an error there.
 - Not covered: functions in `extern` blocks, `const`/`static` items, and build scripts. `main` and `const fn` are functions like any other. A `--tests` build checks nothing against a default (the normal build checks every covered function), so tests and `#[cfg(test)]` code are not held to it.
 - **Typos are reported** (provisional): a key that names no module of its crate (`"sim::wrold"`), or a crate that is neither in the workspace nor a dependency (`"smi"`), gets a `warrant_unmatched_default` warning, since it covers nothing. The lint asks cargo for the workspace's targets (`cargo metadata --offline`), so a key for a module of a package's binary is not mistaken for a typo in its library's build. A module compiled out by `cfg` is not seen; allow the lint in that crate's root if that is why.
-- The [snapshot](#a-snapshot-of-every-claim) lists each default that covers the crate in its header, and every function the default covers as a line of its own, marked ``# default `sim` `` (#26). So a function that joins or leaves the checked surface, by being added, renamed, removed or moved out of a covered module, shows up in the snapshot's diff, and an exception shows up as a line losing its mark.
+- The [snapshot](#a-snapshot-of-every-claim) lists each default that covers the crate in its header, and every function the default covers as a line of its own, marked ``# default `sim` `` (#26). So a function that joins or leaves the checked surface, by being added, renamed, removed or moved out of a covered module, shows up in the snapshot's diff, and an exception shows up as a line losing its default mark. An exception made with `allow` or `expect` instead shows up too, as a mark on the line (#41).
 
 ## Declaring effects for code you don't own
 
@@ -292,7 +292,7 @@ snapshot = "warrant"   # a directory, relative to the workspace root
 Each run of `cargo dylint` then writes one file per crate, `warrant/<crate>.lib.claims` or `warrant/<crate>.bin.claims`, listing every function in that crate with a `#[warrant]` or a default claim (private ones, trait methods and impl methods included), one line each, sorted, in the attribute's own syntax. Commit the files like `Cargo.lock`:
 
 ```text
-# warrant claims v4: crate `store` (lib). Written by warrant-lint; do not edit.
+# warrant claims v5: crate `store` (lib). Written by warrant-lint; do not edit.
 <cart::Cart as std::default::Default>::default = pure
 <units::Cents as std::convert::From<u32>>::from = deterministic, pure
 <units::Prices as std::iter::Iterator>::next = deterministic, pure
@@ -304,7 +304,7 @@ units::Prices::over = deterministic, pure
 units::Qty::<u8>::small = deterministic, pure
 ```
 
-Paths name the function without the details that can change while it stays the same function (#21). Lifetimes are never printed, and a type's or trait's generic arguments only when one of them is more than a parameter of the impl, with those parameters written `_`: `impl<'a> Prices<'a>` and `impl Prices<'_>` both give `units::Prices::over`, while `impl From<u32> for Cents` and `impl From<u64> for Cents`, or `impl Qty<u8>` and `impl Qty<u16>`, print apart. So adding a lifetime parameter or renaming one changes no line. There are no line numbers, file names or timestamps, so moving code around changes nothing, and changing one claim changes one line. The file is written even when the crate fails the lint (but not when it fails to compile, since the lint does not run then), and only when its text changes. A crate with no claims has no file. Off by default. Provisional (#13).
+Paths name the function without the details that can change while it stays the same function (#21). Lifetimes are never printed, and a type's or trait's generic arguments only when one of them is more than a parameter of the impl, with those parameters written `_`: `impl<'a> Prices<'a>` and `impl Prices<'_>` both give `units::Prices::over`, while `impl From<u32> for Cents` and `impl From<u64> for Cents`, or `impl Qty<u8>` and `impl Qty<u16>`, print apart. So adding a lifetime parameter or renaming one changes no line. There are no line numbers, file names or timestamps, so moving code around changes nothing, and changing one claim changes one line. The file is written even when the crate fails the lint (but not when it fails to compile, since the lint does not run then), and only when its text changes. It records what is claimed, not whether it holds: a crate that fails the lint fails the build and CI, so a committed snapshot comes from a passing run (#35). A crate with no claims has no file. Off by default. Provisional (#13).
 
 In CI, check that the committed snapshot is current: run the lint, then fail if it changed anything.
 
@@ -316,24 +316,30 @@ test -z "$(git status --porcelain -- warrant/)"   # also fails on a new crate's 
 
 A reviewer reads the snapshot's diff instead of hunting for `#[warrant]` changes in the code diff.
 
-A crate covered by a [default](#a-default-claim-for-a-whole-crate-or-module) lists it after the first line, and every function the default covers has a line like any other, sorted with the rest, ending in ``  # default `module` `` to name the default its claims come from (#26). A function with its own `#[warrant]` (an exception) has a line without the mark. Functions a default does not cover (derived trait impls, impl methods held to their trait method's `#[warrant]`) have no line, as before:
+A crate covered by a [default](#a-default-claim-for-a-whole-crate-or-module) lists it after the first line, and every function the default covers has a line like any other, sorted with the rest, ending in ``  # default `module` `` to name the default its claims come from (#26). A function with its own `#[warrant]` (an exception) has a line without the default mark. Functions a default does not cover (derived trait impls, impl methods held to their trait method's `#[warrant]`) have no line, as before:
 
 ```text
-# warrant claims v4: crate `sim` (lib). Written by warrant-lint; do not edit.
+# warrant claims v5: crate `sim` (lib). Written by warrant-lint; do not edit.
 # default `sim` = deterministic, pure
 # default `sim::render` = pure
 Rule::apply = deterministic, pure  # default `sim`
 advance = deterministic, pure  # default `sim`
 render::sway = pure  # default `sim::render`
 step = deterministic, pure  # default `sim`
+sway_all = deterministic, pure  # default `sim`, expect(warrant_deterministic)
+tick = deterministic, pure  # default `sim`, allow(warrant_effects)
 trace = effects(console)
 ```
 
-So moving a function out of a covered module, which silently stops it being checked, removes its line. To read a line back, split it at its last ` = `, then split what follows at `  # default `. The format went from `v2` to `v3` when default lines were added (#23), and from `v3` to `v4` when covered functions got lines (#26); each time every file's first line changed once, and the lint rewrites an old file the next time it checks the crate.
+So moving a function out of a covered module, which silently stops it being checked, removes its line.
+
+A finding against a function's claims that an `allow` or `expect` silences (on the function, on a statement in it, its module, its crate or the command line) passes the build, so the snapshot says so on the function's line, whether its claims are its own `#[warrant]` or a default (#41): ``tick = deterministic, pure  # default `sim`, allow(warrant_effects)``, ``taxed_note = pure  # expect(warrant_effects, warrant_unverified)``. The lints counted are the ones whose findings mean the claims may not hold: `warrant_effects`, `warrant_unverified`, `warrant_unknown_callee`, `warrant_idempotent` and `warrant_deterministic`, including a trait impl method's claim beyond its trait method's, which marks the impl's line.
+
+A line's marks follow two spaces and `#`, separated by `, `, in a fixed order: ``default `module` ``, then `allow(...)`, then `expect(...)`, each list of lints sorted. To read a line back, split it at the first `  # `, then split what precedes that at its last ` = `. The format went from `v2` to `v3` when default lines were added (#23), from `v3` to `v4` when covered functions got lines (#26), and to `v5` when lines got marks besides the default (#41); each time every file's first line changed once, and the lint rewrites an old file the next time it checks the crate.
 
 Known limits: cargo does not recheck a crate that has not changed, so a deleted or hand-edited snapshot file is only rewritten the next time that crate is checked (`touch` a source file, or start clean, as CI does); a crate removed from the workspace leaves its file behind; the snapshot reflects the features and targets `cargo dylint` checked (`--tests` builds are skipped, so claims in `#[cfg(test)]` code are not listed); two binaries with the same name in different packages would share one file. If two functions in one crate print the same path (two `fn inner` in different blocks of one function, or two impls that differ only in lifetimes, such as `impl Tr for fn(&u8)` beside `impl<'a> Tr for fn(&'a u8)`), both lines are written and the lint warns that they can't be told apart.
 
-[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, a `deterministic` function called from a `deterministic` one in another crate, an asserted `idempotent` called from another crate, an iterator whose `next` claims `effects(fs)` iterated from another crate, types whose snapshot lines show how paths are printed (a lifetime parameter, generic impls), a `dylint.toml` entry, an entry for a method a proc-macro derive generates in `app` (the `labels` crate), a function passed to another crate's higher-order function, an `allow` at one call site, an unknown callee from another crate, which is an error in a `pure` function and a warning in one with only `effects(...)`, a crate (`sim`) checked against a default claim and called from `app`, and its committed claims snapshot in [`fixtures/shop/warrant/`](fixtures/shop/warrant/).
+[`fixtures/shop/`](fixtures/shop/) is a small two-crate workspace wired up this way (with path dependencies instead of git), including a claim checked across the crate boundary, a `deterministic` function called from a `deterministic` one in another crate, an asserted `idempotent` called from another crate, an iterator whose `next` claims `effects(fs)` iterated from another crate, types whose snapshot lines show how paths are printed (a lifetime parameter, generic impls), a `dylint.toml` entry, an entry for a method a proc-macro derive generates in `app` (the `labels` crate), a function passed to another crate's higher-order function, `allow` and `expect` that the snapshot marks, an unknown callee from another crate, which is an error in a `pure` function and a warning in one with only `effects(...)`, a crate (`sim`) checked against a default claim and called from `app`, and its committed claims snapshot in [`fixtures/shop/warrant/`](fixtures/shop/warrant/).
 
 ## Layout
 
