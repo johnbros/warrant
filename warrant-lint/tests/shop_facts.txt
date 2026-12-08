@@ -1,0 +1,191 @@
+app (bin)
+  fn <game::Gravity as sim::Rule>::apply
+  fn <game::Wind as sim::Rule>::apply = deterministic, pure  # expect(warrant_effects)
+  fn <mailer::Beeper as store::orders::Notifier>::notify = effects(network)  # allow(warrant_effects)
+  fn <mailer::Mailer as store::orders::Notifier>::notify
+  fn <mailer::Pager as store::orders::Notifier>::notify = effects(console, network)  # allow(warrant_effects)
+  fn audit::append = effects(fs)
+  fn audit_lines = pure
+  fn cart_total = pure
+  fn checkout = effects(db_read, db_write)
+  fn game::camera = deterministic, pure
+  fn game::narrate = pure
+  fn game::position_hash = deterministic, pure
+  fn game::replay_run = deterministic, pure
+  fn history::entry_count = pure
+  fn history::log_size = effects(fs)
+  fn history::longest_entry = pure
+  fn lines_sum = deterministic, pure
+  fn lines_total = deterministic, pure
+  fn main
+  fn publish_price = idempotent, effects(db_read, fs)
+  fn quote_and_log = effects(db_read, fs)
+  fn quote_with_tax = effects(db_read)
+  fn receipt::Heading::label
+  fn receipt::heading_text = pure
+  fn receipt::receipt_line = pure
+  fn receipt::receipt_lines = pure
+  fn receipt::receipt_sku = pure
+  fn receipt::receipt_tax = pure
+  fn receipt::receipt_total = pure
+  fn replay = effects(db_read)  # allow(warrant_effects)
+  fn reprice = idempotent, effects(db_read, db_write)
+  fn retry_checkout = idempotent, effects(db_read, db_write)
+  fn sku_for = effects(db_read)
+  fn taxed_note = pure  # expect(warrant_effects, warrant_unverified)
+  impl <game::Gravity as sim::Rule>::apply of Rule::apply in sim, inherits
+  impl <game::Wind as sim::Rule>::apply of Rule::apply in sim, inherits
+  impl <mailer::Beeper as store::orders::Notifier>::notify of orders::Notifier::notify in store, inherits
+  impl <mailer::Mailer as store::orders::Notifier>::notify of orders::Notifier::notify in store, inherits
+  impl <mailer::Pager as store::orders::Notifier>::notify of orders::Notifier::notify in store
+  call <game::Wind as sim::Rule>::apply -> trace in sim
+  call <mailer::Mailer as store::orders::Notifier>::notify -> db::save_order in store
+  call audit_lines -> audit::append
+  call audit_lines -> pricing::each_line_price in store
+  call cart_total -> cart::Cart::add in store
+  call cart_total -> cart::Cart::new in store
+  call checkout -> orders::place_order in store
+  call game::camera -> render::sway in sim
+  call game::narrate -> trace in sim
+  call game::position_hash -> <Pos as std::hash::Hash>::hash in sim
+  call game::replay_run -> advance in sim
+  call game::replay_run -> step in sim
+  call history::entry_count -> <log::LogLines as std::iter::Iterator>::next in store
+  call history::entry_count -> log::LogLines::open in store
+  call history::log_size -> <log::LogLines as std::iter::Iterator>::next in store
+  call history::log_size -> log::LogLines::open in store
+  call history::longest_entry -> <log::LogLines as std::iter::Iterator>::next in store
+  call history::longest_entry -> log::LogLines::open in store
+  call lines_sum -> pricing::each_line_price in store
+  call lines_total -> pricing::line_price in store
+  call main -> <game::Gravity as sim::Rule>::apply
+  call main -> <game::Wind as sim::Rule>::apply
+  call main -> <mailer::Beeper as store::orders::Notifier>::notify
+  call main -> <mailer::Mailer as store::orders::Notifier>::notify
+  call main -> <mailer::Pager as store::orders::Notifier>::notify
+  call main -> audit_lines
+  call main -> cart::Cart::new in store
+  call main -> cart_total
+  call main -> checkout
+  call main -> game::camera
+  call main -> game::narrate
+  call main -> game::position_hash
+  call main -> game::replay_run
+  call main -> history::entry_count
+  call main -> history::log_size
+  call main -> history::longest_entry
+  call main -> lines_sum
+  call main -> lines_total
+  call main -> publish_price
+  call main -> quote_and_log
+  call main -> quote_with_tax
+  call main -> receipt::heading_text
+  call main -> receipt::receipt_line
+  call main -> receipt::receipt_lines
+  call main -> receipt::receipt_sku
+  call main -> receipt::receipt_tax
+  call main -> receipt::receipt_total
+  call main -> replay
+  call main -> reprice
+  call main -> retry_checkout
+  call main -> sku_for
+  call main -> taxed_note
+  call publish_price -> db::export_prices in store
+  call publish_price -> pricing::quote in store
+  call quote_and_log -> audit::append
+  call quote_and_log -> pricing::quote in store
+  call quote_with_tax -> pricing::quote in store
+  call quote_with_tax -> pricing::sales_tax in store
+  call receipt::heading_text -> receipt::Heading::label
+  call receipt::receipt_line -> audit::append
+  call receipt::receipt_line -> pricing::apply_discount in store
+  call receipt::receipt_lines -> cart::Cart::priciest in store
+  call receipt::receipt_lines -> pricing::format_price in store
+  call receipt::receipt_sku -> legacy::sku in store
+  call receipt::receipt_tax -> pricing::sales_tax in store
+  call receipt::receipt_total -> db::save_order in store
+  call replay -> db::load_price in store
+  call replay -> db::save_order in store
+  call reprice -> db::set_price in store
+  call reprice -> pricing::quote in store
+  call retry_checkout -> db::load_price in store
+  call retry_checkout -> db::save_order in store
+  call sku_for -> legacy::sku in store
+  call taxed_note -> audit::append
+  call taxed_note -> pricing::sales_tax in store
+  snapshot: 31 lines
+labels (lib)
+  fn derive_label
+  snapshot: none
+sim (lib)
+  fn <Pos as std::clone::Clone>::clone
+  fn <Pos as std::cmp::Eq>::assert_fields_are_eq
+  fn <Pos as std::cmp::Ord>::cmp
+  fn <Pos as std::cmp::PartialEq>::eq
+  fn <Pos as std::cmp::PartialOrd>::partial_cmp
+  fn <Pos as std::default::Default>::default
+  fn <Pos as std::fmt::Debug>::fmt
+  fn <Pos as std::hash::Hash>::hash
+  fn <Score as std::fmt::Display>::fmt = deterministic, pure  # default `sim`
+  fn <Score as std::hash::Hash>::hash = deterministic, pure  # default `sim`
+  fn Rule::apply = deterministic, pure  # trait, default `sim`
+  fn advance = deterministic, pure  # default `sim`
+  fn apply_with = deterministic, pure  # default `sim`, apart from `rule`, `settle`
+  fn read_boxed = deterministic, pure  # default `sim`, apart from `input`
+  fn read_byte = deterministic, pure  # default `sim`, apart from `r`
+  fn read_pos = deterministic, pure  # default `sim`, apart from `source`
+  fn render::sway = pure  # default `sim::render`
+  fn step = deterministic, pure  # default `sim`
+  fn sway_all = deterministic, pure  # default `sim`, expect(warrant_deterministic)
+  fn tick = deterministic, pure  # default `sim`, allow(warrant_effects)
+  fn trace = effects(console)
+  call <Pos as std::cmp::PartialOrd>::partial_cmp -> <Pos as std::cmp::Ord>::cmp
+  call advance -> step
+  call read_boxed -> read_byte
+  call read_pos -> read_byte
+  call sway_all -> render::sway
+  snapshot: 17 lines
+store (lib)
+  fn <cart::Cart as std::default::Default>::default = pure
+  fn <log::LogLines as std::iter::Iterator>::next = effects(fs)
+  fn <std::vec::Vec<units::Qty<_>> as units::Unit>::unit = deterministic, pure
+  fn <units::Cents as std::convert::From<u32>>::from = deterministic, pure
+  fn <units::Cents as std::convert::From<u64>>::from = deterministic, pure
+  fn <units::Prices as std::iter::Iterator>::next = deterministic, pure
+  fn <units::Qty<u32> as units::Unit>::unit = deterministic, pure
+  fn <units::Qty<u64> as units::Unit>::unit = deterministic, pure
+  fn cart::Cart::add = pure
+  fn cart::Cart::new = deterministic, pure
+  fn cart::Cart::priciest = pure
+  fn db::export_prices = assert(idempotent), effects(fs)
+  fn db::load_price = effects(db_read)
+  fn db::save_order = effects(db_write)
+  fn db::set_price = assert(idempotent), effects(db_write)
+  fn legacy::sku
+  fn log::LogLines::open = pure
+  fn orders::Notifier::notify = effects(network)  # trait
+  fn orders::place_order = effects(db_read, db_write)
+  fn pricing::apply_discount = pure
+  fn pricing::each_line_price = deterministic, pure  # apart from `f`
+  fn pricing::format_price = pure
+  fn pricing::line_price = deterministic, pure
+  fn pricing::quote = effects(db_read)
+  fn pricing::sales_tax
+  fn units::Prices::over = deterministic, pure
+  fn units::Prices::remaining = deterministic, pure
+  fn units::Qty::<u8>::small = deterministic, pure
+  fn units::Qty::get = deterministic, pure
+  fn units::Unit::unit = deterministic, pure  # trait
+  impl <std::vec::Vec<units::Qty<_>> as units::Unit>::unit of units::Unit::unit
+  impl <units::Qty<u32> as units::Unit>::unit of units::Unit::unit
+  impl <units::Qty<u64> as units::Unit>::unit of units::Unit::unit
+  call <cart::Cart as std::default::Default>::default -> cart::Cart::new
+  call orders::place_order -> cart::Cart::add
+  call orders::place_order -> cart::Cart::new
+  call orders::place_order -> db::load_price
+  call orders::place_order -> db::save_order
+  call orders::place_order -> pricing::apply_discount
+  call pricing::each_line_price -> pricing::line_price
+  call pricing::quote -> db::load_price
+  call pricing::quote -> pricing::apply_discount
+  snapshot: 29 lines
