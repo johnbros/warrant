@@ -6,13 +6,14 @@ decision gets in the way, raise it instead of working around it.
 
 ## Scope
 
-Current scope is **Milestone 2**, as designed in `docs/DESIGN.md`'s
-"Milestone 2: contract diff (design)": a diff of the committed claims
-snapshots between two revisions, the consumers each voided claim affects, and
-`cargo warrant check`, built in the slices M2a, M2b and M2c listed there.
-Milestone 1 (effects declared with `#[warrant(...)]`, checked by the Dylint
-lint, proven by fixtures) is closed. Don't start later milestones without
-being asked.
+Current scope is **Milestone 3**, as designed in `docs/DESIGN.md`'s
+"Milestone 3: warrant metadata (design)": a warrant for each claim item
+(proven, conditional, asserted, silenced) and `cargo warrant risk`, the risk
+map read from the committed snapshots and `dylint.toml`, built in the slices
+M3a, M3b and M3c listed there. Milestone 1 (effects declared with
+`#[warrant(...)]`, checked by the Dylint lint, proven by fixtures) and
+Milestone 2 (`cargo warrant diff`, `--consumers` and `check`) are closed.
+Don't start later milestones without being asked.
 
 ## Layout
 
