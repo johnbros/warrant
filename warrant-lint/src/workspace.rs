@@ -14,6 +14,8 @@ use std::process::Command;
 
 /// The targets of the workspace's packages, and the crates they depend on.
 pub struct Workspace {
+    /// The workspace's root directory, as cargo gives it (absolute).
+    pub root: std::path::PathBuf,
     /// For each target of a workspace member: its kinds (`lib`, `bin`,
     /// `proc-macro`, `example`, ...), its crate name (with `_` for `-`), and
     /// its package's directory.
@@ -52,6 +54,7 @@ impl Workspace {
             return None;
         }
         let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+        let root = std::path::PathBuf::from(metadata["workspace_root"].as_str()?);
         let members: Vec<&str> = metadata["workspace_members"]
             .as_array()?
             .iter()
@@ -88,7 +91,11 @@ impl Workspace {
         }
         crates.sort();
         crates.dedup();
-        Some(Workspace { targets, crates })
+        Some(Workspace {
+            root,
+            targets,
+            crates,
+        })
     }
 
     /// Whether some workspace target has crate name `name`.

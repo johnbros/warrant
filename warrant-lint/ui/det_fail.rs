@@ -379,14 +379,34 @@ fn seeded(value: u32) -> u64 {
 
 // `DefaultHasher::finish` is not `deterministic`, since the type can't tell
 // `new`'s fixed keys from `RandomState`'s. A default method such as
-// `write_u64` reaches the whole `Hasher` impl, so it is reported too: a
-// false alarm, as feeding a hasher shows nothing of its keys.
+// `write_u64` reaches the whole `Hasher` impl, `finish` included; with
+// `finish` called here too, that is reported once, at `finish` (#73).
 #[warrant(pure, deterministic)]
 fn default_hasher(value: u64) -> u64 {
     use std::hash::Hasher;
     let mut hasher = std::hash::DefaultHasher::new();
     hasher.write_u64(value);
     hasher.finish()
+}
+
+// One cause, reported once (#73, case 7): `name.hash` reaches the whole
+// `Hasher` impl of `DefaultHasher`, `finish` included, and `finish` is
+// called here too. Its diagnostic says it all, so the one at `hash` is
+// left out.
+#[warrant(pure, deterministic)]
+fn name_seed(name: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish()
+}
+
+// With no call to `finish` here, `hash` is still reported, as `finish` is
+// what it may reach.
+#[warrant(pure, deterministic)]
+fn feeds_a_default_hasher(name: &str, hasher: &mut std::hash::DefaultHasher) {
+    use std::hash::Hash;
+    name.hash(hasher);
 }
 // With a zero bound, a float's `clamp` can't panic but is not
 // `deterministic`: std says a zero result's sign is unspecified when the
@@ -418,10 +438,19 @@ fn hashes_addresses(
     digest(&(value as *const u32), &mut Fnv::default())
 }
 
+// Through generic code alone, the address's `hash` is reported at the call
+// that reaches it.
+#[warrant(pure, deterministic)]
+fn digests_an_address(value: &u32) -> u64 {
+    digest(&(value as *const u32), &mut Fnv::default())
+}
+
 fn main() {
     let _ = unit_interval(0.5);
     let _ = (clocked_digest(1), unclaimed_digest(1), stamps(Stamp(1)));
-    let _ = (seeded(1), default_hasher(1));
+    let _ = digests_an_address(&1);
+    let _ = (seeded(1), default_hasher(1), name_seed("a"));
+    feeds_a_default_hasher("a", &mut std::hash::DefaultHasher::new());
     let _ = hashes_addresses(
         &1,
         |x| x,

@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v6: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v7: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -55,14 +55,16 @@
 //!   claims are unknown, followed by those calls as the lint's warning
 //!   names them), the note saying where the entry comes from, and what it
 //!   does beyond the entry, each completing "it ...", in the order found.
-//! - `vouched <caller> <held> <claims> <impl> <used> <via>` (v2, M2c) for
-//!   each place a function with claims took a table entry's word for an
+//! - `vouched <caller> <held> <claims> <impl> <used> <at> <via>` (v2, M2c)
+//!   for each place a function with claims took a table entry's word for an
 //!   impl method with no `#[warrant]` of a workspace crate, its own or
 //!   another: `held` says how the caller holds its claims (`declared`,
 //!   `default`, `trait <trait method>` for an impl held to its trait
 //!   method's declared contract, `quiet <trait method>` for an impl checked
 //!   quietly against a table entry), `claims` are what its body is checked
-//!   against, `used` the claims the check took for the impl, and `via` what
+//!   against, `used` the claims the check took for the impl, `at` where in
+//!   the caller's body (v7, #73: a [`Location`], `path:line:column` with the
+//!   path relative to the workspace root, or `(unknown)`), and `via` what
 //!   the caller does, completing "`caller` ...".
 //! - `follows <caller> <helper> <lint>...` (v5, #66) for each function of
 //!   the unit with claims that the lint followed a call from into `helper`,
@@ -76,8 +78,10 @@
 //!
 //! Claims that are empty are written `(none)`.
 //!
-//! The text depends only on the facts: no spans, timestamps or absolute
-//! paths, and [`Facts::render`] sorts what it is given.
+//! The text depends only on the facts and the workspace's sources: no
+//! timestamps or absolute paths (a location is relative to the workspace
+//! root, so the same on every machine), and [`Facts::render`] sorts what it
+//! is given.
 
 use std::fmt;
 
@@ -92,8 +96,10 @@ use crate::{Claims, Marks};
 /// they name (#66). `6` leaves the records as they were, but a `fn`
 /// record's marks may include `warn(...)` (snapshot v8, #61), which facts
 /// a v5 lint wrote lack: `--consumers` would read a caller whose finding was
-/// left at warn level as one that breaks, so they are rechecked.
-pub const FACTS_VERSION: u32 = 6;
+/// left at warn level as one that breaks, so they are rechecked. `7` gives
+/// each `vouched` record the place in the caller's body (#73), so that
+/// `check` can point at it.
+pub const FACTS_VERSION: u32 = 7;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -214,6 +220,47 @@ impl Held {
     }
 }
 
+/// A place in a source file of the workspace: the file, relative to the
+/// workspace root with `/` between its parts, and the line and column,
+/// counted from 1, as rustc prints them after `-->` (#73). Never absolute,
+/// so it is the same on every machine. Ordered by file, then line, then
+/// column.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Location {
+    /// The file, relative to the workspace root (`app/src/main.rs`).
+    pub file: String,
+    /// The line, from 1.
+    pub line: u32,
+    /// The column, from 1, in characters.
+    pub column: u32,
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}:{}", self.file, self.line, self.column)
+    }
+}
+
+impl Location {
+    /// Reads `app/src/main.rs:12:5`: a relative path with no tab or
+    /// backslash, then a line and a column from 1.
+    pub fn parse(text: &str) -> Option<Location> {
+        let mut parts = text.rsplitn(3, ':');
+        let column = parts.next()?.parse::<u32>().ok().filter(|&n| n > 0)?;
+        let line = parts.next()?.parse::<u32>().ok().filter(|&n| n > 0)?;
+        let file = parts.next()?;
+        let absolute = file.starts_with('/') || file.as_bytes().get(1) == Some(&b':');
+        if file.is_empty() || absolute || file.contains(['\t', '\\']) {
+            return None;
+        }
+        Some(Location {
+            file: file.to_owned(),
+            line,
+            column,
+        })
+    }
+}
+
 /// A place where a function with claims took a table entry's word for an
 /// impl method with no `#[warrant]` in the workspace (M2c).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,6 +275,10 @@ pub struct Vouched {
     pub impl_fn: DefHash,
     /// The claims the check took for it.
     pub used: Claims,
+    /// Where in the caller's body (#73): the call, or the macro call it is
+    /// part of; `None` if the lint could not say where relative to the
+    /// workspace root.
+    pub at: Option<Location>,
     /// What the caller does, completing "`caller` ...": "calls
     /// `std::iter::Iterator::count`, which may call
     /// `<store::ticks::Ticks as std::iter::Iterator>::next`".
@@ -390,12 +441,16 @@ impl Facts {
             .iter()
             .map(|vouched| {
                 format!(
-                    "vouched\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "vouched\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     vouched.caller,
                     vouched.held,
                     claims_field(&vouched.claims),
                     vouched.impl_fn,
                     claims_field(&vouched.used),
+                    vouched
+                        .at
+                        .as_ref()
+                        .map_or_else(|| UNKNOWN.to_owned(), Location::to_string),
                     vouched.via
                 )
             })
@@ -499,13 +554,17 @@ impl Facts {
                         does: does.iter().map(|does| (*does).to_owned()).collect(),
                     })
                 }
-                ["vouched", caller, held, claims, impl_fn, used, via] if !via.is_empty() => {
+                ["vouched", caller, held, claims, impl_fn, used, at, via] if !via.is_empty() => {
                     facts.vouched.push(Vouched {
                         caller: hash(caller)?,
                         held: Held::parse(held).ok_or_else(bad)?,
                         claims: parse_claims(claims).ok_or_else(bad)?,
                         impl_fn: hash(impl_fn)?,
                         used: parse_claims(used).ok_or_else(bad)?,
+                        at: match at {
+                            UNKNOWN => None,
+                            at => Some(Location::parse(at).ok_or_else(bad)?),
+                        },
                         via: via.to_owned(),
                     })
                 }
@@ -565,7 +624,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v6: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v7: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -686,6 +745,7 @@ mod tests {
                     claims: Claims::parse("deterministic").unwrap(),
                     impl_fn: h(5),
                     used: Claims::default(),
+                    at: None,
                     via: "calls `<T as std::iter::Iterator>::next`".to_owned(),
                 },
                 Vouched {
@@ -694,6 +754,7 @@ mod tests {
                     claims: Claims::parse("pure").unwrap(),
                     impl_fn: h(5),
                     used: Claims::parse("pure, deterministic").unwrap(),
+                    at: Location::parse("store/src/log.rs:12:5"),
                     via: "calls `<T as std::iter::Iterator>::next`".to_owned(),
                 },
             ],
@@ -723,7 +784,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v6: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v7: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -734,8 +795,8 @@ mod tests {
              call\t00000000000000000000000000000002\t00000000000000000000000000000001\n\
              exceeds\t00000000000000000000000000000005\tstd::iter::Iterator::next\tdeterministic, pure\t(unknown)\tdoes\tthe claims on `std::iter::Iterator::next` come from the table\tcalls `std::time::Instant::now`, which has effect `clock`\tcalls `f`, whose claims are unknown\n\
              exceeds\t00000000000000000000000000000007\tstd::ops::Drop::drop\tdeterministic, pure\t(unknown)\tmay a function value of type `fn()` (through `fire`)\tthe claims on `std::ops::Drop::drop` come from the table\tcalls `fire`, which calls a function value of type `fn()`, whose effects are unknown\n\
-             vouched\t00000000000000000000000000000001\tdeclared\tpure\t00000000000000000000000000000005\tdeterministic, pure\tcalls `<T as std::iter::Iterator>::next`\n\
-             vouched\t00000000000000000000000000000002\tquiet std::clone::Clone::clone\tdeterministic\t00000000000000000000000000000005\t(none)\tcalls `<T as std::iter::Iterator>::next`\n\
+             vouched\t00000000000000000000000000000001\tdeclared\tpure\t00000000000000000000000000000005\tdeterministic, pure\tstore/src/log.rs:12:5\tcalls `<T as std::iter::Iterator>::next`\n\
+             vouched\t00000000000000000000000000000002\tquiet std::clone::Clone::clone\tdeterministic\t00000000000000000000000000000005\t(none)\t(unknown)\tcalls `<T as std::iter::Iterator>::next`\n\
              follows\t00000000000000000000000000000001\t00000000000000000000000000000002\n\
              follows\t00000000000000000000000000000003\t00000000000000000000000000000002\twarrant_effects\twarrant_unverified\n\
              snapshot\t# header\n\
@@ -748,11 +809,49 @@ mod tests {
         assert_eq!(read.exceeds, sample().exceeds);
         assert_eq!(read.vouched.len(), 2);
         assert!(read.vouched.contains(&sample().vouched[0]));
+        assert!(read.vouched.contains(&sample().vouched[1]));
         let mut follows = sample().follows;
         follows.sort();
         assert_eq!(read.follows, follows);
         assert_eq!(read.snapshot_file(), "store.lib.claims");
         assert_eq!(read.snapshot, sample().snapshot);
+    }
+
+    #[test]
+    fn locations() {
+        let at = Location::parse("app/src/main.rs:12:5").unwrap();
+        assert_eq!(
+            (at.file.as_str(), at.line, at.column),
+            ("app/src/main.rs", 12, 5)
+        );
+        assert_eq!(at.to_string(), "app/src/main.rs:12:5");
+        // A path may hold a colon; the last two fields are the numbers.
+        assert_eq!(
+            Location::parse("src/a:b.rs:1:2").map(|at| at.file),
+            Some("src/a:b.rs".to_owned())
+        );
+        for bad in [
+            "",
+            "a.rs",
+            "a.rs:1",
+            ":1:2",
+            "a.rs:x:2",
+            "a.rs:1:0",
+            "a.rs:0:1",
+            "/home/a.rs:1:2",
+            "C:/a.rs:1:2",
+            "src\\a.rs:1:2",
+        ] {
+            assert_eq!(Location::parse(bad), None, "{bad}");
+        }
+        // By file, then line and column as numbers.
+        let mut sorted = ["a.rs:10:1", "a.rs:9:5", "a.rs:9:12", "B.rs:1:1"]
+            .map(|text| Location::parse(text).unwrap());
+        sorted.sort();
+        assert_eq!(
+            sorted.map(|at| at.to_string()),
+            ["B.rs:1:1", "a.rs:9:5", "a.rs:9:12", "a.rs:10:1"]
+        );
     }
 
     #[test]
@@ -766,7 +865,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v6: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v7: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -791,7 +890,12 @@ mod tests {
             Facts::parse("# warrant facts v5: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(5))
         );
-        let header = "# warrant facts v6: crate `a` (lib), warrant-lint 0.0.0\n";
+        // A v6 lint's `vouched` records have no location (#73).
+        assert_eq!(
+            Facts::parse("# warrant facts v6: crate `a` (lib), warrant-lint 0.0.0\n"),
+            Err(FactsError::Version(6))
+        );
+        let header = "# warrant facts v7: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -808,7 +912,14 @@ mod tests {
             "vouched\t00000000000000000000000000000001\tdeclared\tpure\t\
              00000000000000000000000000000002\tpure",
             "vouched\t00000000000000000000000000000001\tquiet\tpure\t\
+             00000000000000000000000000000002\tpure\t(unknown)\tcalls `x`",
+            // v6's record, without `<at>`.
+            "vouched\t00000000000000000000000000000001\tdeclared\tpure\t\
              00000000000000000000000000000002\tpure\tcalls `x`",
+            "vouched\t00000000000000000000000000000001\tdeclared\tpure\t\
+             00000000000000000000000000000002\tpure\t/abs/a.rs:1:1\tcalls `x`",
+            "vouched\t00000000000000000000000000000001\tdeclared\tpure\t\
+             00000000000000000000000000000002\tpure\ta.rs:0:1\tcalls `x`",
             "follows\t00000000000000000000000000000001",
             "follows\t00000000000000000000000000000001\tx",
             "follows\t00000000000000000000000000000001\t00000000000000000000000000000002\t",
@@ -822,7 +933,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v6"
+            "line 1: the facts are format v1, and this reader reads v7"
         );
     }
 }

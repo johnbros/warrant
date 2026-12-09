@@ -190,7 +190,7 @@ LL |     ticks.next()
    = note: `#[warn(warrant_unknown_callee)]` on by default
 
 error: `copy_config_exactly` is declared `deterministic` but calls `<Config as std::clone::Clone>::clone`, which is not
-  --> $DIR/traits_table_fail.rs:182:6
+  --> $DIR/traits_table_fail.rs:184:6
    |
 LL |     (config.clone(), all.clone())
    |      ^^^^^^^^^^^^^^
@@ -203,26 +203,26 @@ LL |     (config.clone(), all.clone())
    = help: if `copy_config_exactly` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
    = note: `#[deny(warrant_deterministic)]` on by default
 
-error: `copy_config_exactly` is declared `deterministic` but calls `std::clone::Clone::clone`, which may call `<Config as std::clone::Clone>::clone`, which is not
-  --> $DIR/traits_table_fail.rs:182:22
+error: `copy_configs_exactly` is declared `deterministic` but calls `std::clone::Clone::clone`, which may call `<Config as std::clone::Clone>::clone`, which is not
+  --> $DIR/traits_table_fail.rs:189:5
    |
-LL |     (config.clone(), all.clone())
-   |                      ^^^^^^^^^^^
+LL |     all.clone()
+   |     ^^^^^^^^^^^
    |
    = note: `Config` is passed to `std::clone::Clone::clone`, whose claims hold for implementations of `std::clone::Clone::clone` that keep to the table's; `<Config as std::clone::Clone>::clone` is derived and keeps only to `pure` (it calls `std::sync::OnceLock::clone`, which is not `deterministic`)
    = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
    = note: `<Config as std::clone::Clone>::clone` is not declared `deterministic`, so it may give different results on different runs or machines
    = help: `<Config as std::clone::Clone>::clone` is derived, so it can't carry a claim; if it should be deterministic, implement the trait by hand with a `#[warrant(...)]` claim saying so
-   = help: if `copy_config_exactly` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = help: if `copy_configs_exactly` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `fresh_cart` is declared `deterministic` but calls `<Cart as std::default::Default>::default`, which is not
-  --> $DIR/traits_table_fail.rs:201:6
+  --> $DIR/traits_table_fail.rs:210:6
    |
 LL |     (Cart::default(), std::mem::take(cart))
    |      ^^^^^^^^^^^^^^^
    |
 note: `<Cart as std::default::Default>::default` is declared here
-  --> $DIR/traits_table_fail.rs:194:5
+  --> $DIR/traits_table_fail.rs:201:5
    |
 LL |     fn default() -> Cart {
    |     ^^^^^^^^^^^^^^^^^^^^
@@ -231,14 +231,14 @@ LL |     fn default() -> Cart {
    = help: if `<Cart as std::default::Default>::default` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
    = help: if `fresh_cart` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-error: `fresh_cart` is declared `deterministic` but calls `std::mem::take`, which may call `<Cart as std::default::Default>::default`, which is not
-  --> $DIR/traits_table_fail.rs:201:23
+error: `take_cart` is declared `deterministic` but calls `std::mem::take`, which may call `<Cart as std::default::Default>::default`, which is not
+  --> $DIR/traits_table_fail.rs:215:5
    |
-LL |     (Cart::default(), std::mem::take(cart))
-   |                       ^^^^^^^^^^^^^^^^^^^^
+LL |     std::mem::take(cart)
+   |     ^^^^^^^^^^^^^^^^^^^^
    |
 note: `<Cart as std::default::Default>::default` is declared here
-  --> $DIR/traits_table_fail.rs:194:5
+  --> $DIR/traits_table_fail.rs:201:5
    |
 LL |     fn default() -> Cart {
    |     ^^^^^^^^^^^^^^^^^^^^
@@ -246,80 +246,80 @@ LL |     fn default() -> Cart {
    = note: the claims on `std::default::Default::default` come from the built-in table: `"std::default::Default::default" = "pure, deterministic"`
    = note: `<Cart as std::default::Default>::default` is not declared `deterministic`, so it may give different results on different runs or machines
    = help: if `<Cart as std::default::Default>::default` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it)
-   = help: if `fresh_cart` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = help: if `take_cart` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `by_method` is declared `pure` but implicitly calls `<Loaded as std::ops::Deref>::deref`, which has effect `fs`
-  --> $DIR/traits_table_fail.rs:253:5
+  --> $DIR/traits_table_fail.rs:267:5
    |
 LL |     loaded.describe()
    |     ^^^^^^
    |
 note: `<Loaded as std::ops::Deref>::deref` is declared here
-  --> $DIR/traits_table_fail.rs:237:5
+  --> $DIR/traits_table_fail.rs:251:5
    |
 LL |     fn deref(&self) -> &Settings {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: a value of type `Loaded` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `<Loaded as std::ops::Deref>::deref` here
 
 error: `by_coercion` is declared `pure` but implicitly calls `<Loaded as std::ops::Deref>::deref`, which has effect `fs`
-  --> $DIR/traits_table_fail.rs:258:19
+  --> $DIR/traits_table_fail.rs:272:19
    |
 LL |     settings_size(loaded)
    |                   ^^^^^^
    |
 note: `<Loaded as std::ops::Deref>::deref` is declared here
-  --> $DIR/traits_table_fail.rs:237:5
+  --> $DIR/traits_table_fail.rs:251:5
    |
 LL |     fn deref(&self) -> &Settings {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: a value of type `Loaded` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `<Loaded as std::ops::Deref>::deref` here
 
 error: `by_star` is declared `pure` but calls `<Loaded as std::ops::Deref>::deref`, which has effect `fs`
-  --> $DIR/traits_table_fail.rs:264:32
+  --> $DIR/traits_table_fail.rs:278:32
    |
 LL |     let settings: &Settings = &**loaded;
    |                                ^^^^^^^^
    |
 note: `<Loaded as std::ops::Deref>::deref` is declared here
-  --> $DIR/traits_table_fail.rs:237:5
+  --> $DIR/traits_table_fail.rs:251:5
    |
 LL |     fn deref(&self) -> &Settings {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `by_field` is declared `pure` but implicitly calls `<Loaded as std::ops::Deref>::deref`, which has effect `fs`
-  --> $DIR/traits_table_fail.rs:270:5
+  --> $DIR/traits_table_fail.rs:284:5
    |
 LL |     loaded.name.len()
    |     ^^^^^^
    |
 note: `<Loaded as std::ops::Deref>::deref` is declared here
-  --> $DIR/traits_table_fail.rs:237:5
+  --> $DIR/traits_table_fail.rs:251:5
    |
 LL |     fn deref(&self) -> &Settings {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: a value of type `Loaded` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `<Loaded as std::ops::Deref>::deref` here
 
 error: `by_assignment` is declared `pure` but implicitly calls `<Loaded as std::ops::DerefMut>::deref_mut`, which has effect `fs`
-  --> $DIR/traits_table_fail.rs:275:5
+  --> $DIR/traits_table_fail.rs:289:5
    |
 LL |     loaded.retries = 3;
    |     ^^^^^^
    |
 note: `<Loaded as std::ops::DerefMut>::deref_mut` is declared here
-  --> $DIR/traits_table_fail.rs:245:5
+  --> $DIR/traits_table_fail.rs:259:5
    |
 LL |     fn deref_mut(&mut self) -> &mut Settings {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: a value of type `Loaded` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `<Loaded as std::ops::DerefMut>::deref_mut` here
 
 error: `two_layers` is declared `pure` but implicitly calls `<Cached as std::ops::Deref>::deref`, which has effect `fs`
-  --> $DIR/traits_table_fail.rs:293:5
+  --> $DIR/traits_table_fail.rs:307:5
    |
 LL |     cached.retries
    |     ^^^^^^
    |
 note: `<Cached as std::ops::Deref>::deref` is declared here
-  --> $DIR/traits_table_fail.rs:285:5
+  --> $DIR/traits_table_fail.rs:299:5
    |
 LL |     fn deref(&self) -> &Loaded {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -327,13 +327,13 @@ LL |     fn deref(&self) -> &Loaded {
    = note: this expression also implicitly calls `<Loaded as std::ops::Deref>::deref`, which has effect `fs` too
 
 warning: `<Remote as std::ops::Deref>::deref` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Deref::deref`
-  --> $DIR/traits_table_fail.rs:304:5
+  --> $DIR/traits_table_fail.rs:318:5
    |
 LL |     fn deref(&self) -> &Settings {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `std::fs::metadata`, which has effect `fs`
-  --> $DIR/traits_table_fail.rs:305:17
+  --> $DIR/traits_table_fail.rs:319:17
    |
 LL |         let _ = std::fs::metadata("remote");
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -342,7 +342,7 @@ LL |         let _ = std::fs::metadata("remote");
    = help: declare what `<Remote as std::ops::Deref>::deref` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 error: `remote_retries` is declared `pure` but implicitly calls `<Remote as std::ops::Deref>::deref`, which has no `#[warrant]` claim and does more than the claims the table gives `std::ops::Deref::deref`
-  --> $DIR/traits_table_fail.rs:312:5
+  --> $DIR/traits_table_fail.rs:326:5
    |
 LL |     remote.retries
    |     ^^^^^^
@@ -355,7 +355,7 @@ LL |     remote.retries
    = help: otherwise, if `remote_retries` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `first_retries` is declared `deterministic` but implicitly calls `<First as std::ops::Deref>::deref`, which is not
-  --> $DIR/traits_table_fail.rs:334:5
+  --> $DIR/traits_table_fail.rs:348:5
    |
 LL |     first.retries
    |     ^^^^^
@@ -369,78 +369,78 @@ LL |     first.retries
    = help: if `first_retries` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `operators` is declared `pure` but calls `<Level as std::ops::AddAssign>::add_assign`, which has effect `fs`
-  --> $DIR/traits_table_fail.rs:405:5
+  --> $DIR/traits_table_fail.rs:419:5
    |
 LL |     c += b;
    |     ^^^^^^
    |
 note: `<Level as std::ops::AddAssign>::add_assign` is declared here
-  --> $DIR/traits_table_fail.rs:347:5
+  --> $DIR/traits_table_fail.rs:361:5
    |
 LL |     fn add_assign(&mut self, other: Level) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `operators` is declared `pure` but calls `<Level as std::ops::Neg>::neg`, which has effect `fs`
-  --> $DIR/traits_table_fail.rs:406:15
+  --> $DIR/traits_table_fail.rs:420:15
    |
 LL |     grid[0] = -c;
    |               ^^
    |
 note: `<Level as std::ops::Neg>::neg` is declared here
-  --> $DIR/traits_table_fail.rs:356:5
+  --> $DIR/traits_table_fail.rs:370:5
    |
 LL |     fn neg(self) -> Level {
    |     ^^^^^^^^^^^^^^^^^^^^^
 
 error: `operators` is declared `pure` but calls `<Grid as std::ops::IndexMut<usize>>::index_mut`, which has effect `fs`
-  --> $DIR/traits_table_fail.rs:406:5
+  --> $DIR/traits_table_fail.rs:420:5
    |
 LL |     grid[0] = -c;
    |     ^^^^^^^
    |
 note: `<Grid as std::ops::IndexMut<usize>>::index_mut` is declared here
-  --> $DIR/traits_table_fail.rs:397:5
+  --> $DIR/traits_table_fail.rs:411:5
    |
 LL |     fn index_mut(&mut self, i: usize) -> &mut Level {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `operators` is declared `pure` but calls `<Level as std::ops::Not>::not`, which has effect `fs`
-  --> $DIR/traits_table_fail.rs:407:13
+  --> $DIR/traits_table_fail.rs:421:13
    |
 LL |     let d = !grid[1];
    |             ^^^^^^^^
    |
 note: `<Level as std::ops::Not>::not` is declared here
-  --> $DIR/traits_table_fail.rs:365:5
+  --> $DIR/traits_table_fail.rs:379:5
    |
 LL |     fn not(self) -> Level {
    |     ^^^^^^^^^^^^^^^^^^^^^
 
 error: `operators` is declared `pure` but calls `<Level as std::cmp::PartialEq>::eq`, which has effect `fs`
-  --> $DIR/traits_table_fail.rs:408:5
+  --> $DIR/traits_table_fail.rs:422:5
    |
 LL |     a == d || a < b
    |     ^^^^^^
    |
 note: `<Level as std::cmp::PartialEq>::eq` is declared here
-  --> $DIR/traits_table_fail.rs:372:5
+  --> $DIR/traits_table_fail.rs:386:5
    |
 LL |     fn eq(&self, other: &Level) -> bool {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `operators` is declared `pure` but calls `std::cmp::PartialOrd::lt`, which may call `<Level as std::cmp::PartialEq>::eq` and `<Level as std::cmp::PartialOrd>::partial_cmp`, which have effect `fs`
-  --> $DIR/traits_table_fail.rs:408:15
+  --> $DIR/traits_table_fail.rs:422:15
    |
 LL |     a == d || a < b
    |               ^^^^^
    |
 note: `<Level as std::cmp::PartialEq>::eq` is declared here
-  --> $DIR/traits_table_fail.rs:372:5
+  --> $DIR/traits_table_fail.rs:386:5
    |
 LL |     fn eq(&self, other: &Level) -> bool {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note: `<Level as std::cmp::PartialOrd>::partial_cmp` is declared here
-  --> $DIR/traits_table_fail.rs:379:5
+  --> $DIR/traits_table_fail.rs:393:5
    |
 LL |     fn partial_cmp(&self, other: &Level) -> Option<std::cmp::Ordering> {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -450,13 +450,13 @@ LL |     fn partial_cmp(&self, other: &Level) -> Option<std::cmp::Ordering> {
    = note: the claims on `std::cmp::PartialOrd::partial_cmp` come from the built-in table: `"std::cmp::PartialOrd::partial_cmp" = "pure, deterministic"`
 
 warning: `<Beacon as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`
-  --> $DIR/traits_table_fail.rs:474:5
+  --> $DIR/traits_table_fail.rs:490:5
    |
 LL |     fn next(&mut self) -> Option<u32> {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `ping`, which calls `send`, which has effect `network`
-  --> $DIR/traits_table_fail.rs:475:14
+  --> $DIR/traits_table_fail.rs:491:14
    |
 LL |         Some(ping(self.0))
    |              ^^^^^^^^^^^^
@@ -465,7 +465,7 @@ LL |         Some(ping(self.0))
    = help: declare what `<Beacon as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 error: `beacon` is declared `pure` but calls `<Beacon as std::iter::Iterator>::next`, which has no `#[warrant]` claim and does more than the claims the table gives `std::iter::Iterator::next`
-  --> $DIR/traits_table_fail.rs:481:5
+  --> $DIR/traits_table_fail.rs:497:5
    |
 LL |     beacon.next()
    |     ^^^^^^^^^^^^^
@@ -477,13 +477,13 @@ LL |     beacon.next()
    = help: otherwise, if `beacon` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 warning: `<Shown as std::fmt::Display>::fmt` has no `#[warrant]` claim, and does more than the claims the table gives `std::fmt::Display::fmt`
-  --> $DIR/traits_table_fail.rs:494:5
+  --> $DIR/traits_table_fail.rs:510:5
    |
 LL |     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `frame`, which may call `<Loud as std::fmt::Display>::fmt`, which has effect `console`
-  --> $DIR/traits_table_fail.rs:495:9
+  --> $DIR/traits_table_fail.rs:511:9
    |
 LL |         frame(f, &self.0)
    |         ^^^^^^^^^^^^^^^^^
@@ -492,7 +492,7 @@ LL |         frame(f, &self.0)
    = help: declare what `<Shown as std::fmt::Display>::fmt` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 error: `shown_text` is declared `pure` but calls `std::string::ToString::to_string`, which may call `<Shown as std::fmt::Display>::fmt`, which has no `#[warrant]` claim and does more than the claims the table gives `std::fmt::Display::fmt`
-  --> $DIR/traits_table_fail.rs:501:5
+  --> $DIR/traits_table_fail.rs:517:5
    |
 LL |     shown.to_string()
    |     ^^^^^^^^^^^^^^^^^
@@ -504,13 +504,13 @@ LL |     shown.to_string()
    = help: otherwise, if `shown_text` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 warning: `<Polled as std::iter::Iterator>::next` has no `#[warrant]` claim, and calls a function value of type `fn() -> u32`, whose claims are unknown, so it may do more than the claims the table gives `std::iter::Iterator::next`
-  --> $DIR/traits_table_fail.rs:524:5
+  --> $DIR/traits_table_fail.rs:540:5
    |
 LL |     fn next(&mut self) -> Option<u32> {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls a function value of type `fn() -> u32`, whose effects are unknown
-  --> $DIR/traits_table_fail.rs:525:14
+  --> $DIR/traits_table_fail.rs:541:14
    |
 LL |         Some((self.0)())
    |              ^^^^^^^^^^
@@ -519,7 +519,7 @@ LL |         Some((self.0)())
    = help: declare what `<Polled as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 error: `poll_once` is declared `pure` but calls `<Polled as std::iter::Iterator>::next`, which has no `#[warrant]` claim and may do more than the claims the table gives `std::iter::Iterator::next`
-  --> $DIR/traits_table_fail.rs:531:5
+  --> $DIR/traits_table_fail.rs:547:5
    |
 LL |     polled.next()
    |     ^^^^^^^^^^^^^
@@ -531,7 +531,7 @@ LL |     polled.next()
    = help: otherwise, if `poll_once` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `poll_all` is declared `pure` but calls `std::iter::Iterator::count`, which may call `<Polled as std::iter::Iterator>::next`, which has no `#[warrant]` claim and may do more than the claims the table gives `std::iter::Iterator::next`
-  --> $DIR/traits_table_fail.rs:536:5
+  --> $DIR/traits_table_fail.rs:552:5
    |
 LL |     polled.count()
    |     ^^^^^^^^^^^^^^

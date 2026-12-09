@@ -99,6 +99,7 @@ use rustc_middle::hir::nested_filter::OnlyBodies;
 use rustc_middle::mir::{self, ClearCrossCrate, TerminatorKind};
 use rustc_middle::traits::ImplSource;
 use rustc_middle::ty::adjustment::{Adjust, DerefAdjustKind, PointerCoercion};
+use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, GenericArgsRef, Ty, TyCtxt, TypeVisitableExt, Upcast};
 use rustc_mir_dataflow::impls::MaybeInitializedPlaces;
 use rustc_mir_dataflow::move_paths::{LookupResult, MoveData};
@@ -493,6 +494,8 @@ struct VouchedAt {
     impl_fn: DefId,
     /// The claims the check took for the impl.
     used: Claims,
+    /// Where in the caller's body, relative to the workspace root (#73).
+    at: Option<warrant_core::facts::Location>,
     /// What the caller does, completing "`caller` ...".
     via: String,
 }
@@ -794,6 +797,12 @@ impl Warrant {
             .extend(reached.iter().map(|reached| (caller, reached.impl_fn)));
     }
 
+    /// Where `span` is, relative to the workspace root, for the facts file
+    /// (#73), if cargo can say what the workspace is and the file is in it.
+    fn location(&self, cx: &LateContext<'_>, span: Span) -> Option<warrant_core::facts::Location> {
+        facts::location(cx.tcx, span, self.workspace()?)
+    }
+
     /// Whether `def_id` is a function of this crate or of a library of
     /// another workspace member, if cargo can say what the workspace is.
     fn in_workspace(&self, cx: &LateContext<'_>, def_id: DefId) -> bool {
@@ -825,6 +834,7 @@ impl Warrant {
             claims: site.caller_claims.clone(),
             impl_fn,
             used: used.clone(),
+            at: self.location(cx, site.span),
             via,
         };
         // A quiet check keeps them with its result, recorded when it ends,
@@ -1033,7 +1043,7 @@ impl Warrant {
                         self.note_apart_from(site, &targets.params);
                         self.check_choice(cx, site, expr, &targets.named);
                     }
-                    None => report_value_call(cx, site, ty),
+                    None => report_value_call(cx, site, ty, callee),
                 }
                 return;
             }
@@ -1638,10 +1648,12 @@ impl Warrant {
         });
         let name = fn_name(cx.tcx, target);
         let held = held_at(site);
+        let at = self.location(cx, site.span);
         let vouched = quiet.vouched.iter().map(|vouch| VouchedAt {
             caller: site.caller,
             held: held.clone(),
             claims: site.caller_claims.clone(),
+            at: at.clone(),
             via: format!("{} `{name}`, which {}", site.calls, vouch.via),
             ..vouch.clone()
         });
@@ -2622,9 +2634,12 @@ impl Warrant {
     /// `impl Future`) was made by a call in this function body, which has
     /// been checked, and that function's claims cover what its future does.
     /// An `async` block written in this function has had its body checked
-    /// as part of it. Any other future was made elsewhere: what polling it
-    /// does is looked up as `Future::poll` for its type, and is unknown
-    /// unless that has claims.
+    /// as part of it. For any other future, what polling it does is looked
+    /// up as `Future::poll` for its type, and is unknown unless that has
+    /// claims. The diagnostic then says where the future comes from (the
+    /// call awaited, when it is one, #65) and, for a named type from another
+    /// crate, the table key to add, `"<type>::poll"`, as the help for an
+    /// unknown callee does (see [`Warrant::await_help`]).
     fn check_await<'tcx>(&self, cx: &LateContext<'tcx>, site: &Site<'_>, awaited: &Expr<'tcx>) {
         let tcx = cx.tcx;
         let ty = cx.typeck_results().expr_ty(awaited);
@@ -2654,6 +2669,33 @@ impl Warrant {
             return;
         }
         let lint = unknown_call_lint(site).name_lower();
+        let made = made_from(cx, awaited);
+        let made_by = made_by_call(cx, made);
+        let note = match &made_by {
+            // A constructor or struct literal: the value is the future.
+            _ if built_here(cx, made) => format!(
+                "this future is built in this function, as a value of type `{ty}`, so what \
+                 polling it does is looked up as `std::future::Future::poll` on that type"
+            ),
+            // The call is checked as any call is; its claims don't say what
+            // polling a future of a named type does.
+            Some(MadeBy::Call(name)) => format!(
+                "this future is made by the call to `{name}`; the claims of a function cover the \
+                 future it returns only for an `async fn` or one that returns `impl Future`, so \
+                 what polling a future of type `{ty}` does is looked up as \
+                 `std::future::Future::poll` on that type"
+            ),
+            Some(MadeBy::Value) => format!(
+                "this future is returned by a call through a function value, which could be any \
+                 function, so what polling a future of type `{ty}` does is looked up as \
+                 `std::future::Future::poll` on that type"
+            ),
+            None => "a future returned by a named function, or an `async` block written in the \
+                     same function, is checked where it is made; this one was made elsewhere, so \
+                     what it does when polled is unknown"
+                .into(),
+        };
+        let help = self.await_help(cx, &callee, ty, made_by.as_ref(), &lint);
         report_unknown_call(
             cx,
             site,
@@ -2661,20 +2703,73 @@ impl Warrant {
             inherited_context(cx, site),
             UnknownCall {
                 what: format!("awaits a future of type `{ty}`, whose effects are unknown"),
-                notes: vec![
-                    "a future returned by a named function, or an `async` block written in the \
-                     same function, is checked where it is made; this one was made elsewhere, so \
-                     what it does when polled is unknown"
-                        .into(),
-                ],
-                help: format!(
-                    "await the call that makes the future in this function, or, once you have \
-                     checked every future this can be, allow `{lint}` here"
-                ),
+                notes: vec![note],
+                help,
                 callee: format!("`std::future::Future::poll` on a future of type `{ty}`"),
             },
             None,
         );
+    }
+
+    /// The help for awaiting a future of type `ty` whose `poll` has no
+    /// claims (`callee`, `Future::poll` resolved for it): for a local impl,
+    /// to give it a claim; for a named type from another crate, the table
+    /// key to add, `"<type>::poll"`, and the prefix of the type's module
+    /// where one entry there is safe (see [`Config::module_prefix`]), unless
+    /// the built-in table leaves that key out on purpose (#71), when it
+    /// says why; otherwise, where the future is made by the call awaited,
+    /// to make that function `async`, and in any case to allow the lint
+    /// once every future it can be has been checked.
+    fn await_help<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        callee: &Callee<'_>,
+        ty: Ty<'tcx>,
+        made_by: Option<&MadeBy>,
+        lint: &str,
+    ) -> String {
+        let tcx = cx.tcx;
+        if let Some(impl_fn) = callee.impl_fn.filter(|impl_fn| impl_fn.is_local()) {
+            return format!(
+                "add a `#[warrant(...)]` claim to `{}` saying what polling it does",
+                fn_name(tcx, impl_fn)
+            );
+        }
+        if let Some(key) = named_future_key(tcx, ty) {
+            if let Some((reason, true)) = self.config.withheld(&key) {
+                return format!(
+                    "the built-in table leaves `{key}` out on purpose, so its claims stay \
+                     unknown: {reason}"
+                );
+            }
+            let mut help = String::from(
+                "if you know what polling it does, declare it in `dylint.toml`, written as in \
+                 `#[warrant(...)]`:\n[warrant_lint.claims]",
+            );
+            let module = self.config.module_prefix(&key, FUTURE_POLL);
+            if let Some(module) = &module {
+                help.push_str(&format!("\n\"{module}::*\" = \"...\""));
+            }
+            help.push_str(&format!("\n\"{key}\" = \"...\""));
+            if let Some(module) = &module {
+                help.push_str(&format!(
+                    "\n(the first line covers everything under `{module}`; the second only \
+                     polling this type)"
+                ));
+            }
+            return help;
+        }
+        match made_by {
+            Some(MadeBy::Call(name)) => format!(
+                "if you can change it, make `{name}` an `async fn` or have it return `impl \
+                 Future`, so that its claims cover the future; otherwise, once you have checked \
+                 every future this can be, allow `{lint}` here"
+            ),
+            Some(MadeBy::Value) | None => format!(
+                "await the call that makes the future in this function, or, once you have \
+                 checked every future this can be, allow `{lint}` here"
+            ),
+        }
     }
 
     /// Checks an argument passed to a function with claims, in case the
@@ -4829,6 +4924,19 @@ struct Grouping {
     /// For a call with unknown claims, what it calls, as a warning about an
     /// impl that makes it names it (see [`Finding::unknown`]).
     unknown: Option<String>,
+    /// For a `warrant_deterministic` diagnostic about a call to a function
+    /// that is not `deterministic`, the function: the impl method the call
+    /// resolves to, or the callee.
+    subject: Option<DefId>,
+    /// For a `warrant_deterministic` diagnostic about the trait impl
+    /// methods a call reaches through the types it is given (see
+    /// [`check_reached`]), those it names: it is left out when the same
+    /// function calls each of them directly, which is reported (#73). Not
+    /// being `deterministic` is a fact about the callee, not something done
+    /// at each call, so that diagnostic names the cause, and the same change
+    /// fixes both. Effects are done at each call that reaches them, and are
+    /// reported at each.
+    reached: Vec<DefId>,
 }
 
 /// A call in a macro call whose diagnostic says what others from the same
@@ -5010,6 +5118,7 @@ fn report_through(
             repeat,
             problem: finding.problem.clone(),
             unknown: finding.unknown.clone(),
+            ..Grouping::default()
         },
         finding.headline,
     );
@@ -5046,6 +5155,8 @@ fn merge(site: &Site<'_>, key: String, callee: &str, same: [String; 2]) -> Group
         }),
         repeat: None,
         unknown: None,
+        subject: None,
+        reached: Vec::new(),
     }
 }
 
@@ -5069,9 +5180,16 @@ impl Warrant {
     ///   (`ext::Hasher::new`, `ext::Hasher::update`), that one prefix entry
     ///   covers them all.
     ///
+    /// Before both, a `warrant_deterministic` diagnostic about the impl
+    /// methods a call reaches through the types it is given
+    /// (`name.hash(&mut hasher)` may call `DefaultHasher`'s `finish`) is left
+    /// out when the function also calls each of them directly and that call
+    /// is reported (`hasher.finish()`): one cause, reported once, where it
+    /// is plainest (#73). See [`Grouping::reached`].
+    ///
     /// Diagnostics the lint is allowed or expected at are reported as they
     /// are, so `allow` and `expect` behave as before, and take no part in
-    /// either rule.
+    /// these rules.
     fn flush(&self, cx: &LateContext<'_>, caller: Option<DefId>) {
         let Sink::Emit(pending) = &self.out else {
             unreachable!("the lint pass reports what it finds");
@@ -5107,6 +5225,26 @@ impl Warrant {
                     || p.grouping.problem.as_ref().is_none_or(|problem| {
                         !primary.iter().any(|(caller, lint, other)| {
                             *caller == p.caller && *lint == p.lint.name && other == problem
+                        })
+                    })
+            })
+            .collect();
+
+        // An impl that is not `deterministic`, reached through generic code
+        // and also called directly, reported there, is told once, at the
+        // direct call.
+        let direct: Vec<(DefId, &str, DefId)> = mine
+            .iter()
+            .filter(|p| !quiet(p))
+            .filter_map(|p| Some((p.caller, p.lint.name, p.grouping.subject?)))
+            .collect();
+        let mine: Vec<Pending> = mine
+            .into_iter()
+            .filter(|p| {
+                p.grouping.reached.is_empty()
+                    || !p.grouping.reached.iter().all(|impl_fn| {
+                        direct.iter().any(|(caller, lint, subject)| {
+                            *caller == p.caller && *lint == p.lint.name && subject == impl_fn
                         })
                     })
             })
@@ -5806,7 +5944,10 @@ fn check_reached(
                 helps,
             },
             format!("{phrase}, which {is} not `deterministic`"),
-            Grouping::default(),
+            Grouping {
+                reached: by.iter().map(|reached| reached.impl_fn).collect(),
+                ..Grouping::default()
+            },
             Headline::Breaks(Property::Deterministic),
         );
     }
@@ -6169,15 +6310,18 @@ fn check_deterministic(
             helps,
         },
         format!("{} `{name}`, which is not `deterministic`", site.calls),
-        merge(
-            site,
-            String::new(),
-            name,
-            [
-                "is not `deterministic` either".into(),
-                "are not `deterministic` either".into(),
-            ],
-        ),
+        Grouping {
+            subject: Some(callee.impl_fn.unwrap_or(callee.def_id)),
+            ..merge(
+                site,
+                String::new(),
+                name,
+                [
+                    "is not `deterministic` either".into(),
+                    "are not `deterministic` either".into(),
+                ],
+            )
+        },
         Headline::Breaks(Property::Deterministic),
     );
 }
@@ -7052,8 +7196,41 @@ fn bounded_by<'tcx>(
 /// Reports a call through a function value: a function pointer, a `dyn Fn`,
 /// a generic `F: Fn`, or a closure made somewhere else. Which function runs
 /// is decided at run time, so its effects are unknown.
-fn report_value_call(cx: &LateContext<'_>, site: &Site<'_>, ty: Ty<'_>) {
+fn report_value_call<'tcx>(
+    cx: &LateContext<'tcx>,
+    site: &Site<'_>,
+    ty: Ty<'tcx>,
+    callee: &'tcx Expr<'tcx>,
+) {
     let lint = unknown_call_lint(site).name_lower();
+    let mut notes = vec![
+        "only calls to a named function or method, to a closure written in the same function, or \
+         to one of the function's own parameters (a callback, which its callers answer for where \
+         they pass it) can be checked; a function value read from a field, returned by a call or \
+         bound by a pattern could be any function"
+            .to_owned(),
+    ];
+    let mut help = format!(
+        "call a function with a `#[warrant(...)]` claim by name instead, or take the function \
+         value as a parameter so that callers answer for it, or, once you have checked every \
+         function this can be, allow `{lint}` here"
+    );
+    // A table of functions in a `const` or `static` (#73): the lint does not
+    // look into it, whatever its entries claim (*Known limits: function
+    // values*), so say what to do instead.
+    if let Some((kind, table)) = table_item(cx, callee, site.caller) {
+        notes.push(format!(
+            "the function value is read from the {kind} `{table}`, a table the lint does not \
+             look into: a call through it is unknown even when every function in it has claims"
+        ));
+        help = format!(
+            "to have each function checked, call it by name in a `match` instead of through \
+             `{table}` (`match i {{ 0 => linear(x), _ => quadratic(x) }}`), or have a `match` \
+             pick the function (`let f = match i {{ 0 => linear, _ => quadratic }};`); \
+             otherwise give every function in `{table}` a `#[warrant(...)]` claim that keeps to \
+             this function's, and, once you have checked them, allow `{lint}` here"
+        );
+    }
     report_unknown_call(
         cx,
         site,
@@ -7061,22 +7238,127 @@ fn report_value_call(cx: &LateContext<'_>, site: &Site<'_>, ty: Ty<'_>) {
         inherited_context(cx, site),
         UnknownCall {
             what: format!("calls a function value of type `{ty}`, whose effects are unknown"),
-            notes: vec![
-                "only calls to a named function or method, to a closure written in the same \
-                 function, or to one of the function's own parameters (a callback, which its \
-                 callers answer for where they pass it) can be checked; a function value read \
-                 from a field, returned by a call or bound by a pattern could be any function"
-                    .into(),
-            ],
-            help: format!(
-                "call a function with a `#[warrant(...)]` claim by name instead, or take the \
-                 function value as a parameter so that callers answer for it, or, once you have \
-                 checked every function this can be, allow `{lint}` here"
-            ),
+            notes,
+            help,
             callee: format!("a function value of type `{ty}`"),
         },
         None,
     );
+}
+
+/// The `const` or `static` item a function value `expr`, in the body of
+/// `caller`, is read from, if it is plainly one (#73): followed back as
+/// [`value_origin`] does, then through indexing, fields, borrows and
+/// dereferences to a path to the item (`CURVES[i]`, `&TABLE.hooks[0]`).
+/// With the word for its kind, and its path.
+fn table_item<'tcx>(
+    cx: &LateContext<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    caller: DefId,
+) -> Option<(&'static str, String)> {
+    /// How many projections to follow, so a long chain can't loop.
+    const STEPS: usize = 16;
+    let ValueOrigin::Other(mut expr) = value_origin(cx, expr, caller)? else {
+        return None;
+    };
+    for _ in 0..STEPS {
+        match expr.kind {
+            ExprKind::Index(base, ..)
+            | ExprKind::Field(base, _)
+            | ExprKind::AddrOf(_, _, base)
+            | ExprKind::Unary(UnOp::Deref, base)
+            | ExprKind::DropTemps(base) => expr = base,
+            ExprKind::Path(ref qpath) => {
+                let kind = match cx.qpath_res(qpath, expr.hir_id) {
+                    Res::Def(DefKind::Const | DefKind::AssocConst, def_id) => ("`const`", def_id),
+                    Res::Def(DefKind::Static { .. }, def_id) => ("`static`", def_id),
+                    _ => return None,
+                };
+                let path = with_no_trimmed_paths!(cx.tcx.def_path_str(kind.1));
+                return Some((kind.0, path));
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The trait method a future's `poll` is, as table keys name it.
+const FUTURE_POLL: &str = "std::future::Future::poll";
+
+/// The table key for polling a future of type `ty`, `"<type>::poll"`, if
+/// it is a named type from another crate that polls on its own: not a
+/// `Pin` or `Box`, which poll the future they hold.
+fn named_future_key(tcx: TyCtxt<'_>, ty: Ty<'_>) -> Option<String> {
+    let ty = ty.peel_refs();
+    let ty::Adt(adt, _) = ty.kind() else {
+        return None;
+    };
+    if adt.did().is_local() || adt.is_box() || adt.is_pin() {
+        return None;
+    }
+    Some(format!("{}::poll", paths::type_path(tcx, ty)?))
+}
+
+/// The expression that made the future `awaited`: `awaited` itself, or,
+/// for a local bound once by `let` to a value, that value (#65).
+fn made_from<'a, 'tcx>(cx: &LateContext<'tcx>, awaited: &'a Expr<'tcx>) -> &'a Expr<'tcx> {
+    if let ExprKind::Path(ref qpath) = awaited.kind
+        && let Res::Local(binding) = cx.qpath_res(qpath, awaited.hir_id)
+        && let Node::Pat(pat) = cx.tcx.hir_node(binding)
+        && let PatKind::Binding(BindingMode(_, Mutability::Not), _, _, None) = pat.kind
+        && let Node::LetStmt(local) = cx.tcx.parent_hir_node(binding)
+        && local.pat.hir_id == binding
+        && let Some(init) = local.init
+        && !init.span.from_expansion()
+    {
+        return init;
+    }
+    awaited
+}
+
+/// Whether `awaited` builds its value in place: a struct literal or a call
+/// to a tuple struct's constructor, not a function that returns a future.
+fn built_here(cx: &LateContext<'_>, awaited: &Expr<'_>) -> bool {
+    match awaited.kind {
+        ExprKind::Struct(..) => true,
+        ExprKind::Call(callee, _) => matches!(
+            *cx.typeck_results().expr_ty(callee).kind(),
+            ty::FnDef(def_id, _) if matches!(cx.tcx.def_kind(def_id), DefKind::Ctor(..))
+        ),
+        _ => false,
+    }
+}
+
+/// The call that made a future, when it is a call (#65).
+enum MadeBy {
+    /// A call to the named function.
+    Call(String),
+    /// A call through a function value.
+    Value,
+}
+
+/// The call `awaited` is, if it is one that returns the future rather than
+/// a constructor that builds it ([`built_here`]).
+fn made_by_call(cx: &LateContext<'_>, awaited: &Expr<'_>) -> Option<MadeBy> {
+    let tcx = cx.tcx;
+    if built_here(cx, awaited) {
+        return None;
+    }
+    let def_id = match awaited.kind {
+        ExprKind::MethodCall(..) => cx.typeck_results().type_dependent_def_id(awaited.hir_id),
+        ExprKind::Call(callee, _) => match *cx.typeck_results().expr_ty(callee).kind() {
+            ty::FnDef(def_id, _) => Some(def_id),
+            _ => return Some(MadeBy::Value),
+        },
+        _ => return None,
+    }?;
+    let name = if def_id.is_local() {
+        fn_name(tcx, def_id)
+    } else {
+        paths::function_path(tcx, def_id).unwrap_or_else(|| fn_name(tcx, def_id))
+    };
+    Some(MadeBy::Call(name))
 }
 
 /// A call whose effects are unknown, as a diagnostic describes it.
@@ -7174,6 +7456,7 @@ fn report_unknown_call(
             repeat,
             problem: None,
             unknown: Some(call.callee),
+            ..Grouping::default()
         },
         Headline::Unknown,
     );

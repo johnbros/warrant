@@ -571,6 +571,7 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
         };
         found.push(Diagnostic {
             message: format!("{what}, printed above"),
+            at: None,
             notes: Vec::new(),
             helps: Vec::new(),
         });
@@ -578,6 +579,7 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
     for unchecked in &collected.unchecked {
         found.push(Diagnostic {
             message: format!("`{unchecked}` was not checked"),
+            at: None,
             notes: vec![
                 "cargo did not get to it (did it stop at a crate it depends on?), or the \
                  arguments left it out, so neither its claims nor its snapshot are checked"

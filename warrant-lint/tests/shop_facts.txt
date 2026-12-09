@@ -116,7 +116,7 @@ app (bin)
   call sku_for -> legacy::sku in store
   call taxed_note -> audit::append
   call taxed_note -> pricing::sales_tax in store
-  vouched game::position_hash (declared: deterministic, pure) -> <Pos as std::hash::Hash>::hash in sim, taken as deterministic, pure: calls `<sim::Pos as std::hash::Hash>::hash`
+  vouched game::position_hash (declared: deterministic, pure) -> <Pos as std::hash::Hash>::hash in sim, taken as deterministic, pure: calls `<sim::Pos as std::hash::Hash>::hash`, at app/src/game.rs:54:5
   snapshot: 33 lines
 labels (lib)
   fn derive_label
@@ -148,8 +148,8 @@ sim (lib)
   call read_boxed -> read_byte
   call read_pos -> read_byte
   call sway_all -> render::sway
-  vouched <Pos as std::cmp::PartialOrd>::partial_cmp (quiet std::cmp::PartialOrd::partial_cmp: deterministic, pure) -> <Pos as std::cmp::Ord>::cmp, taken as deterministic, pure: calls `<Pos as std::cmp::Ord>::cmp`
-  vouched trace (declared: effects(console)) -> <Pos as std::fmt::Debug>::fmt, taken as deterministic, pure: calls `core::fmt::rt::Argument::new_debug`, which may call `<Pos as std::fmt::Debug>::fmt`
+  vouched <Pos as std::cmp::PartialOrd>::partial_cmp (quiet std::cmp::PartialOrd::partial_cmp: deterministic, pure) -> <Pos as std::cmp::Ord>::cmp, taken as deterministic, pure: calls `<Pos as std::cmp::Ord>::cmp`, at sim/src/lib.rs:14:54
+  vouched trace (declared: effects(console)) -> <Pos as std::fmt::Debug>::fmt, taken as deterministic, pure: calls `core::fmt::rt::Argument::new_debug`, which may call `<Pos as std::fmt::Debug>::fmt`, at sim/src/lib.rs:41:5
   snapshot: 17 lines
 store (lib)
   fn <cart::Cart as std::default::Default>::default = pure

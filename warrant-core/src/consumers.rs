@@ -216,13 +216,17 @@ impl Graph {
         }
         for vouched in &unit.vouched {
             lines.push(format!(
-                "vouched {} ({}: {}) -> {}, taken as {}: {}",
+                "vouched {} ({}: {}) -> {}, taken as {}: {}{}",
                 name(&vouched.caller),
                 vouched.held,
                 vouched.claims,
                 name(&vouched.impl_fn),
                 vouched.used,
-                vouched.via
+                vouched.via,
+                vouched
+                    .at
+                    .as_ref()
+                    .map_or_else(String::new, |at| format!(", at {at}"))
             ));
         }
         for follows in &unit.follows {
@@ -1406,6 +1410,7 @@ sim (lib)
             claims: Claims::parse("pure").unwrap(),
             impl_fn: DefHash(2),
             used: Claims::parse("pure, deterministic").unwrap(),
+            at: crate::facts::Location::parse("app/src/main.rs:4:5"),
             via: "calls `<store::Y as std::iter::Iterator>::next`".to_owned(),
         });
         let graph = Graph::new([store.clone(), app, store]);
@@ -1418,7 +1423,7 @@ app (bin)
   impl <X as store::T>::m of (a function in no unit)
   call main -> <X as store::T>::m
   call main -> quote in store
-  vouched main (declared: pure) -> helper in store, taken as deterministic, pure: calls `<store::Y as std::iter::Iterator>::next`
+  vouched main (declared: pure) -> helper in store, taken as deterministic, pure: calls `<store::Y as std::iter::Iterator>::next`, at app/src/main.rs:4:5
   snapshot: none
 store (lib)
   fn <Hook as std::ops::Drop>::drop
