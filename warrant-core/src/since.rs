@@ -87,8 +87,9 @@ pub enum Reason {
     /// A key in `dylint.toml` names it: a default may cover it, or an entry
     /// give a function of it claims.
     Configured,
-    /// Its files mention `warrant`: an attribute, a lint level, the
-    /// dependency on the attribute's crate.
+    /// Its files mention `warrant`: an attribute, a lint level that can
+    /// raise one (not an `allow` or `expect` of it, #67), the dependency on
+    /// the attribute's crate.
     Mentions,
     /// Some of its code may not be in its files, so they can't vouch for
     /// it: why.
@@ -255,7 +256,7 @@ fn reason(
     }) {
         return Some(Reason::Configured);
     }
-    if mentions(member, "warrant") {
+    if mentions_warrant(member) {
         return Some(Reason::Mentions);
     }
     if let Some(why) = &member.outside {
@@ -293,7 +294,7 @@ fn reason(
     for macros in &dependencies {
         let defines =
             macros.proc_macro || mentions(macros, "macro_rules") || mentions(macros, "decl_macro");
-        let writes = mentions(macros, "warrant")
+        let writes = mentions_warrant(macros)
             || reachable.iter().any(|(_, declared)| match declared {
                 Some((_, name)) => names(macros, name),
                 None => true,
@@ -340,6 +341,300 @@ fn trait_of(path: &str) -> Option<(String, String)> {
 /// Whether any of `member`'s files contains `text`.
 fn mentions(member: &Member, text: &str) -> bool {
     member.files.iter().any(|(_, file)| file.contains(text))
+}
+
+/// Whether any of `member`'s files mentions `warrant`, not counting a
+/// lint's name in an `allow` or `expect` in a `.rs` file (#67).
+fn mentions_warrant(member: &Member) -> bool {
+    member.files.iter().any(|(path, text)| {
+        if path.ends_with(".rs") {
+            rust_mentions(text, "warrant")
+        } else {
+            text.contains("warrant")
+        }
+    })
+}
+
+/// Whether the Rust source `text` contains `word` (as a substring, as
+/// [`mentions`] looks for it) anywhere but in a lint's name in an attribute
+/// that can only lower lint levels: `allow(...)` or `expect(...)`, alone,
+/// among other lints, or in `cfg_attr(..., allow(...))` (#67). Such an
+/// attribute only hides warnings, and a skipped crate's warnings are not
+/// shown anyway; `warn`, `deny` and `forbid` can fail a build, so they
+/// count.
+///
+/// Comments and literals are opaque, and a mention in one counts, as before
+/// (in an `allow`'s `reason = "..."` too). Erring towards a mention: text
+/// that does not lex (a comment or literal not closed) counts if it
+/// contains `word`, and an `allow` or `expect` that is not a list of lint
+/// paths (and a `reason`) excuses nothing.
+fn rust_mentions(text: &str, word: &str) -> bool {
+    if !text.contains(word) {
+        return false;
+    }
+    let Some(tokens) = lex(text) else {
+        return true;
+    };
+    if tokens
+        .iter()
+        .any(|token| token.kind != Kind::Word && token.text.contains(word))
+    {
+        return true;
+    }
+    let code: Vec<Token> = tokens
+        .into_iter()
+        .filter(|token| token.kind != Kind::Comment)
+        .collect();
+    let mut excused = BTreeSet::new();
+    let mut at = 0;
+    while at < code.len() {
+        let open = if code.get(at + 1).is_some_and(|token| token.is('!')) {
+            at + 2
+        } else {
+            at + 1
+        };
+        if code[at].is('#') && code.get(open).is_some_and(|token| token.is('[')) {
+            if let Some(close) = closing(&code, open) {
+                excused.extend(lowering(&code[open + 1..close], open + 1));
+                at = close + 1;
+                continue;
+            }
+        }
+        at += 1;
+    }
+    code.iter()
+        .enumerate()
+        .any(|(at, token)| token.text.contains(word) && !excused.contains(&at))
+}
+
+/// The indexes (from `base`) of the lint names in `meta`, an attribute's
+/// inside, if it can only lower levels: `allow(...)` or `expect(...)` of
+/// lint paths, or `cfg_attr` with such attributes after its predicate
+/// (whose own tokens are never excused). None for any other attribute.
+fn lowering(meta: &[Token], base: usize) -> Vec<usize> {
+    let [name, open, inner @ .., close] = meta else {
+        return Vec::new();
+    };
+    if name.kind != Kind::Word || !open.is('(') || !close.is(')') {
+        return Vec::new();
+    }
+    let inner_base = base + 2;
+    let items = split_commas(inner);
+    match name.text {
+        "allow" | "expect" => {
+            // A trailing comma leaves an empty last item.
+            let lints = items.iter().all(|(start, item)| {
+                is_lint_item(item) || (item.is_empty() && *start == inner.len())
+            });
+            if !lints || inner.is_empty() {
+                return Vec::new();
+            }
+            (0..inner.len())
+                .filter(|&at| inner[at].kind == Kind::Word)
+                .map(|at| inner_base + at)
+                .collect()
+        }
+        "cfg_attr" => items
+            .iter()
+            .skip(1)
+            .flat_map(|(start, item)| lowering(item, inner_base + start))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `item`, one of an `allow`'s or `expect`'s list, is a lint's
+/// path (`warrant_effects`, `clippy::all`) or `reason = "..."`.
+fn is_lint_item(item: &[Token]) -> bool {
+    match item {
+        [key, equals, value] if key.text == "reason" && equals.is('=') => {
+            value.kind == Kind::Literal
+        }
+        [first, rest @ ..] => {
+            first.kind == Kind::Word
+                && rest.len() % 3 == 0
+                && rest.chunks(3).all(|segment| {
+                    segment[0].is(':') && segment[1].is(':') && segment[2].kind == Kind::Word
+                })
+        }
+        [] => false,
+    }
+}
+
+/// `tokens` split at the commas outside any delimiters, each part with the
+/// index of its first token. A trailing comma leaves an empty last part,
+/// which starts at `tokens.len()`.
+fn split_commas<'t, 'a>(tokens: &'t [Token<'a>]) -> Vec<(usize, &'t [Token<'a>])> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (at, token) in tokens.iter().enumerate() {
+        if token.is('(') || token.is('[') || token.is('{') {
+            depth += 1;
+        } else if token.is(')') || token.is(']') || token.is('}') {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 && token.is(',') {
+            parts.push((start, &tokens[start..at]));
+            start = at + 1;
+        }
+    }
+    parts.push((start, &tokens[start..]));
+    parts
+}
+
+/// The index of the delimiter that closes the one at `open`, if those
+/// between are balanced.
+fn closing(tokens: &[Token], open: usize) -> Option<usize> {
+    let mut stack = Vec::new();
+    for (at, token) in tokens.iter().enumerate().skip(open) {
+        let opens = match token.text {
+            "(" | "[" | "{" => token.text,
+            ")" => "(",
+            "]" => "[",
+            "}" => "{",
+            _ => continue,
+        };
+        if opens == token.text {
+            stack.push(opens);
+        } else if stack.pop() != Some(opens) {
+            return None;
+        } else if stack.is_empty() {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// What a [`Token`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// An identifier (a raw one without its `r#`), keyword or number.
+    Word,
+    /// A string, byte string, C string or character literal, raw or not.
+    Literal,
+    /// A line or block comment, doc comments included.
+    Comment,
+    /// Any other character, alone.
+    Punct,
+}
+
+/// A piece of Rust source, as [`lex`] reads it.
+#[derive(Clone, Copy, Debug)]
+struct Token<'a> {
+    kind: Kind,
+    text: &'a str,
+}
+
+impl Token<'_> {
+    fn is(&self, punct: char) -> bool {
+        self.kind == Kind::Punct && self.text.chars().eq([punct])
+    }
+}
+
+/// `text`'s tokens, as much of Rust's as tells comments, literals and
+/// attributes apart, or `None` if a comment or literal is not closed.
+fn lex(text: &str) -> Option<Vec<Token<'_>>> {
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let rest = &text[at..];
+        let (kind, len) = if c.is_whitespace() {
+            at += c.len_utf8();
+            continue;
+        } else if rest.starts_with("//") {
+            (Kind::Comment, rest.find('\n').unwrap_or(rest.len()))
+        } else if rest.starts_with("/*") {
+            (Kind::Comment, block_comment(rest)?)
+        } else if c == '"' {
+            (Kind::Literal, quoted(rest, '"')?)
+        } else if c == '\'' {
+            match char_literal(rest) {
+                Some(len) => (Kind::Literal, len),
+                // A lifetime or label: the quote, then its name as a word.
+                None => (Kind::Punct, 1),
+            }
+        } else if is_identifier_char(c) {
+            let len = rest
+                .find(|c: char| !is_identifier_char(c))
+                .unwrap_or(rest.len());
+            let word = &rest[..len];
+            let after = &rest[len..];
+            let hashes = after.len() - after.trim_start_matches('#').len();
+            match word {
+                "b" | "c" if after.starts_with('"') => (Kind::Literal, len + quoted(after, '"')?),
+                "b" if after.starts_with('\'') => match char_literal(after) {
+                    Some(quoted) => (Kind::Literal, len + quoted),
+                    None => (Kind::Word, len),
+                },
+                "r" | "br" | "cr" if after[hashes..].starts_with('"') => {
+                    let close = format!("\"{}", "#".repeat(hashes));
+                    let body = len + hashes + 1;
+                    let end = rest[body..].find(&close)?;
+                    (Kind::Literal, body + end + close.len())
+                }
+                "r" if hashes == 1 => {
+                    // A raw identifier: the word after `r#` is lexed next.
+                    at += 2;
+                    continue;
+                }
+                _ => (Kind::Word, len),
+            }
+        } else {
+            (Kind::Punct, c.len_utf8())
+        };
+        tokens.push(Token {
+            kind,
+            text: &rest[..len],
+        });
+        at += len;
+    }
+    Some(tokens)
+}
+
+/// The length of the block comment `text` starts with, nested ones
+/// included.
+fn block_comment(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut at = 0;
+    while at < text.len() {
+        if text[at..].starts_with("/*") {
+            depth += 1;
+            at += 2;
+        } else if text[at..].starts_with("*/") {
+            depth -= 1;
+            at += 2;
+            if depth == 0 {
+                return Some(at);
+            }
+        } else {
+            at += text[at..].chars().next()?.len_utf8();
+        }
+    }
+    None
+}
+
+/// The length of the literal `text` starts with, quoted by `quote`, with
+/// backslash escapes.
+fn quoted(text: &str, quote: char) -> Option<usize> {
+    let mut chars = text.char_indices().skip(1);
+    while let Some((at, c)) = chars.next() {
+        if c == '\\' {
+            chars.next();
+        } else if c == quote {
+            return Some(at + c.len_utf8());
+        }
+    }
+    None
+}
+
+/// The length of the character literal `text` starts with, or `None` if
+/// its quote starts a lifetime or a label.
+fn char_literal(text: &str) -> Option<usize> {
+    let mut chars = text.chars().skip(1);
+    match chars.next()? {
+        '\\' => quoted(text, '\''),
+        c => (chars.next()? == '\'').then_some(1 + c.len_utf8() + 1),
+    }
 }
 
 /// Whether any of `member`'s files contains `word` as a whole word.
@@ -543,6 +838,119 @@ step = deterministic, pure  # default `sim`
             select_in(&game, &[]),
             members(&[("sim", Reason::Snapshot), ("tool", Reason::Mentions)])
         );
+    }
+
+    #[test]
+    fn levels_that_only_lower() {
+        // The README's advice to a crate with no claims (#34), in any of the
+        // forms that can only hide warnings, does not select it (#67).
+        const ALLOW: &str = "#![allow(unknown_lints, warrant_impl_exceeds_default)]";
+        for text in [
+            ALLOW,
+            "#![expect(warrant_impl_exceeds_default)]",
+            "#![cfg_attr(not(test), allow(unknown_lints, warrant_impl_exceeds_default))]",
+            "#![cfg_attr(all(unix, any(test, doc)), expect(warrant_effects), allow(dead_code))]",
+            "#[allow(clippy::all, warrant_effects,)]\nimpl Default for T { fn default() -> Self \
+             { T } }",
+            "#![allow(\n    unknown_lints, // plain `cargo check` does not know it\n    \
+             warrant_impl_exceeds_default,\n)]",
+            "#![allow(warrant_impl_exceeds_default)]\nfn f<'a>(s: &'a str) -> char { let _ = \
+             r#\"a\"b\"#; '#' }",
+        ] {
+            let mut game = game();
+            game.members[2].files[0].1 = format!("{text}\npub fn f() {{}}\n");
+            assert_eq!(
+                select_in(&game, &[]),
+                members(&[("sim", Reason::Snapshot)]),
+                "{text}"
+            );
+        }
+        // Anything else that mentions it still does: a level that can raise
+        // one, beside the allow or in the same `cfg_attr`; a claim; a
+        // predicate, comment or string naming it; an allow of something
+        // that is not a list of lints; and text that does not lex.
+        for text in [
+            "#![deny(warrant_effects)]",
+            "#![warn(warrant_impl_exceeds_default)]",
+            "#![forbid(warrant_unverified)]",
+            "#![cfg_attr(test, allow(warrant_effects), deny(warrant_effects))]",
+            "#![cfg_attr(warrant, allow(dead_code))]",
+            "#[warrant(pure)] fn g() {}",
+            "use warrant_macros::warrant;",
+            "// Checked by warrant.",
+            "/* warrant */",
+            "const S: &str = \"warrant\";",
+            "#![allow(warrant_effects, reason = \"warrant is wrong here\")]",
+            "#![allow(warrant = 1)]",
+            "#![allow(warrant_effects]",
+            "#![allow(warrant_effects)] /* unclosed",
+            "fn f() -> &'static str { \"#![allow(warrant_effects)]\" }",
+        ] {
+            let mut game = game();
+            game.members[2].files[0].1 = format!("{ALLOW}\n{text}\npub fn f() {{}}\n");
+            assert_eq!(
+                select_in(&game, &[]),
+                members(&[("sim", Reason::Snapshot), ("tool", Reason::Mentions)]),
+                "{text}"
+            );
+        }
+        // An allow in a manifest's `[lints]` still counts.
+        let mut game = game();
+        game.members[2].files.push((
+            "tool/Cargo.toml".to_owned(),
+            "[lints.rust]\nwarrant_impl_exceeds_default = \"allow\"\n".to_owned(),
+        ));
+        assert_eq!(
+            select_in(&game, &[]),
+            members(&[("sim", Reason::Snapshot), ("tool", Reason::Mentions)])
+        );
+        // A macro crate whose only mention is the allow writes no claims.
+        let mut game = self::game();
+        let mut derive = member("derive", &[("src/lib.rs", ALLOW)]);
+        derive.proc_macro = true;
+        game.members.push(derive);
+        game.members[1].depends_on.insert("derive".to_owned());
+        assert_eq!(select_in(&game, &[]), members(&[("sim", Reason::Snapshot)]));
+        game.members[3].files[0].1 = format!("{ALLOW}\nquote! {{ #[warrant(pure)] }}");
+        assert_eq!(
+            select_in(&game, &[]),
+            members(&[
+                ("client", Reason::Macros("derive".to_owned())),
+                ("derive", Reason::Mentions),
+                ("sim", Reason::Snapshot),
+            ])
+        );
+    }
+
+    #[test]
+    fn lexing() {
+        let kinds = |text: &str| -> Vec<(Kind, String)> {
+            lex(text)
+                .unwrap()
+                .into_iter()
+                .map(|token| (token.kind, token.text.to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            kinds("r#warrant 'a' b'\\'' 'x: br##\"a\"#b\"## c\"\\\"\" /* /* */ */ // x\n'"),
+            [
+                (Kind::Word, "warrant"),
+                (Kind::Literal, "'a'"),
+                (Kind::Literal, "b'\\''"),
+                (Kind::Punct, "'"),
+                (Kind::Word, "x"),
+                (Kind::Punct, ":"),
+                (Kind::Literal, "br##\"a\"#b\"##"),
+                (Kind::Literal, "c\"\\\"\""),
+                (Kind::Comment, "/* /* */ */"),
+                (Kind::Comment, "// x"),
+                (Kind::Punct, "'"),
+            ]
+            .map(|(kind, text)| (kind, text.to_owned()))
+        );
+        for unclosed in ["\"a", "/* /* */", "r#\"a\"", "b\"\\\""] {
+            assert!(lex(unclosed).is_none(), "{unclosed}");
+        }
     }
 
     #[test]
