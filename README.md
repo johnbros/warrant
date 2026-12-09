@@ -314,6 +314,28 @@ error: `receipt::receipt_sku` is declared `pure` but calls `store::legacy::sku`,
   = note: the claims on `store::legacy::sku` come from `dylint.toml`: `"store::legacy::*" = "effects(db_read)"`
 ```
 
+### Describing an async runtime
+
+An async runtime is a crate you don't own, so its calls are unknown callees until the table describes them: each call is reported twice, once where it is made and once where the future it returns is awaited. This is the recipe for tokio (#60); another runtime is described the same way.
+
+1. Say where the I/O lives: a default on the crate that does it, `"net" = "effects(network)"` under `[warrant_lint.default]`, or `#[warrant(effects(network))]` on each of its functions. The snapshot then shows where I/O is allowed, and the crate's trait impls take the claim too.
+2. Describe the runtime the way the built-in table describes std's I/O traits: the stream types carry the effect, and the I/O traits and their helpers are `pure, deterministic`, so the real stream is charged where it is passed (a `TcpStream` given to a function generic over `AsyncWrite` is `network` there).
+
+   ```toml
+   [warrant_lint.claims]
+   "tokio::net::*" = "effects(network)"
+   "tokio::io::AsyncRead::*" = "pure, deterministic"      # likewise AsyncWrite, AsyncBufRead
+   "tokio::io::AsyncReadExt::*" = "pure, deterministic"   # likewise AsyncWriteExt, AsyncBufReadExt
+   "tokio::io::util::*" = "pure, deterministic"           # the futures those return
+   "tokio::io::BufReader::*" = "pure, deterministic"
+   "tokio::time::*" = "effects(clock)"
+   "tokio::spawn" = "effects(may_panic)"
+   ```
+
+On a workspace using tokio 1.54 this accepted every honest call and still caught every function that claimed `pure` falsely: writes, generic writers, `BufReader`, `sleep`, and an unannotated `AsyncRead` impl. What it does not list stays unknown, so the lint tells you what is missing: `tokio::io::stdout`, for one, wants `"tokio::io::stdout" = "effects(console)"`, as std's has. **Untested**: entries for the runtime itself, `tokio::runtime::*` and what `#[tokio::main]` expands to; read what the lint reports for them before writing any.
+
+Don't write `"tokio::*" = "effects(network)"`. It silences everything, but it says `network` where tokio reads the clock, prints, touches files or starts processes, so `clock`, `console`, `fs` and `process` go unseen.
+
 ## A snapshot of every claim
 
 A claim that gets wider (`pure` becoming `effects(fs, network)`, `idempotent` becoming `assert(idempotent)`) still builds green, and the change is one token in a code diff. To make every claim change show up in one reviewable place, turn on the snapshot in the same `dylint.toml`:
