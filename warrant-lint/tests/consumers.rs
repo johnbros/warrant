@@ -4,8 +4,10 @@
 //! voiding change made to a temporary copy of the fixture (Milestone 2,
 //! M2b, #49); `cargo warrant check` on the fixture, and on a temporary copy
 //! with impls in `store` that do more than the table's entries, used from
-//! functions with claims in `app`, and with a stale snapshot (M2c, #50);
-//! `check` on part of a temporary copy, selected with `-p` and
+//! functions with claims in `app`, and with a stale snapshot (M2c, #50),
+//! then with a type error and a failing build script in `app`, which
+//! decide whether `cargo dylint`'s error block is printed (#75); `check` on
+//! part of a temporary copy, selected with `-p` and
 //! `--exclude` (#53); and `check --since` on a copy in a repository with a
 //! crate that has no claims (#59).
 //!
@@ -260,7 +262,7 @@ fn consumers_of_a_voiding_change() {
 #[test]
 fn check_the_shop() {
     let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let output = warrant(&fixture_dir(), &["check"], &[]);
+    let (output, left) = warrant_in_temp(&fixture_dir(), &["check"], "check_the_shop");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stdout(&output),
@@ -272,12 +274,32 @@ fn check_the_shop() {
         stderr.contains("error: `receipt::receipt_total` is declared `pure` but calls"),
         "the diagnostics are not printed:\n{stderr}"
     );
-    // `cargo dylint`'s error for the failed build is there, but not the
-    // backtrace `RUST_BACKTRACE` would add to it.
+    // The build failed, as cargo says, but `cargo dylint`'s error block for
+    // it, which would come before the diagnostics, is left out (#75), and
+    // so is the backtrace `RUST_BACKTRACE` would add to it.
     assert!(
-        stderr.contains("Compilation failed") && !stderr.contains("Stack backtrace"),
-        "`cargo dylint`'s error is missing or has a backtrace:\n{stderr}"
+        stderr.contains("error: could not compile `app` (bin \"app\")"),
+        "\n{stderr}"
     );
+    assert_no_error_block(&stderr);
+    // The command file the block named is removed.
+    assert_eq!(left, Vec::<PathBuf>::new(), "\n{stderr}");
+}
+
+/// Asserts that `stderr` has none of `cargo dylint`'s error block (#75).
+fn assert_no_error_block(stderr: &str) {
+    for part in [
+        "Compilation failed",
+        "Caused by:",
+        "`cargo` command failed",
+        "the full command",
+        "Stack backtrace",
+    ] {
+        assert!(
+            !stderr.contains(part),
+            "`cargo dylint`'s error block is there: {part}\n{stderr}"
+        );
+    }
 }
 
 /// Added to a copy of the shop's `store`: impls with no `#[warrant]` that do
@@ -579,7 +601,8 @@ check failed: 5 errors
 "##;
 
 /// `cargo warrant check` on a copy of the shop with `TICKS` and `TICKING`,
-/// which the lint alone accepts, then with a stale snapshot.
+/// which the lint alone accepts, then with a stale snapshot, then with a
+/// type error and a failing build script (#75).
 #[test]
 fn check_a_copy_of_the_shop() {
     let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -658,6 +681,69 @@ fn check_a_copy_of_the_shop() {
     assert_eq!(output.status.code(), Some(1));
     // `check` itself writes nothing.
     assert!(!dir.join("sim.lib.claims").exists());
+
+    // A type error in `app`: rustc's error explains the failure, and is
+    // counted, so `cargo dylint`'s error block is left out (#75).
+    let audit = shop.join("app/src/audit.rs");
+    edit(&audit, |text| {
+        format!("{text}\npub fn broken() -> u32 {{\n    \"no\"\n}}\n")
+    });
+    let (output, left) = warrant_in_temp(&shop, &["check"], "check_type_error");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("error[E0308]: mismatched types"),
+        "\n{stderr}"
+    );
+    assert!(
+        stdout(&output).starts_with("error: `cargo dylint` reported "),
+        "{}\n{stderr}",
+        stdout(&output)
+    );
+    assert_no_error_block(&stderr);
+    assert_eq!(left, Vec::<PathBuf>::new(), "\n{stderr}");
+    std::fs::copy(fixture_dir().join("app/src/audit.rs"), &audit).unwrap();
+
+    // A build script of `app` that fails: no diagnostic says why the build
+    // failed, so the block is kept, but without the command file, which is
+    // removed.
+    std::fs::write(
+        shop.join("app/build.rs"),
+        "fn main() {\n    std::process::exit(1);\n}\n",
+    )
+    .unwrap();
+    let (output, left) = warrant_in_temp(&shop, &["check"], "check_build_script");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout(&output).starts_with("error: `cargo dylint` failed, printed above\n"),
+        "{}\n{stderr}",
+        stdout(&output)
+    );
+    assert!(
+        stderr.contains("error: failed to run custom build command for `app v0.0.0"),
+        "\n{stderr}"
+    );
+    // Where it was, after cargo's lines and before the diagnostics (here
+    // only warnings). cargo-dylint prints `Error: \rError: `, to print over
+    // `std`'s prefix.
+    let block = "error: failed to run custom build command for `app v0.0.0";
+    let block = stderr
+        .find("Error: \rError: ")
+        .filter(|start| stderr[..*start].contains(block))
+        .map(|start| &stderr[start..])
+        .unwrap_or_else(|| panic!("no error block after cargo's error\n{stderr}"));
+    assert!(
+        block.starts_with(
+            "Error: \rError: Compilation failed with toolchain \
+             `nightly-2026-10-01-x86_64-unknown-linux-gnu`\n\
+             \n\
+             Caused by:\n    \
+             `cargo` command failed\n"
+        ),
+        "\n{stderr}"
+    );
+    assert!(!stderr.contains("the full command"), "\n{stderr}");
+    assert_eq!(left, Vec::<PathBuf>::new(), "\n{stderr}");
+    std::fs::remove_file(shop.join("app/build.rs")).unwrap();
 }
 
 /// What `check -p store` reports on a copy of the shop: `store` depends
@@ -944,6 +1030,30 @@ fn fixture_dir() -> PathBuf {
 /// Runs `cargo-warrant` in `dir` with `args`, checking with this lint
 /// library (and `cargo_args` for `cargo check`, after `--locked`).
 fn warrant(dir: &Path, args: &[&str], cargo_args: &[&str]) -> Output {
+    warrant_command(dir, args, cargo_args)
+        .output()
+        .expect("failed to run cargo-warrant")
+}
+
+/// Runs `cargo-warrant` as [`warrant`] does, with a temporary directory of
+/// its own (`TMPDIR`) named `name`, and returns what it printed and the
+/// files left in that directory.
+fn warrant_in_temp(dir: &Path, args: &[&str], name: &str) -> (Output, Vec<PathBuf>) {
+    let temp = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("temp")
+        .join(name);
+    if temp.exists() {
+        std::fs::remove_dir_all(&temp).unwrap();
+    }
+    std::fs::create_dir_all(&temp).unwrap();
+    let output = warrant_command(dir, args, &[])
+        .env("TMPDIR", &temp)
+        .output()
+        .expect("failed to run cargo-warrant");
+    (output, files_under(&temp))
+}
+
+fn warrant_command(dir: &Path, args: &[&str], cargo_args: &[&str]) -> Command {
     let mut command = Command::new(cargo_warrant());
     command
         .current_dir(dir)
@@ -958,7 +1068,10 @@ fn warrant(dir: &Path, args: &[&str], cargo_args: &[&str]) -> Output {
     command
         .env("RUST_BACKTRACE", "1")
         .env_remove("RUST_LIB_BACKTRACE");
-    command.output().expect("failed to run cargo-warrant")
+    // In CI, cargo-dylint prints the failed command instead of writing it to
+    // a file; the tests check that the file is removed (#75).
+    command.env_remove("CI");
+    command
 }
 
 /// `cargo-warrant`, built once from the root workspace.
