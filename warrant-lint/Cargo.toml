@@ -153,6 +153,16 @@ path = "ui/implicit_ops_fail.rs"
 name = "implicit_wrap_pass"
 path = "ui/implicit_wrap_pass.rs"
 
+# Run with `ui/implicit_const_*.dylint.toml`, which charge implicit panics:
+# `const fn`s that only ever run at compile time are not read (#76).
+[[example]]
+name = "implicit_const_pass"
+path = "ui/implicit_const_pass.rs"
+
+[[example]]
+name = "implicit_const_fail"
+path = "ui/implicit_const_fail.rs"
+
 [dependencies]
 dylint_linting = "6.0"
 # Same major version as `dylint_linting`, whose config API returns `toml::Value`.

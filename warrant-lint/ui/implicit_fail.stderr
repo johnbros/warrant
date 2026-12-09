@@ -5,6 +5,7 @@ LL |     let a = x.pow(3);
    |             ^^^^^^^^
    |
    = note: the claims on `i32::pow` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i32::pow" = "deterministic, effects(may_panic)"`
+   = help: use `checked_pow`, which returns `None` instead of panicking, or say what overflow does: `wrapping_pow` wraps, `saturating_pow` stops at the bound
    = note: `#[deny(warrant_effects)]` on by default
 
 error: `overflows` is declared `pure` but calls `i64::abs`, which has effect `may_panic`
@@ -14,6 +15,7 @@ LL |     let b = y.abs();
    |             ^^^^^^^
    |
    = note: the claims on `i64::abs` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::abs" = "deterministic, effects(may_panic)"`
+   = help: use `checked_abs`, which returns `None` instead of panicking, or say what overflow does: `wrapping_abs` wraps, `saturating_abs` stops at the bound
 
 error: `overflows` is declared `pure` but calls `u32::next_power_of_two`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:20:13
@@ -22,6 +24,7 @@ LL |     let c = n.next_power_of_two();
    |             ^^^^^^^^^^^^^^^^^^^^^
    |
    = note: the claims on `u32::next_power_of_two` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u32::next_power_of_two" = "deterministic, effects(may_panic)"`
+   = help: use `checked_next_power_of_two`, which returns `None` instead of panicking
 
 error: `overflows` is declared `pure` but calls `i32::strict_add`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:21:13
@@ -30,6 +33,7 @@ LL |     let d = x.strict_add(1);
    |             ^^^^^^^^^^^^^^^
    |
    = note: the claims on `i32::strict_add` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i32::strict_add" = "deterministic, effects(may_panic)"`
+   = help: use `checked_add`, which returns `None` instead of panicking, or say what overflow does: `wrapping_add` wraps, `saturating_add` stops at the bound
 
 error: `divides` is declared `pure` but calls `i64::div_euclid`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:29:5
@@ -37,7 +41,9 @@ error: `divides` is declared `pure` but calls `i64::div_euclid`, which has effec
 LL |     a.div_euclid(b) + a.rem_euclid(b) + a.wrapping_div(b) + a.saturating_div(b)
    |     ^^^^^^^^^^^^^^^
    |
+   = note: `i64::div_euclid` panics only if its divisor is zero, or `-1` with `i64::MIN` (an overflow), so a divisor that is a constant other than those is accepted (a literal, a `const` item, or a local assigned once from them); this divisor was not recognised as constant
    = note: the claims on `i64::div_euclid` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::div_euclid" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero or `-1`, use `checked_div_euclid`, which returns `None` instead of panicking
 
 error: `divides` is declared `pure` but calls `i64::rem_euclid`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:29:23
@@ -45,7 +51,9 @@ error: `divides` is declared `pure` but calls `i64::rem_euclid`, which has effec
 LL |     a.div_euclid(b) + a.rem_euclid(b) + a.wrapping_div(b) + a.saturating_div(b)
    |                       ^^^^^^^^^^^^^^^
    |
+   = note: `i64::rem_euclid` panics only if its divisor is zero, or `-1` with `i64::MIN` (an overflow), so a divisor that is a constant other than those is accepted (a literal, a `const` item, or a local assigned once from them); this divisor was not recognised as constant
    = note: the claims on `i64::rem_euclid` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::rem_euclid" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero or `-1`, use `checked_rem_euclid`, which returns `None` instead of panicking
 
 error: `divides` is declared `pure` but calls `i64::wrapping_div`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:29:41
@@ -53,7 +61,9 @@ error: `divides` is declared `pure` but calls `i64::wrapping_div`, which has eff
 LL |     a.div_euclid(b) + a.rem_euclid(b) + a.wrapping_div(b) + a.saturating_div(b)
    |                                         ^^^^^^^^^^^^^^^^^
    |
+   = note: `i64::wrapping_div` panics only if its divisor is zero, so a divisor that is a constant other than zero is accepted (a literal, a `const` item, or a local assigned once from them); this divisor was not recognised as constant
    = note: the claims on `i64::wrapping_div` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::wrapping_div" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero, use `checked_div`, which returns `None` instead of panicking
 
 error: `divides` is declared `pure` but calls `i64::saturating_div`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:29:61
@@ -61,26 +71,111 @@ error: `divides` is declared `pure` but calls `i64::saturating_div`, which has e
 LL |     a.div_euclid(b) + a.rem_euclid(b) + a.wrapping_div(b) + a.saturating_div(b)
    |                                                             ^^^^^^^^^^^^^^^^^^^
    |
+   = note: `i64::saturating_div` panics only if its divisor is zero, so a divisor that is a constant other than zero is accepted (a literal, a `const` item, or a local assigned once from them); this divisor was not recognised as constant
    = note: the claims on `i64::saturating_div` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::saturating_div" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero, use `checked_div`, which returns `None` instead of panicking
+
+error: `divisors` is declared `pure` but calls `i64::div_euclid`, which has effect `may_panic`
+  --> $DIR/implicit_fail.rs:43:13
+   |
+LL |     let a = x.div_euclid(-1) + x.rem_euclid(back) + x.div_euclid(MINUS_ONE);
+   |             ^^^^^^^^^^^^^^^^
+   |
+   = note: `i64::div_euclid` panics only if its divisor is zero, or `-1` with `i64::MIN` (an overflow), so a divisor that is a constant other than those is accepted (a literal, a `const` item, or a local assigned once from them); this divisor is the constant `-1`
+   = note: the claims on `i64::div_euclid` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::div_euclid" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero or `-1`, use `checked_div_euclid`, which returns `None` instead of panicking
+
+error: `divisors` is declared `pure` but calls `i64::rem_euclid`, which has effect `may_panic`
+  --> $DIR/implicit_fail.rs:43:32
+   |
+LL |     let a = x.div_euclid(-1) + x.rem_euclid(back) + x.div_euclid(MINUS_ONE);
+   |                                ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `i64::rem_euclid` panics only if its divisor is zero, or `-1` with `i64::MIN` (an overflow), so a divisor that is a constant other than those is accepted (a literal, a `const` item, or a local assigned once from them); this divisor is the constant `-1`
+   = note: the claims on `i64::rem_euclid` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::rem_euclid" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero or `-1`, use `checked_rem_euclid`, which returns `None` instead of panicking
+
+error: `divisors` is declared `pure` but calls `i64::div_euclid`, which has effect `may_panic`
+  --> $DIR/implicit_fail.rs:43:53
+   |
+LL |     let a = x.div_euclid(-1) + x.rem_euclid(back) + x.div_euclid(MINUS_ONE);
+   |                                                     ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `i64::div_euclid` panics only if its divisor is zero, or `-1` with `i64::MIN` (an overflow), so a divisor that is a constant other than those is accepted (a literal, a `const` item, or a local assigned once from them); this divisor is the constant `-1`
+   = note: the claims on `i64::div_euclid` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::div_euclid" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero or `-1`, use `checked_div_euclid`, which returns `None` instead of panicking
+
+error: `divisors` is declared `pure` but calls `u8::next_multiple_of`, which has effect `may_panic`
+  --> $DIR/implicit_fail.rs:44:13
+   |
+LL |     let b = m.next_multiple_of(8) + m.div_euclid(d) + m / &4;
+   |             ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `u8::next_multiple_of` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u8::next_multiple_of" = "deterministic, effects(may_panic)"`
+   = help: use `checked_next_multiple_of`, which returns `None` instead of panicking
+
+error: `divisors` is declared `pure` but calls `u8::div_euclid`, which has effect `may_panic`
+  --> $DIR/implicit_fail.rs:44:37
+   |
+LL |     let b = m.next_multiple_of(8) + m.div_euclid(d) + m / &4;
+   |                                     ^^^^^^^^^^^^^^^
+   |
+   = note: `u8::div_euclid` panics only if its divisor is zero, so a divisor that is a constant other than zero is accepted (a literal, a `const` item, or a local assigned once from them); this divisor was not recognised as constant
+   = note: the claims on `u8::div_euclid` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u8::div_euclid" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero, use `checked_div_euclid`, which returns `None` instead of panicking
+
+error: `divisors` is declared `pure` but calls `u8::div`, which has effect `may_panic`
+  --> $DIR/implicit_fail.rs:44:55
+   |
+LL |     let b = m.next_multiple_of(8) + m.div_euclid(d) + m / &4;
+   |                                                       ^^^^^^
+   |
+   = note: `u8::div` panics only if its divisor is zero, so a divisor that is a constant other than zero is accepted (a literal, a `const` item, or a local assigned once from them); this divisor was not recognised as constant
+   = note: the claims on `u8::div` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u8::div" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero, use `checked_div`, which returns `None` instead of panicking, or make the divisor a `NonZero<u8>`: `u8 / NonZero<u8>` can't panic
+
+error: `divisors` is declared `pure` but calls `std::num::Saturating::rem`, which has effect `may_panic`
+  --> $DIR/implicit_fail.rs:45:34
+   |
+LL |     a + i64::from(b) + i64::from((s % Saturating(-1)).0)
+   |                                  ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `std::num::Saturating::rem` panics only if its divisor is zero, or `-1` with `i32::MIN` (an overflow), so a divisor that is a constant other than those is accepted (a literal, a `const` item, or a local assigned once from them); this divisor is the constant `-1`
+   = note: the claims on `std::num::Saturating::rem` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::num::Saturating::rem" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero, use `checked_rem` on the values inside (`a.0.checked_rem(b.0)`), which returns `None` instead of panicking
+
+error: `covered::cells` is held to `pure` by default but calls `i64::div_euclid`, which has effect `may_panic`
+  --> $DIR/implicit_fail.rs:52:9
+   |
+LL |         x.div_euclid(n)
+   |         ^^^^^^^^^^^^^^^
+   |
+   = note: `covered::cells` has no `#[warrant]`, so it is checked against the default for `implicit_fail::covered` in `dylint.toml`: `pure, deterministic`
+   = note: `i64::div_euclid` panics only if its divisor is zero, or `-1` with `i64::MIN` (an overflow), so a divisor that is a constant other than those is accepted (a literal, a `const` item, or a local assigned once from them); this divisor was not recognised as constant
+   = note: the claims on `i64::div_euclid` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::div_euclid" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero or `-1`, use `checked_div_euclid`, which returns `None` instead of panicking
+   = help: to make an exception, give `covered::cells` its own `#[warrant(...)]`
 
 error: `shifts` is declared `pure` but calls `u32::shl`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:35:5
+  --> $DIR/implicit_fail.rs:59:5
    |
 LL |     x.shl(n)
    |     ^^^^^^^^
    |
    = note: the claims on `u32::shl` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u32::shl" = "deterministic, effects(may_panic)"`
+   = help: use `checked_shl`, which returns `None` instead of panicking, or `wrapping_shl`, which masks the amount
 
 error: `adds` is declared `pure` but calls `i32::add`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:40:5
+  --> $DIR/implicit_fail.rs:64:5
    |
 LL |     a.add(b)
    |     ^^^^^^^^
    |
    = note: the claims on `i32::add` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i32::add" = "deterministic, effects(may_panic)"`
+   = help: use `checked_add`, which returns `None` instead of panicking, or say what overflow does: `wrapping_add` wraps, `saturating_add` stops at the bound
 
 error: `adds_generic` is declared `pure` but calls `add`, which may call `<i32 as std::ops::Add>::add`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:53:5
+  --> $DIR/implicit_fail.rs:77:5
    |
 LL |     add(a, b)
    |     ^^^^^^^^^
@@ -89,7 +184,7 @@ LL |     add(a, b)
    = note: the claims on `i32::add` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i32::add" = "deterministic, effects(may_panic)"`
 
 error: `totals` is declared `pure` but calls `std::iter::Iterator::sum`, which may call `<u8 as std::iter::Sum<&'a u8>>::sum`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:60:5
+  --> $DIR/implicit_fail.rs:84:5
    |
 LL |     xs.iter().sum::<u8>() + xs.iter().copied().product::<u8>()
    |     ^^^^^^^^^^^^^^^^^^^^^
@@ -98,7 +193,7 @@ LL |     xs.iter().sum::<u8>() + xs.iter().copied().product::<u8>()
    = note: the claims on `u8::sum` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u8::sum" = "deterministic, effects(may_panic)"`
 
 error: `totals` is declared `pure` but calls `std::iter::Iterator::product`, which may call `<u8 as std::iter::Product>::product`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:60:29
+  --> $DIR/implicit_fail.rs:84:29
    |
 LL |     xs.iter().sum::<u8>() + xs.iter().copied().product::<u8>()
    |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -107,79 +202,89 @@ LL |     xs.iter().sum::<u8>() + xs.iter().copied().product::<u8>()
    = note: the claims on `u8::product` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u8::product" = "deterministic, effects(may_panic)"`
 
 error: `indexes` is declared `pure` but calls `std::collections::VecDeque::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:76:12
+  --> $DIR/implicit_fail.rs:100:12
    |
 LL |     v[i] = deque[i];
    |            ^^^^^^^^
    |
    = note: the claims on `std::collections::VecDeque::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::collections::VecDeque::index" = "deterministic, effects(may_panic)"`
+   = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `std::vec::Vec::index_mut`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:76:5
+  --> $DIR/implicit_fail.rs:100:5
    |
 LL |     v[i] = deque[i];
    |     ^^^^
    |
    = note: the claims on `std::vec::Vec::index_mut` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::vec::Vec::index_mut" = "deterministic, effects(may_panic)"`
+   = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `slice::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:77:17
+  --> $DIR/implicit_fail.rs:101:17
    |
 LL |     let rest = &s[1..];
    |                 ^^^^^^
    |
    = note: the claims on `slice::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"slice::index" = "deterministic, effects(may_panic)"`
+   = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `array::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:78:17
+  --> $DIR/implicit_fail.rs:102:17
    |
 LL |     let tail = &a[2..];
    |                 ^^^^^^
    |
    = note: the claims on `array::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"array::index" = "deterministic, effects(may_panic)"`
+   = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `str::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:79:17
+  --> $DIR/implicit_fail.rs:103:17
    |
 LL |     let head = &text[..i];
    |                 ^^^^^^^^^
    |
    = note: the claims on `str::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"str::index" = "deterministic, effects(may_panic)"`
+   = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `std::vec::Vec::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:80:17
+  --> $DIR/implicit_fail.rs:104:17
    |
 LL |     usize::from(v[i] + map[&0] + tree[&1]) + rest.len() + tail.len() + head.len()
    |                 ^^^^
    |
    = note: the claims on `std::vec::Vec::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::vec::Vec::index" = "deterministic, effects(may_panic)"`
+   = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `std::collections::HashMap::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:80:24
+  --> $DIR/implicit_fail.rs:104:24
    |
 LL |     usize::from(v[i] + map[&0] + tree[&1]) + rest.len() + tail.len() + head.len()
    |                        ^^^^^^^
    |
    = note: the claims on `std::collections::HashMap::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::collections::HashMap::index" = "deterministic, effects(may_panic)"`
+   = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `std::collections::BTreeMap::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:80:34
+  --> $DIR/implicit_fail.rs:104:34
    |
 LL |     usize::from(v[i] + map[&0] + tree[&1]) + rest.len() + tail.len() + head.len()
    |                                  ^^^^^^^^
    |
    = note: the claims on `std::collections::BTreeMap::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::collections::BTreeMap::index" = "deterministic, effects(may_panic)"`
+   = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `wrapping` is declared `pure` but calls `std::num::Wrapping::div`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:86:5
+  --> $DIR/implicit_fail.rs:110:5
    |
 LL |     a / b
    |     ^^^^^
    |
+   = note: `std::num::Wrapping::div` panics only if its divisor is zero, so a divisor that is a constant other than zero is accepted (a literal, a `const` item, or a local assigned once from them); this divisor was not recognised as constant
    = note: the claims on `std::num::Wrapping::div` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::num::Wrapping::div" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero, use `checked_div` on the values inside (`a.0.checked_div(b.0)`), which returns `None` instead of panicking
 
 error: `durations` is declared `pure` but calls `std::iter::Iterator::sum`, which may call `<std::time::Duration as std::iter::Sum<&'a std::time::Duration>>::sum`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:93:27
+  --> $DIR/implicit_fail.rs:117:27
    |
 LL |     let total: Duration = all.iter().sum();
    |                           ^^^^^^^^^^^^^^^^
@@ -188,47 +293,52 @@ LL |     let total: Duration = all.iter().sum();
    = note: the claims on `std::time::Duration::sum` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::time::Duration::sum" = "deterministic, effects(may_panic)"`
 
 error: `durations` is declared `pure` but calls `std::time::Instant::add`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:94:5
+  --> $DIR/implicit_fail.rs:118:5
    |
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: the claims on `std::time::Instant::add` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::time::Instant::add" = "deterministic, effects(may_panic)"`
+   = help: use `checked_add`, which returns `None` instead of panicking
 
 error: `durations` is declared `pure` but calls `std::time::Duration::add`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:94:13
+  --> $DIR/implicit_fail.rs:118:13
    |
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: the claims on `std::time::Duration::add` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::time::Duration::add" = "deterministic, effects(may_panic)"`
+   = help: use `checked_add`, which returns `None` instead of panicking, or `saturating_add`, which stops at the bound
 
 error: `durations` is declared `pure` but calls `std::time::Duration::add`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:94:14
+  --> $DIR/implicit_fail.rs:118:14
    |
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |              ^^^^^^^^^^^^^
    |
    = note: the claims on `std::time::Duration::add` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::time::Duration::add" = "deterministic, effects(may_panic)"`
+   = help: use `checked_add`, which returns `None` instead of panicking, or `saturating_add`, which stops at the bound
 
 error: `durations` is declared `pure` but calls `std::time::Duration::mul`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:94:14
+  --> $DIR/implicit_fail.rs:118:14
    |
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |              ^^^^^
    |
    = note: the claims on `std::time::Duration::mul` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::time::Duration::mul" = "deterministic, effects(may_panic)"`
+   = help: use `checked_mul`, which returns `None` instead of panicking, or `saturating_mul`, which stops at the bound
 
 error: `durations` is declared `pure` but calls `std::time::Duration::from_mins`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:94:30
+  --> $DIR/implicit_fail.rs:118:30
    |
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: the claims on `std::time::Duration::from_mins` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::time::Duration::from_mins" = "deterministic, effects(may_panic)"`
+   = help: count the seconds with `checked_mul`, which returns `None` on overflow instead of panicking, and pass them to `Duration::from_secs`
 
 error: `counts_from` is declared `pure` but calls `std::iter::Iterator::next`, which may call `<std::ops::RangeFrom<u8> as std::iter::Iterator>::next`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:102:19
+  --> $DIR/implicit_fail.rs:126:19
    |
 LL |     for (i, _) in (start..).zip(items) {
    |                   ^^^^^^^^^^^^^^^^^^^^
@@ -237,20 +347,22 @@ LL |     for (i, _) in (start..).zip(items) {
    = note: the claims on `std::ops::RangeFrom::next` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::ops::RangeFrom::next" = "deterministic, effects(may_panic)"`
 
 error: `counts_from` is declared `pure` but calls `std::ops::RangeFrom::next`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:106:21
+  --> $DIR/implicit_fail.rs:130:21
    |
 LL |     n + usize::from(from.next().unwrap_or_default())
    |                     ^^^^^^^^^^^
    |
    = note: the claims on `std::ops::RangeFrom::next` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::ops::RangeFrom::next" = "deterministic, effects(may_panic)"`
+   = help: give the range an end (`start..=u8::MAX`), which stops at the type's maximum instead of stepping past it
 
 error: `deterministic_power` calls `u64::pow`, which has effect `may_panic` that `deterministic_power` does not declare
-  --> $DIR/implicit_fail.rs:112:5
+  --> $DIR/implicit_fail.rs:136:5
    |
 LL |     x.pow(2)
    |     ^^^^^^^^
    |
    = note: the claims on `u64::pow` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u64::pow" = "deterministic, effects(may_panic)"`
+   = help: use `checked_pow`, which returns `None` instead of panicking, or say what overflow does: `wrapping_pow` wraps, `saturating_pow` stops at the bound
 
-error: aborting due to 31 previous errors
+error: aborting due to 39 previous errors
 

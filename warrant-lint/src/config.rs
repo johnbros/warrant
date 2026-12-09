@@ -50,7 +50,13 @@
 //! (#71): `[warrant_lint.withheld]` in `std.toml` gives a reason for each
 //! key whose missing property, or missing entry, was decided, so the help
 //! explains it instead of offering a `dylint.toml` line that overrides it.
+//!
+//! And `implicit_panics.toml` marks the entries whose only implicit panic
+//! is their divisor (#74), in `[warrant_lint.divisor]`, with the divisors
+//! that make them panic: a call to one by a constant that is none of those
+//! can't panic, and is not charged ([`Divisor`]).
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use warrant_core::implicit::{self, ImplicitPanics, PanicKind};
@@ -84,6 +90,36 @@ const IMPLICIT: &str = "implicit_panics";
 /// The key for the built-in table's deliberate decisions (#71): only the
 /// built-in table may set it.
 const WITHHELD: &str = "withheld";
+
+/// The key for the implicit table's entries whose only implicit panic is
+/// their divisor (#74): only `implicit_panics.toml` may set it.
+const DIVISOR: &str = "divisor";
+
+/// Which divisors make a call panic, for an entry of `implicit_panics.toml`
+/// whose only implicit panic is its divisor, the argument after `self`
+/// (#74): `[warrant_lint.divisor]` there, `"i64::div_euclid" = "zero or
+/// -1"`. A call whose divisor folds to a constant that is none of these
+/// can't panic, and is not charged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Divisor {
+    /// `"zero"`: only a zero divisor (`wrapping_div`, which wraps
+    /// `MIN / -1`, and every method of an unsigned type).
+    Zero,
+    /// `"zero or -1"`: a zero divisor, and on a signed type `-1`, which
+    /// overflows for `MIN` (`div_euclid`, `i32::div`).
+    ZeroOrMinusOne,
+}
+
+impl Divisor {
+    /// Reads a value of `[warrant_lint.divisor]`.
+    pub fn parse(text: &str) -> Option<Divisor> {
+        match text {
+            "zero" => Some(Divisor::Zero),
+            "zero or -1" => Some(Divisor::ZeroOrMinusOne),
+            _ => None,
+        }
+    }
+}
 
 /// Where a table entry came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +164,10 @@ pub struct Config {
     /// property a listed key lacks, or a key left unlisted (#71). By
     /// pattern, as table keys are; see [`Config::withheld`].
     pub withheld: Vec<(String, String)>,
+    /// The entries of `implicit_panics.toml` whose only implicit panic is
+    /// their divisor, by exact key, with the divisors that make them panic
+    /// (#74). Only looked up.
+    pub divisors: BTreeMap<String, Divisor>,
     pub errors: Vec<String>,
 }
 
@@ -179,6 +219,7 @@ impl Config {
         for key in section.keys().filter(|key| {
             ![CLAIMS, DEFAULT, IMPLICIT, SNAPSHOT].contains(&key.as_str())
                 && !(key.as_str() == WITHHELD && origin == Origin::Builtin)
+                && !(key.as_str() == DIVISOR && origin == Origin::ImplicitPanics)
         }) {
             self.errors.push(format!(
                 "in {origin}, `[{SECTION}]` has an unknown key `{key}`; expected `{CLAIMS}`, \
@@ -198,6 +239,11 @@ impl Config {
             && let Some(withheld) = section.get(WITHHELD)
         {
             self.add_withheld(withheld);
+        }
+        if origin == Origin::ImplicitPanics
+            && let Some(divisors) = section.get(DIVISOR)
+        {
+            self.add_divisors(divisors);
         }
         let Some(claims) = section.get(CLAIMS) else {
             return;
@@ -343,6 +389,31 @@ impl Config {
                 None => self.errors.push(format!(
                     "in {}, `[{SECTION}.{WITHHELD}]` entry `\"{key}\"` must be a string",
                     Origin::Builtin
+                )),
+            }
+        }
+    }
+
+    /// Reads `[warrant_lint.divisor]` in the implicit table: `"key" = "zero"`
+    /// or `"zero or -1"`, for each entry whose only implicit panic is its
+    /// divisor (#74).
+    fn add_divisors(&mut self, divisors: &toml::Value) {
+        let origin = Origin::ImplicitPanics;
+        let Some(divisors) = divisors.as_table() else {
+            self.errors.push(format!(
+                "in {origin}, `{SECTION}.{DIVISOR}` must be a table of \"path\" = \"zero\" or \
+                 \"zero or -1\""
+            ));
+            return;
+        };
+        for (key, value) in divisors {
+            match value.as_str().and_then(Divisor::parse) {
+                Some(divisor) => {
+                    self.divisors.insert(key.clone(), divisor);
+                }
+                None => self.errors.push(format!(
+                    "in {origin}, `[{SECTION}.{DIVISOR}]` entry `\"{key}\"` must be `\"zero\"` or \
+                     `\"zero or -1\"`; found `{value}`"
                 )),
             }
         }
@@ -725,6 +796,113 @@ mod tests {
                 assert_eq!(found.claims.to_string(), "deterministic, pure", "{key}");
             }
         }
+    }
+
+    /// `[warrant_lint.divisor]` marks exactly the entries whose only
+    /// implicit panic is their divisor (#74), each with the divisors that
+    /// make it panic, and only entries the implicit table lists. The set is
+    /// spelled out here, not derived from method names, so a key added to
+    /// or dropped from the file fails the test.
+    #[test]
+    fn divisor_entries_are_the_division_family() {
+        let mut implicit = Config::default();
+        implicit.add_file(IMPLICIT_PANICS, Origin::ImplicitPanics);
+        assert_eq!(implicit.errors, Vec::<String>::new());
+        // Panic on a zero divisor, and on a signed type's `MIN / -1`.
+        let zero_or_minus_one = [
+            "div",
+            "div_assign",
+            "div_ceil",
+            "div_euclid",
+            "div_exact",
+            "div_floor",
+            "rem",
+            "rem_assign",
+            "rem_euclid",
+            "strict_div",
+            "strict_div_euclid",
+            "strict_rem",
+            "strict_rem_euclid",
+        ];
+        // Wrap or saturate `MIN / -1`: only zero panics.
+        let zero = [
+            "overflowing_div",
+            "overflowing_div_euclid",
+            "overflowing_rem",
+            "overflowing_rem_euclid",
+            "saturating_div",
+            "wrapping_div",
+            "wrapping_div_euclid",
+            "wrapping_rem",
+            "wrapping_rem_euclid",
+        ];
+        let mut expected = BTreeMap::new();
+        for ty in [
+            "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+        ] {
+            let signed = ty.starts_with('i');
+            for method in zero_or_minus_one {
+                let divisor = if signed {
+                    Divisor::ZeroOrMinusOne
+                } else {
+                    Divisor::Zero
+                };
+                expected.insert(format!("{ty}::{method}"), divisor);
+            }
+            for method in zero {
+                expected.insert(format!("{ty}::{method}"), Divisor::Zero);
+            }
+        }
+        for (key, divisor) in [
+            ("std::num::Wrapping::div", Divisor::Zero),
+            ("std::num::Wrapping::div_assign", Divisor::Zero),
+            ("std::num::Wrapping::rem", Divisor::Zero),
+            ("std::num::Wrapping::rem_assign", Divisor::Zero),
+            ("std::num::Saturating::div", Divisor::Zero),
+            ("std::num::Saturating::div_assign", Divisor::Zero),
+            // `Saturating`'s `%` is the built-in one.
+            ("std::num::Saturating::rem", Divisor::ZeroOrMinusOne),
+            ("std::num::Saturating::rem_assign", Divisor::ZeroOrMinusOne),
+        ] {
+            expected.insert(key.to_owned(), divisor);
+        }
+        assert_eq!(implicit.divisors, expected);
+        for key in implicit.divisors.keys() {
+            let entry = implicit.table.lookup(key).expect("listed in the claims");
+            assert_eq!(entry.pattern.as_str(), key);
+            assert!(entry.claims.effects.contains(&Effect::MayPanic), "{key}");
+        }
+        // It overflows past the maximum for any divisor.
+        assert!(!implicit.divisors.contains_key("u8::next_multiple_of"));
+        assert!(implicit.table.lookup("u8::next_multiple_of").is_some());
+
+        // Only the implicit table may say it.
+        let mut config = Config::default();
+        config.add_section(
+            &section("[warrant_lint.divisor]\n\"i32::div\" = \"zero\""),
+            Origin::DylintToml,
+        );
+        assert_eq!(
+            config.errors,
+            [
+                "in `dylint.toml`, `[warrant_lint]` has an unknown key `divisor`; expected \
+                 `claims`, `default`, `implicit_panics` or `snapshot`"
+            ]
+        );
+        assert!(config.divisors.is_empty());
+        let mut config = Config::default();
+        config.add_section(
+            &section("[warrant_lint.divisor]\n\"i32::div\" = \"nonzero\""),
+            Origin::ImplicitPanics,
+        );
+        assert_eq!(
+            config.errors,
+            [
+                "in the built-in table's implicit panics (`implicit_panics` in `dylint.toml`), \
+                 `[warrant_lint.divisor]` entry `\"i32::div\"` must be `\"zero\"` or `\"zero or \
+                 -1\"`; found `\"nonzero\"`"
+            ]
+        );
     }
 
     /// A list selects kinds; `calls` layers the whole implicit table, and

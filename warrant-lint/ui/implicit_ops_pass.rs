@@ -3,7 +3,7 @@
 // rustc builds in that can't fail, the rewrites the diagnostics name, and
 // code evaluated at compile time. Nothing here may be reported.
 
-use std::num::NonZero;
+use std::num::{NonZero, Wrapping};
 
 use warrant_macros::warrant;
 
@@ -31,6 +31,26 @@ fn constant_divisors(x: u32, y: i32) -> [i64; 4] {
         i64::from(y / 2),
         i64::from(y % 10),
     ]
+}
+
+// On a reference `/` and `%` call std's impl (`u32::div`), which `division`
+// charges, and so do `Wrapping`'s; by a constant that is not zero (and, for
+// a signed type, not `-1`), they can't panic either (#74). The divisor is
+// folded in the body the call is in: a local of the closure counts, one it
+// captures does not.
+const DIVISOR: i32 = 12;
+
+#[warrant(pure, deterministic)]
+fn constant_operator_calls(xs: &[u32], ys: &[i32], w: Wrapping<i32>) -> i64 {
+    let a: u32 = xs.iter().map(|x| x / 3 ^ x % 10).fold(0, u32::wrapping_add);
+    let b: i32 = ys
+        .iter()
+        .map(|y| {
+            let per = DIVISOR / 2;
+            y / per ^ y % -2
+        })
+        .fold(0, i32::wrapping_add);
+    i64::from(a) ^ i64::from(b) ^ i64::from((w / Wrapping(-1)).0)
 }
 
 // A `NonZero` divisor can't be zero, and `checked_*` returns `None`.
@@ -109,6 +129,7 @@ fn main() {
     let _ = looks_up(&[1], 0);
     let _ = constant_divisors(1, 2);
     let _ = safe_divisors(1, NonZero::<u32>::MIN, 2, 3);
+    let _ = constant_operator_calls(&[4], &[-4], Wrapping(2));
     let _ = non_zero(4, 2);
     let _ = arithmetic(1, 2);
     let _ = calls(2);

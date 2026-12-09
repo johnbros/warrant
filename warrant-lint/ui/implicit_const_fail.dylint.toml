@@ -1,0 +1,10 @@
+# Passed to the `implicit_const_fail` UI test as the workspace's
+# `dylint.toml`. The fixture's crate is `implicit_const_fail`.
+
+[warrant_lint]
+# Charge the standard library's implicit panics and the run-time checks of
+# built-in operators, overflow included (#57, #70).
+implicit_panics = ["calls", "bounds", "division", "overflow"]
+
+[warrant_lint.default]
+"implicit_const_fail::covered" = "pure, deterministic"

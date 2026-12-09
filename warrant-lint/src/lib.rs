@@ -71,6 +71,7 @@ extern crate rustc_span;
 extern crate rustc_structures;
 
 mod asserts;
+mod compile_time;
 mod config;
 mod eval;
 mod facts;
@@ -80,14 +81,14 @@ mod workspace;
 
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use dylint_linting::{declare_lint, impl_lint_pass};
 use rustc_errors::{Diag, DiagCtxtHandle, Diagnostic, Level};
 use rustc_hir::def::{DefKind, Res};
-use rustc_hir::def_id::DefId;
+use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
     BinOpKind, BindingMode, Expr, ExprKind, HirId, ImplItem, ImplItemKind, Mutability, Node,
@@ -108,7 +109,7 @@ use rustc_span::{DesugaringKind, ExpnKind, MacroKind, Span};
 use warrant_core::implicit::{ImplicitPanics, PanicKind};
 use warrant_core::{Claims, Effect, Entry, Property};
 
-use crate::config::{Config, Origin};
+use crate::config::{Config, Divisor, Origin};
 
 dylint_linting::dylint_library!();
 
@@ -472,6 +473,10 @@ struct Warrant {
     /// beyond the caller's claims, for the facts file (see [`facts`]):
     /// sorted when written.
     follows: RefCell<Vec<(DefId, DefId, Vec<String>)>>,
+    /// The crate's `const fn`s that only ever run at compile time, whose
+    /// bodies are not read (#76, see [`compile_time`]), worked out when
+    /// first asked. Only looked up, never iterated.
+    compile_time: OnceCell<HashSet<LocalDefId>>,
 }
 
 /// A place where the check of a function with claims took a table entry's
@@ -583,6 +588,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             workspace: OnceCell::new(),
             vouched: RefCell::default(),
             follows: RefCell::default(),
+            compile_time: OnceCell::new(),
         })
     }));
 }
@@ -673,7 +679,9 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
     fn check_body_post(&mut self, cx: &LateContext<'tcx>, body: &rustc_hir::Body<'tcx>) {
         let owner = cx.tcx.hir_body_owner_def_id(body.id()).to_def_id();
         if cx.tcx.typeck_root_def_id(owner) == owner {
-            if let Some(governing) = self.governing(cx, owner) {
+            if !self.compile_time_only(cx.tcx, owner)
+                && let Some(governing) = self.governing(cx, owner)
+            {
                 self.check_drops(cx, owner, &governing, &self.out);
                 self.check_asserts(cx, owner, &governing, &self.out);
             }
@@ -701,11 +709,24 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         let owner = cx.tcx.hir_body_owner_def_id(body).to_def_id();
         let caller = cx.tcx.typeck_root_def_id(owner);
         self.note_edges(cx, expr, caller);
-        self.check_in_body(cx, expr, caller, None, &self.out);
+        if !self.compile_time_only(cx.tcx, caller) {
+            self.check_in_body(cx, expr, caller, None, &self.out);
+        }
     }
 }
 
 impl Warrant {
+    /// Whether `def_id` is a `const fn` of this crate that only ever runs at
+    /// compile time, whose body is not read, as the compile-time code #24
+    /// leaves out is not (#76, see [`compile_time`]).
+    fn compile_time_only(&self, tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+        def_id.as_local().is_some_and(|local| {
+            self.compile_time
+                .get_or_init(|| compile_time::compile_time_only(tcx))
+                .contains(&local)
+        })
+    }
+
     /// What cargo knows about the workspace, if it can say; read once. The
     /// dependencies' crates are only needed to check default keys, so they
     /// are read only when there are defaults (see
@@ -882,7 +903,7 @@ impl Warrant {
             let via = format!("{} `{}`", site.calls, fn_name(cx.tcx, impl_fn));
             self.note_vouched(cx, site, impl_fn, &used, via);
         }
-        check_call(cx, site, callee, why);
+        check_call(cx, site, callee, why, &self.config.divisors);
         false
     }
 }
@@ -1029,7 +1050,7 @@ impl Warrant {
             return;
         }
         let mut callee = self.resolve(cx, call.def_id, Some(call.args), call.self_type(cx));
-        let precondition = precondition_holds(cx, &call, &mut callee);
+        let precondition = precondition_holds(cx, &call, expr, &mut callee, &self.config.divisors);
         let followed = self.check_callee(cx, site, &callee, precondition.as_deref());
         // A helper followed was walked against the claims of the body that
         // calls it, and is treated here as claiming them, as a local
@@ -1490,6 +1511,9 @@ impl Warrant {
     ) -> Quiet {
         let tcx = cx.tcx;
         let local = def_id.expect_local();
+        if self.compile_time_only(tcx, def_id) {
+            return Quiet::default();
+        }
         let Some(body) = tcx.hir_maybe_body_owned_by(local) else {
             return Quiet::default();
         };
@@ -3527,15 +3551,26 @@ fn report_assert(
                 .and_then(|(_, base)| cx.sess().source_map().span_to_snippet(*base).ok())
                 .filter(|text| text.len() <= 40 && !text.contains('\n'));
             let what = snippet.map_or_else(|| "an array or slice".to_owned(), |s| format!("`{s}`"));
+            let mut help = "if the index can be out of bounds, look it up with `get` (or \
+                            `get_mut`), which returns `None` instead of panicking"
+                .to_owned();
+            // `get` is not a stable `const fn`; `split_at_checked` is, and
+            // a slice pattern checks the length without an assert (#76).
+            if cx.tcx.is_const_fn(site.caller) {
+                help = format!(
+                    "{help}; `{}` is a `const fn`, and `get` is not a stable `const fn`, so \
+                     split at the index and match on the rest: `match xs.split_at_checked(i) {{ \
+                     Some((_, [x, ..])) => *x, _ => .. }}`",
+                    site.caller_name
+                );
+            }
             (
                 format!("indexes {what} with an index not known to be in bounds"),
                 "rustc checks the index against the length when this runs, and panics if it is \
                  out of bounds; an index known to be in bounds (a constant below an array's \
                  length, or `i % N` or `i & M` that is) leaves no check to charge"
                     .to_owned(),
-                "if the index can be out of bounds, look it up with `get` (or `get_mut`), which \
-                 returns `None` instead of panicking"
-                    .to_owned(),
+                help,
             )
         }
         Check::NonZero { rem, ty } | Check::NotMinByMinusOne { rem, ty } => {
@@ -3570,6 +3605,7 @@ fn report_assert(
                      NonZero<{ty}>` can't panic"
                 )
             };
+            let help = in_const_fn(cx.tcx, site, help, method, false);
             (
                 phrase,
                 format!(
@@ -3602,12 +3638,20 @@ fn report_assert(
                 };
                 format!("may shift {article} `{ty}` by its width or more in `{symbol}`")
             };
-            (phrase, overflow_checked(), overflow_help(name, saturates))
+            let help = overflow_help(name, saturates);
+            let help = in_const_fn(cx.tcx, site, help, &format!("checked_{name}"), false);
+            (phrase, overflow_checked(), help)
         }
         Check::NoNegOverflow { ty } => (
             format!("may negate `{ty}::MIN` (an overflow)"),
             overflow_checked(),
-            overflow_help("neg", true),
+            in_const_fn(
+                cx.tcx,
+                site,
+                overflow_help("neg", true),
+                "checked_neg",
+                true,
+            ),
         ),
     };
     let effects = list_effects(&undeclared);
@@ -3665,6 +3709,184 @@ fn overflow_help(name: &str, saturates: bool) -> String {
              `wrapping_{name}` masks the amount"
         )
     }
+}
+
+/// `help`, a rewrite that names `checked`, a `checked_*` method, with the
+/// form it takes in a `const fn` added when the function at `site` is one
+/// (#76): `Option::unwrap_or` and the like are not stable `const fn`s, so
+/// the result is matched on. `unary` for a method with no argument besides
+/// `self` (`checked_neg`).
+fn in_const_fn(
+    tcx: TyCtxt<'_>,
+    site: &Site<'_>,
+    help: String,
+    checked: &str,
+    unary: bool,
+) -> String {
+    if !tcx.is_const_fn(site.caller) {
+        return help;
+    }
+    let call = if unary {
+        format!("a.{checked}()")
+    } else {
+        format!("a.{checked}(b)")
+    };
+    format!(
+        "{help}; `{}` is a `const fn`, and `Option::unwrap_or` is not a stable `const fn`, so \
+         match on the result: `match {call} {{ Some(r) => r, None => .. }}`",
+        site.caller_name
+    )
+}
+
+/// The integer types, as table keys name them.
+const INTEGERS: [&str; 12] = [
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+];
+
+/// For a call charged `may_panic` by an entry of `implicit_panics.toml`, the
+/// rewrite that can't panic, which the help leads with (#74): `get` for an
+/// index, `checked_*` for a division or an overflow (and a `NonZero`
+/// divisor for an unsigned `/` or `%`), `wrapping_*` and `saturating_*`
+/// where they say what overflow does. In a `const fn`, in the form that
+/// compiles there (see [`in_const_fn`]). `None` for any other call.
+fn implicit_rewrite(
+    tcx: TyCtxt<'_>,
+    site: &Site<'_>,
+    callee: &Callee<'_>,
+    divisors: &BTreeMap<String, Divisor>,
+) -> Option<String> {
+    let Some((_, Source::Table(entries))) = &callee.claims else {
+        return None;
+    };
+    let entry = entries.iter().find(|entry| {
+        entry.source == Origin::ImplicitPanics && entry.claims.effects.contains(&Effect::MayPanic)
+    })?;
+    let key = entry.pattern.as_str();
+    let (owner, method) = key.rsplit_once("::")?;
+    let base = method.strip_suffix("_assign").unwrap_or(method);
+    let integer = INTEGERS.contains(&owner);
+    let signed = owner.starts_with('i');
+    let checked_help =
+        |checked: String, help: String, unary: bool| in_const_fn(tcx, site, help, &checked, unary);
+    if base == "index" || base == "index_mut" {
+        return Some(
+            "if the index can be out of range (or the key missing), look it up with `get` (or \
+             `get_mut`), which returns `None` instead of panicking"
+                .to_owned(),
+        );
+    }
+    if let Some(&divisor) = divisors.get(key) {
+        let root = ["wrapping_", "overflowing_", "saturating_", "strict_"]
+            .iter()
+            .find_map(|prefix| base.strip_prefix(prefix))
+            .unwrap_or(base);
+        if !integer {
+            // `Wrapping` and `Saturating`: divide what they wrap.
+            let checked = format!("checked_{root}");
+            let help = format!(
+                "if the divisor can be zero, use `{checked}` on the values inside \
+                 (`a.0.{checked}(b.0)`), which returns `None` instead of panicking"
+            );
+            return Some(checked_help(checked, help, false));
+        }
+        let can_be = if divisor == Divisor::ZeroOrMinusOne && signed {
+            "zero or `-1`"
+        } else {
+            "zero"
+        };
+        if !["div", "rem", "div_euclid", "rem_euclid", "div_exact"].contains(&root) {
+            return Some(format!(
+                "`{method}` has no `checked_` form: if the divisor can be {can_be}, find the \
+                 result with `checked_div` and `checked_rem`, which return `None` instead of \
+                 panicking"
+            ));
+        }
+        let checked = format!("checked_{root}");
+        let nonzero = if !signed && (root == "div" || root == "rem") {
+            let op = if root == "div" { "/" } else { "%" };
+            format!(
+                ", or make the divisor a `NonZero<{owner}>`: `{owner} {op} NonZero<{owner}>` \
+                 can't panic"
+            )
+        } else {
+            String::new()
+        };
+        let help = format!(
+            "if the divisor can be {can_be}, use `{checked}`, which returns `None` instead of \
+             panicking{nonzero}"
+        );
+        return Some(checked_help(checked, help, false));
+    }
+    if integer {
+        let root = base.strip_prefix("strict_").unwrap_or(base);
+        if let Some((step, product)) = match root {
+            "sum" => Some(("add", false)),
+            "product" => Some(("mul", true)),
+            _ => None,
+        } {
+            let what = if product { "multiply" } else { "add up" };
+            return Some(format!(
+                "{what} the items with `checked_{step}` in `try_fold`, which returns `None` on \
+                 overflow instead of panicking, or say what overflow does with `wrapping_{step}` \
+                 or `saturating_{step}` in `fold`"
+            ));
+        }
+        let unary = ["abs", "neg", "next_power_of_two"].contains(&root);
+        let and_then = match root {
+            "add" | "sub" | "mul" | "pow" | "abs" => {
+                format!(
+                    ", or say what overflow does: `wrapping_{root}` wraps, `saturating_{root}` \
+                     stops at the bound"
+                )
+            }
+            "neg" if signed => ", or say what overflow does: `wrapping_neg` wraps, \
+                                `saturating_neg` stops at the bound"
+                .to_owned(),
+            "shl" | "shr" => format!(", or `wrapping_{root}`, which masks the amount"),
+            "next_multiple_of" | "next_power_of_two" | "add_signed" | "add_unsigned"
+            | "sub_unsigned" | "neg" => String::new(),
+            _ => {
+                return Some(
+                    "use a `checked_*` form, which returns `None` instead of panicking, or a \
+                     `wrapping_*` or `saturating_*` one, which says what overflow does"
+                        .to_owned(),
+                );
+            }
+        };
+        let checked = format!("checked_{root}");
+        let help = format!("use `{checked}`, which returns `None` instead of panicking{and_then}");
+        return Some(checked_help(checked, help, unary));
+    }
+    let help = match (owner, base) {
+        ("std::time::Duration", "sum") => "add up the items with `checked_add` in `try_fold`, \
+                                           which returns `None` on overflow instead of \
+                                           panicking"
+            .to_owned(),
+        ("std::time::Duration", "add" | "sub" | "mul") => format!(
+            "use `checked_{base}`, which returns `None` instead of panicking, or \
+             `saturating_{base}`, which stops at the bound"
+        ),
+        ("std::time::Duration", "from_mins" | "from_hours" | "from_days" | "from_weeks") => {
+            "count the seconds with `checked_mul`, which returns `None` on overflow instead of \
+              panicking, and pass them to `Duration::from_secs`"
+                .to_owned()
+        }
+        ("std::time::Instant", "sub") => "use `checked_sub`, which returns `None` instead of \
+                                          panicking; for `Instant - Instant`, \
+                                          `saturating_duration_since` can't panic"
+            .to_owned(),
+        (
+            "std::time::Duration" | "std::time::Instant" | "std::time::SystemTime",
+            "add" | "sub" | "div",
+        ) => format!("use `checked_{base}`, which returns `None` instead of panicking"),
+        ("std::ops::RangeFrom", _) => "give the range an end (`start..=u8::MAX`), which stops at \
+                                       the type's maximum instead of stepping past it"
+            .to_owned(),
+        _ => "use a `checked_*` form, which returns `None` instead of panicking, or a \
+              `wrapping_*` or `saturating_*` one, which says what overflow does"
+            .to_owned(),
+    };
+    Some(help)
 }
 
 /// The values the body `def` drops, on paths that do not unwind, in the
@@ -4048,20 +4270,31 @@ fn crate_modules(tcx: TyCtxt<'_>, krate: &str, bin: bool) -> Vec<String> {
 ///   (#30). `clone_from_slice` also runs `T::clone_from`, reached through
 ///   its `T: Clone` bound and charged as for any call (#16's rule 4).
 ///
+/// Not one of those, and not on #47's closed list: a call whose claims come
+/// from an entry of `implicit_panics.toml` that `[warrant_lint.divisor]`
+/// marks, whose only implicit panic is its divisor (#74), by a divisor
+/// that folds to a constant it can't panic on, as #70 folds the divisor of
+/// built-in `/` (see [`divisor_known`]).
+///
 /// Returns a note for diagnostics about the call: that the precondition
 /// holds, or, when the call keeps `may_panic`, which arguments would have
 /// been accepted and why these were not.
 fn precondition_holds<'tcx>(
     cx: &LateContext<'tcx>,
     call: &Call<'tcx>,
+    expr: &Expr<'tcx>,
     callee: &mut Callee<'_>,
+    divisors: &BTreeMap<String, Divisor>,
 ) -> Option<String> {
-    let checked = match paths::function_path(cx.tcx, call.def_id).as_deref() {
-        Some("slice::swap") => swap_in_bounds(cx, call, &callee.name)?,
-        Some("slice::copy_from_slice" | "slice::clone_from_slice") => {
-            lengths_equal(cx, call, &callee.name)?
-        }
-        _ => clamp_in_order(cx, call, &callee.name)?,
+    let checked = match divisor_known(cx, call, expr, callee, divisors) {
+        Some(checked) => checked,
+        None => match paths::function_path(cx.tcx, call.def_id).as_deref() {
+            Some("slice::swap") => swap_in_bounds(cx, call, &callee.name)?,
+            Some("slice::copy_from_slice" | "slice::clone_from_slice") => {
+                lengths_equal(cx, call, &callee.name)?
+            }
+            _ => clamp_in_order(cx, call, &callee.name)?,
+        },
     };
     let (claims, _) = callee.claims.as_mut()?;
     if !claims.effects.contains(&Effect::MayPanic) {
@@ -4093,6 +4326,77 @@ enum Checked {
     /// It is not known to hold: a note saying which arguments are
     /// accepted, and why these are not.
     Fails(String),
+}
+
+/// For a call whose claims come from an entry of `implicit_panics.toml`
+/// that `[warrant_lint.divisor]` marks (#74), whether its divisor, the
+/// argument after `self`, folds to a constant it can't panic on: not zero
+/// and, where the entry says `-1` panics too and the type is signed, not
+/// `-1`. The divisor is folded in the MIR of the body the call is in, as
+/// #70 folds built-in `/` ([`asserts::constant_divisor`]), so a literal, a
+/// `const` item and a local assigned once from them count. `None` for any
+/// other call.
+fn divisor_known<'tcx>(
+    cx: &LateContext<'tcx>,
+    call: &Call<'tcx>,
+    expr: &Expr<'tcx>,
+    callee: &Callee<'_>,
+    divisors: &BTreeMap<String, Divisor>,
+) -> Option<Checked> {
+    let tcx = cx.tcx;
+    let Some((_, Source::Table(entries))) = &callee.claims else {
+        return None;
+    };
+    let [entry] = entries[..] else {
+        return None;
+    };
+    if entry.source != Origin::ImplicitPanics {
+        return None;
+    }
+    let divisor = *divisors.get(entry.pattern.as_str())?;
+    let ty = cx
+        .typeck_results()
+        .expr_ty(call.arg_exprs.get(1)?)
+        .peel_refs();
+    let int = if ty.is_integral() {
+        ty
+    } else {
+        asserts::transparent_int(tcx, ty)?
+    };
+    let name = &callee.name;
+    let minus_one = divisor == Divisor::ZeroOrMinusOne && int.is_signed();
+    let accepted = if minus_one {
+        format!(
+            "`{name}` panics only if its divisor is zero, or `-1` with `{int}::MIN` (an \
+             overflow), so a divisor that is a constant other than those is accepted"
+        )
+    } else {
+        format!(
+            "`{name}` panics only if its divisor is zero, so a divisor that is a constant other \
+             than zero is accepted"
+        )
+    };
+    let accepted =
+        format!("{accepted} (a literal, a `const` item, or a local assigned once from them)");
+    let owner = tcx.hir_enclosing_body_owner(expr.hir_id);
+    let Some(constant) = asserts::constant_divisor(tcx, owner, expr.span, call.def_id, 1) else {
+        return Some(Checked::Fails(format!(
+            "{accepted}; this divisor was not recognised as constant"
+        )));
+    };
+    if constant.is_zero() || (minus_one && constant.is_minus_one()) {
+        return Some(Checked::Fails(format!(
+            "{accepted}; this divisor is the constant `{}`",
+            constant.value()
+        )));
+    }
+    Some(Checked::Holds {
+        note: format!(
+            "`{name}` is called with a constant divisor, `{}`, so it can't panic",
+            constant.value()
+        ),
+        deterministic: true,
+    })
 }
 
 /// For a `clamp` covered by [`precondition_holds`], whether its bounds are
@@ -5686,7 +5990,13 @@ fn unsized_pair<'tcx>(source: Ty<'tcx>, target: Ty<'tcx>) -> Option<(Ty<'tcx>, T
 /// Runs every check on one call. `why` is a note on how the callee comes
 /// to be checked here, when it is not simply called: it is handed to a
 /// function that may call it, or is one of several a function value may be.
-fn check_call(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, why: Option<&str>) {
+fn check_call(
+    cx: &LateContext<'_>,
+    site: &Site<'_>,
+    callee: &Callee<'_>,
+    why: Option<&str>,
+    divisors: &BTreeMap<String, Divisor>,
+) {
     let Some((callee_claims, source)) = &callee.claims else {
         report_unknown(cx, site, callee, why);
         return;
@@ -5701,7 +6011,15 @@ fn check_call(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, why: O
     // it. A callee with an effect a `deterministic` caller can't have is
     // reported for the effect only (see `Claims::excess_over`).
     let excess = callee_claims.excess_in_body_of(site.caller_claims);
-    check_effects(cx, site, callee, &excess.effects, &context);
+    // A `may_panic` from the implicit panics' table has a rewrite that
+    // can't panic, which the help leads with (#74).
+    let mut effects_context = context.clone();
+    if excess.effects.contains(&Effect::MayPanic) {
+        effects_context
+            .helps
+            .extend(implicit_rewrite(cx.tcx, site, callee, divisors));
+    }
+    check_effects(cx, site, callee, &excess.effects, &effects_context);
     check_idempotent(cx, site, callee, &excess.retry_hazards, &context);
     if excess.nondeterministic {
         check_deterministic(cx, site, callee, callee_claims, &context);
@@ -5870,6 +6188,9 @@ fn check_deterministic(
 struct Context {
     span_notes: Vec<(Span, String)>,
     notes: Vec<String>,
+    /// Helps that come before any `emit` adds (the way out of a default
+    /// last): for now only the rewrite of an implicit panic (#74).
+    helps: Vec<String>,
 }
 
 /// For a caller held to its trait method's claims, says so and where those
@@ -5987,7 +6308,7 @@ fn check_effects(
             message: headline(site, kind, &does),
             span_notes: context.span_notes.clone(),
             notes,
-            helps: Vec::new(),
+            helps: context.helps.clone(),
         },
         does,
         merge(
@@ -7472,6 +7793,13 @@ mod tests {
             .run();
         Test::example(NAME, "implicit_ops_fail")
             .dylint_toml(include_str!("../ui/implicit_ops_fail.dylint.toml"))
+            .run();
+        // `const fn`s that only ever run at compile time, not read (#76).
+        Test::example(NAME, "implicit_const_pass")
+            .dylint_toml(include_str!("../ui/implicit_const_pass.dylint.toml"))
+            .run();
+        Test::example(NAME, "implicit_const_fail")
+            .dylint_toml(include_str!("../ui/implicit_const_fail.dylint.toml"))
             .run();
         // With overflow checks off, `overflow` has nothing to charge.
         Test::example(NAME, "implicit_wrap_pass")
