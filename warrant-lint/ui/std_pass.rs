@@ -307,6 +307,34 @@ fn os_values(
 fn give_to_root(file: &std::fs::File) -> std::io::Result<()> {
     std::os::unix::fs::fchown(file, Some(0), None)
 }
+
+// Unix domain sockets are `network` (#60), and `fs` too where a path is
+// connected to; the stream is closed when it is dropped, also `network`.
+#[cfg(unix)]
+#[warrant(effects(fs, network))]
+fn local_ping(path: &std::path::Path) -> std::io::Result<bool> {
+    let mut stream = std::os::unix::net::UnixStream::connect(path)?;
+    stream.write_all(b"ping")?;
+    Ok(stream.peer_addr()?.is_unnamed())
+}
+
+// A connected pair names no path.
+#[cfg(unix)]
+#[warrant(effects(network))]
+fn local_pair() -> std::io::Result<u8> {
+    let (mut a, mut b) = std::os::unix::net::UnixStream::pair()?;
+    a.write_all(b"x")?;
+    let mut byte = [0u8; 1];
+    b.read_exact(&mut byte)?;
+    Ok(byte[0])
+}
+
+// Their addresses are plain values.
+#[cfg(unix)]
+#[warrant(pure, deterministic)]
+fn local_path(addr: &std::os::unix::net::SocketAddr) -> Option<&std::path::Path> {
+    addr.as_pathname()
+}
 // `clamp` with constant bounds in order can't panic (#22 gaps follow-up):
 // the one "precondition known to hold" case. On integers it is then `pure,
 // deterministic`; on floats `pure`, and `deterministic` too when neither
@@ -411,6 +439,12 @@ fn main() {
     #[cfg(unix)]
     if let Ok(file) = std::fs::File::open("Cargo.toml") {
         let _ = give_to_root(&file);
+    }
+    #[cfg(unix)]
+    if let Ok(addr) = std::os::unix::net::SocketAddr::from_pathname("x.sock") {
+        let _ = local_ping(std::path::Path::new("x.sock"));
+        let _ = local_pair();
+        let _ = local_path(&addr);
     }
     if let Ok(file) = std::fs::File::open("Cargo.toml") {
         let now = std::time::SystemTime::now();

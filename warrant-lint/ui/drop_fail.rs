@@ -122,6 +122,14 @@ fn closes(file: std::fs::File) -> bool {
     true
 }
 
+// A Unix domain socket closed by dropping it, which its peer sees (#60).
+#[cfg(unix)]
+#[warrant(pure)]
+fn closes_local(stream: std::os::unix::net::UnixStream) -> bool {
+    let _ = &stream;
+    true
+}
+
 // A `BufWriter` flushes through its inner stream's `write` when dropped.
 #[warrant(pure)]
 fn buffered(writer: std::io::BufWriter<std::io::Stdout>) -> bool {
@@ -188,6 +196,10 @@ fn main() {
     let _ = in_closure(1);
     if let Ok(file) = std::fs::File::open("Cargo.toml") {
         let _ = closes(file);
+    }
+    #[cfg(unix)]
+    if let Ok((stream, _)) = std::os::unix::net::UnixStream::pair() {
+        let _ = closes_local(stream);
     }
     let _ = buffered(std::io::BufWriter::new(std::io::stdout()));
     let _ = opens("Cargo.toml");

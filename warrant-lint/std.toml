@@ -163,6 +163,23 @@
 "std::net::SocketAddr::*" = "pure, deterministic"
 "std::net::SocketAddrV4::*" = "pure, deterministic"
 "std::net::SocketAddrV6::*" = "pure, deterministic"
+# Unix domain sockets are sockets too, whatever the address family: their
+# peer is another process, as a TCP peer on localhost is (#60). A pathname
+# address names a file, so binding to one (which creates it) and connecting
+# or sending to one (which looks it up) are also `fs`. Their addresses are
+# plain values.
+"std::os::unix::net::*" = "effects(network)"
+"std::os::unix::net::SocketAddr::*" = "pure, deterministic"
+"std::os::unix::net::UnixDatagram::bind" = "effects(fs, network)"
+"std::os::unix::net::UnixDatagram::bind_addr" = "effects(fs, network)"
+"std::os::unix::net::UnixDatagram::connect" = "effects(fs, network)"
+"std::os::unix::net::UnixDatagram::connect_addr" = "effects(fs, network)"
+"std::os::unix::net::UnixDatagram::send_to" = "effects(fs, network)"
+"std::os::unix::net::UnixDatagram::send_to_addr" = "effects(fs, network)"
+"std::os::unix::net::UnixListener::bind" = "effects(fs, network)"
+"std::os::unix::net::UnixListener::bind_addr" = "effects(fs, network)"
+"std::os::unix::net::UnixStream::connect" = "effects(fs, network)"
+"std::os::unix::net::UnixStream::connect_addr" = "effects(fs, network)"
 
 # --- Formatting to strings -----------------------------------------------------
 # `format!`, `write!` into a `String` or a `Formatter`, and what they expand to.
@@ -375,6 +392,9 @@
 "std::net::TcpListener::drop" = "effects(network)"
 "std::net::TcpStream::drop" = "effects(network)"
 "std::net::UdpSocket::drop" = "effects(network)"
+"std::os::unix::net::UnixDatagram::drop" = "effects(network)"
+"std::os::unix::net::UnixListener::drop" = "effects(network)"
+"std::os::unix::net::UnixStream::drop" = "effects(network)"
 "std::process::Child::drop" = "effects(process)"
 "std::process::ChildStderr::drop" = "effects(process)"
 "std::process::ChildStdin::drop" = "effects(process)"
