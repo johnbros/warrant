@@ -104,20 +104,6 @@ LL |     format!("{stock:?}")
    = help: if `stock_label` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
    = help: to make an exception, give `stock_label` its own `#[warrant(...)]`
 
-error: `digest` is held to `deterministic` by default but calls `std::hash::Hash::hash`, which may call `<std::hash::DefaultHasher as std::hash::Hasher>::finish`, which is not
-  --> $DIR/default_fail.rs:116:5
-   |
-LL |     point.hash(&mut hasher);
-   |     ^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = note: `digest` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
-   = note: `std::hash::DefaultHasher` is passed to `std::hash::Hash::hash`, whose claims hold for implementations of `std::hash::Hasher::finish` that keep to the table's; `<std::hash::DefaultHasher as std::hash::Hasher>::finish` has `pure` from the table, under `std::hash::DefaultHasher::finish`
-   = note: the claims on `std::hash::DefaultHasher::finish` come from the built-in table: `"std::hash::DefaultHasher::finish" = "pure"`
-   = note: `<std::hash::DefaultHasher as std::hash::Hasher>::finish` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: the built-in table leaves `std::hash::DefaultHasher::finish` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
-   = help: if `digest` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
-   = help: to make an exception, give `digest` its own `#[warrant(...)]`
-
 error: `digest` is held to `deterministic` by default but calls `std::hash::DefaultHasher::finish`, which is not
   --> $DIR/default_fail.rs:117:5
    |
@@ -347,5 +333,5 @@ warning: the default `"default_fail::shel" = "effects(console)"` in `dylint.toml
    = help: the modules in `default_fail` are `default_fail::loose` and `default_fail::shell`
    = note: `#[warn(warrant_unmatched_default)]` on by default
 
-error: aborting due to 26 previous errors; 2 warnings emitted
+error: aborting due to 25 previous errors; 2 warnings emitted
 

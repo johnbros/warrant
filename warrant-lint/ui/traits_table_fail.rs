@@ -177,9 +177,16 @@ fn copy_config(config: &Config) -> Config {
     config.clone()
 }
 
+// Cloning the `Vec` reaches `Config`'s `clone`, which is called directly
+// too: reported once, at the direct call (#73).
 #[warrant(pure, deterministic)]
 fn copy_config_exactly(config: &Config, all: &Vec<Config>) -> (Config, Vec<Config>) {
     (config.clone(), all.clone())
+}
+
+#[warrant(pure, deterministic)]
+fn copy_configs_exactly(all: &Vec<Config>) -> Vec<Config> {
+    all.clone()
 }
 
 // An impl claiming `pure` but not `deterministic` is no error at the impl
@@ -196,9 +203,16 @@ impl Default for Cart {
     }
 }
 
+// `take` reaches `Cart::default`, called directly too: reported once,
+// at the direct call (#73).
 #[warrant(pure, deterministic)]
 fn fresh_cart(cart: &mut Cart) -> (Cart, Cart) {
     (Cart::default(), std::mem::take(cart))
+}
+
+#[warrant(pure, deterministic)]
+fn take_cart(cart: &mut Cart) -> Cart {
+    std::mem::take(cart)
 }
 
 // --- Implicit `Deref` calls -----------------------------------------------------
@@ -430,6 +444,8 @@ fn main() {
     let _ = copy_config(&config);
     let _ = copy_config_exactly(&config, &vec![]);
     let _ = fresh_cart(&mut Cart { total: 1 });
+    let _ = copy_configs_exactly(&vec![]);
+    let _ = take_cart(&mut Cart { total: 1 });
     let settings = || Settings {
         name: String::new(),
         retries: 1,

@@ -643,18 +643,6 @@ LL |     hasher.finish() ^ std::hash::RandomState::default().hash_one(value)
    = help: the built-in table leaves `std::hash::RandomState::hash_one` without `deterministic` on purpose: its keys are random per process, so what it hashes differs between runs; use a `BTreeMap`, or `BuildHasherDefault` with a hasher that has fixed keys
    = help: if `seeded` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-error: `default_hasher` is declared `deterministic` but calls `std::hash::DefaultHasher::write_u64`, which may call `<std::hash::DefaultHasher as std::hash::Hasher>::finish`, which is not
-  --> $DIR/det_fail.rs:388:5
-   |
-LL |     hasher.write_u64(value);
-   |     ^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = note: `std::hash::DefaultHasher` is passed to `std::hash::DefaultHasher::write_u64`, whose claims hold for implementations of `std::hash::Hasher::finish` that keep to the table's; `<std::hash::DefaultHasher as std::hash::Hasher>::finish` has `pure` from the table, under `std::hash::DefaultHasher::finish`
-   = note: the claims on `std::hash::DefaultHasher::finish` come from the built-in table: `"std::hash::DefaultHasher::finish" = "pure"`
-   = note: `<std::hash::DefaultHasher as std::hash::Hasher>::finish` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: the built-in table leaves `std::hash::DefaultHasher::finish` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
-   = help: if `default_hasher` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
-
 error: `default_hasher` is declared `deterministic` but calls `std::hash::DefaultHasher::finish`, which is not
   --> $DIR/det_fail.rs:389:5
    |
@@ -667,8 +655,32 @@ LL |     hasher.finish()
    = help: the built-in table leaves `std::hash::DefaultHasher::finish` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
    = help: if `default_hasher` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
+error: `name_seed` is declared `deterministic` but calls `std::hash::DefaultHasher::finish`, which is not
+  --> $DIR/det_fail.rs:401:5
+   |
+LL |     hasher.finish()
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::hash::DefaultHasher::finish` come from the built-in table: `"std::hash::DefaultHasher::finish" = "pure"`
+   = note: `std::hash::DefaultHasher::finish` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: the built-in table leaves `std::hash::DefaultHasher::finish` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
+   = help: if `name_seed` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `feeds_a_default_hasher` is declared `deterministic` but calls `std::hash::Hash::hash`, which may call `<std::hash::DefaultHasher as std::hash::Hasher>::finish`, which is not
+  --> $DIR/det_fail.rs:409:5
+   |
+LL |     name.hash(hasher);
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `std::hash::DefaultHasher` is passed to `std::hash::Hash::hash`, whose claims hold for implementations of `std::hash::Hasher::finish` that keep to the table's; `<std::hash::DefaultHasher as std::hash::Hasher>::finish` has `pure` from the table, under `std::hash::DefaultHasher::finish`
+   = note: the claims on `std::hash::DefaultHasher::finish` come from the built-in table: `"std::hash::DefaultHasher::finish" = "pure"`
+   = note: `<std::hash::DefaultHasher as std::hash::Hasher>::finish` is not declared `deterministic`, so it may give different results on different runs or machines
+   = help: the built-in table leaves `std::hash::DefaultHasher::finish` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
+   = help: if `feeds_a_default_hasher` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
 error: `unit_interval` is declared `deterministic` but calls `f64::clamp`, which is not
-  --> $DIR/det_fail.rs:396:5
+  --> $DIR/det_fail.rs:416:5
    |
 LL |     x.clamp(0.0, 1.0)
    |     ^^^^^^^^^^^^^^^^^
@@ -681,7 +693,7 @@ LL |     x.clamp(0.0, 1.0)
    = help: if `unit_interval` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `pointer::hash`, which is not
-  --> $DIR/det_fail.rs:411:5
+  --> $DIR/det_fail.rs:431:5
    |
 LL |     (value as *const u32).hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -693,7 +705,7 @@ LL |     (value as *const u32).hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::ptr::NonNull::hash`, which is not
-  --> $DIR/det_fail.rs:412:5
+  --> $DIR/det_fail.rs:432:5
    |
 LL |     std::ptr::NonNull::from(value).hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -705,7 +717,7 @@ LL |     std::ptr::NonNull::from(value).hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `fn::hash`, which is not
-  --> $DIR/det_fail.rs:413:5
+  --> $DIR/det_fail.rs:433:5
    |
 LL |     f.hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^
@@ -717,7 +729,7 @@ LL |     f.hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::ptr::hash`, which is not
-  --> $DIR/det_fail.rs:414:5
+  --> $DIR/det_fail.rs:434:5
    |
 LL |     std::ptr::hash(value, &mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -729,7 +741,7 @@ LL |     std::ptr::hash(value, &mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::any::TypeId::hash`, which is not
-  --> $DIR/det_fail.rs:415:5
+  --> $DIR/det_fail.rs:435:5
    |
 LL |     ty.hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^
@@ -741,7 +753,7 @@ LL |     ty.hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::thread::ThreadId::hash`, which is not
-  --> $DIR/det_fail.rs:416:5
+  --> $DIR/det_fail.rs:436:5
    |
 LL |     thread.hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^^^
@@ -753,7 +765,7 @@ LL |     thread.hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::path::Path::hash`, which is not
-  --> $DIR/det_fail.rs:417:5
+  --> $DIR/det_fail.rs:437:5
    |
 LL |     path.hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^
@@ -764,8 +776,8 @@ LL |     path.hash(&mut fnv);
    = help: the built-in table leaves `std::path::Path::hash` without `deterministic` on purpose: paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-error: `hashes_addresses` is declared `deterministic` but calls `digest`, which may call `<*const u32 as std::hash::Hash>::hash`, which is not
-  --> $DIR/det_fail.rs:418:5
+error: `digests_an_address` is declared `deterministic` but calls `digest`, which may call `<*const u32 as std::hash::Hash>::hash`, which is not
+  --> $DIR/det_fail.rs:445:5
    |
 LL |     digest(&(value as *const u32), &mut Fnv::default())
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -774,7 +786,7 @@ LL |     digest(&(value as *const u32), &mut Fnv::default())
    = note: the claims on `pointer::hash` come from the built-in table: `"pointer::hash" = "pure"`
    = note: `<*const u32 as std::hash::Hash>::hash` is not declared `deterministic`, so it may give different results on different runs or machines
    = help: the built-in table leaves `pointer::hash` without `deterministic` on purpose: it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id
-   = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = help: if `digests_an_address` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-error: aborting due to 59 previous errors; 2 warnings emitted
+error: aborting due to 60 previous errors; 2 warnings emitted
 

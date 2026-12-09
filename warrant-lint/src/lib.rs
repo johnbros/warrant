@@ -4525,6 +4525,19 @@ struct Grouping {
     /// For a call with unknown claims, what it calls, as a warning about an
     /// impl that makes it names it (see [`Finding::unknown`]).
     unknown: Option<String>,
+    /// For a `warrant_deterministic` diagnostic about a call to a function
+    /// that is not `deterministic`, the function: the impl method the call
+    /// resolves to, or the callee.
+    subject: Option<DefId>,
+    /// For a `warrant_deterministic` diagnostic about the trait impl
+    /// methods a call reaches through the types it is given (see
+    /// [`check_reached`]), those it names: it is left out when the same
+    /// function calls each of them directly, which is reported (#73). Not
+    /// being `deterministic` is a fact about the callee, not something done
+    /// at each call, so that diagnostic names the cause, and the same change
+    /// fixes both. Effects are done at each call that reaches them, and are
+    /// reported at each.
+    reached: Vec<DefId>,
 }
 
 /// A call in a macro call whose diagnostic says what others from the same
@@ -4706,6 +4719,7 @@ fn report_through(
             repeat,
             problem: finding.problem.clone(),
             unknown: finding.unknown.clone(),
+            ..Grouping::default()
         },
         finding.headline,
     );
@@ -4742,6 +4756,8 @@ fn merge(site: &Site<'_>, key: String, callee: &str, same: [String; 2]) -> Group
         }),
         repeat: None,
         unknown: None,
+        subject: None,
+        reached: Vec::new(),
     }
 }
 
@@ -4765,9 +4781,16 @@ impl Warrant {
     ///   (`ext::Hasher::new`, `ext::Hasher::update`), that one prefix entry
     ///   covers them all.
     ///
+    /// Before both, a `warrant_deterministic` diagnostic about the impl
+    /// methods a call reaches through the types it is given
+    /// (`name.hash(&mut hasher)` may call `DefaultHasher`'s `finish`) is left
+    /// out when the function also calls each of them directly and that call
+    /// is reported (`hasher.finish()`): one cause, reported once, where it
+    /// is plainest (#73). See [`Grouping::reached`].
+    ///
     /// Diagnostics the lint is allowed or expected at are reported as they
     /// are, so `allow` and `expect` behave as before, and take no part in
-    /// either rule.
+    /// these rules.
     fn flush(&self, cx: &LateContext<'_>, caller: Option<DefId>) {
         let Sink::Emit(pending) = &self.out else {
             unreachable!("the lint pass reports what it finds");
@@ -4803,6 +4826,26 @@ impl Warrant {
                     || p.grouping.problem.as_ref().is_none_or(|problem| {
                         !primary.iter().any(|(caller, lint, other)| {
                             *caller == p.caller && *lint == p.lint.name && other == problem
+                        })
+                    })
+            })
+            .collect();
+
+        // An impl that is not `deterministic`, reached through generic code
+        // and also called directly, reported there, is told once, at the
+        // direct call.
+        let direct: Vec<(DefId, &str, DefId)> = mine
+            .iter()
+            .filter(|p| !quiet(p))
+            .filter_map(|p| Some((p.caller, p.lint.name, p.grouping.subject?)))
+            .collect();
+        let mine: Vec<Pending> = mine
+            .into_iter()
+            .filter(|p| {
+                p.grouping.reached.is_empty()
+                    || !p.grouping.reached.iter().all(|impl_fn| {
+                        direct.iter().any(|(caller, lint, subject)| {
+                            *caller == p.caller && *lint == p.lint.name && subject == impl_fn
                         })
                     })
             })
@@ -5502,7 +5545,10 @@ fn check_reached(
                 helps,
             },
             format!("{phrase}, which {is} not `deterministic`"),
-            Grouping::default(),
+            Grouping {
+                reached: by.iter().map(|reached| reached.impl_fn).collect(),
+                ..Grouping::default()
+            },
             Headline::Breaks(Property::Deterministic),
         );
     }
@@ -5851,15 +5897,18 @@ fn check_deterministic(
             helps,
         },
         format!("{} `{name}`, which is not `deterministic`", site.calls),
-        merge(
-            site,
-            String::new(),
-            name,
-            [
-                "is not `deterministic` either".into(),
-                "are not `deterministic` either".into(),
-            ],
-        ),
+        Grouping {
+            subject: Some(callee.impl_fn.unwrap_or(callee.def_id)),
+            ..merge(
+                site,
+                String::new(),
+                name,
+                [
+                    "is not `deterministic` either".into(),
+                    "are not `deterministic` either".into(),
+                ],
+            )
+        },
         Headline::Breaks(Property::Deterministic),
     );
 }
@@ -6853,6 +6902,7 @@ fn report_unknown_call(
             repeat,
             problem: None,
             unknown: Some(call.callee),
+            ..Grouping::default()
         },
         Headline::Unknown,
     );
