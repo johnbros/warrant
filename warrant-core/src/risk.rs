@@ -9,6 +9,7 @@
 //! trusted, not listed: warrant-lint, and its built-in claims table for the standard library
 //! assumed: the snapshot files are what warrant-lint computes, from a run that passed (`cargo warrant check`)
 //! implicit panics: none charged (`implicit_panics` unset): `pure`, or an effects bound without `may_panic`, rules out explicit panics only
+//! pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked
 //!
 //! 3 claim items on 2 lines in 1 file: 1 proven, 2 not
 //!   silenced: 0
@@ -53,7 +54,10 @@ use std::fmt;
 
 use crate::diff::markdown::{code, text};
 use crate::diff::{Builtin, Settings, beyond, without_generic_args};
-use crate::{Claims, ImplicitPanics, PanicKind, Property, ReadError, SnapshotFile, SnapshotLine};
+use crate::{
+    Claims, ImplicitPanics, PanicKind, PointerWidths, Property, ReadError, SnapshotFile,
+    SnapshotLine,
+};
 
 /// One claim callers rely on: a line has one to three.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -304,6 +308,8 @@ impl std::error::Error for RiskError {}
 pub struct Report {
     /// `[warrant_lint] implicit_panics`, `None` if unset.
     implicit_panics: Option<ImplicitPanics>,
+    /// `[warrant_lint] pointer_widths` (#72), `None` if unset.
+    pointer_widths: Option<PointerWidths>,
     /// Each crate file, by file name.
     files: Vec<FileRisk>,
     /// The `dylint.toml` entries listed, by reason.
@@ -477,6 +483,7 @@ pub fn risk(
 
     Ok(Report {
         implicit_panics: settings.implicit_panics.clone(),
+        pointer_widths: settings.pointer_widths.clone(),
         files: report_files,
         entries,
         notes,
@@ -509,9 +516,10 @@ impl Report {
         }
     }
 
-    /// The header's lines: the trusted base, what is assumed, and the
-    /// implicit panics charged.
-    fn header(&self) -> [String; 3] {
+    /// The header's lines: the trusted base, what is assumed, the
+    /// implicit panics charged, and the pointer widths `deterministic`
+    /// covers (#72).
+    fn header(&self) -> [String; 4] {
         let implicit = self.implicit_panics.clone().unwrap_or_default();
         let layered = if implicit.is_ignore() {
             ""
@@ -556,7 +564,31 @@ impl Report {
              passed (`cargo warrant check`)"
                 .to_owned(),
             panics,
+            self.widths_line(),
         ]
+    }
+
+    /// The header's line on `pointer_widths` (#72): the machines
+    /// `deterministic` covers, and whether casts that differ between them
+    /// are ruled out.
+    fn widths_line(&self) -> String {
+        match &self.pointer_widths {
+            None => "pointer widths: `deterministic` covers machines of the checked target's \
+                     width (`pointer_widths` unset): an `as` cast whose result depends on the \
+                     width is not checked"
+                .to_owned(),
+            Some(widths) if !widths.checks_casts() => format!(
+                "pointer widths: `deterministic` covers {} targets (`pointer_widths = {widths}`), \
+                 one width: an `as` cast whose result depends on the width is not checked",
+                widths.phrase()
+            ),
+            Some(widths) => format!(
+                "pointer widths: `deterministic` covers {} targets (`pointer_widths = {widths}`): \
+                 it rules out an `as` cast whose result differs between them; not checked: \
+                 `usize::MAX`, `size_of` and overflow that depend on the width",
+                widths.phrase()
+            ),
+        }
     }
 
     /// `N claim items on L lines in F files: P proven, Q not`.
@@ -860,6 +892,7 @@ mod tests {
 trusted, not listed: warrant-lint, and its built-in claims table for the standard library
 assumed: the snapshot files are what warrant-lint computes, from a run that passed (`cargo warrant check`)
 implicit panics: none charged (`implicit_panics` unset): `pure`, or an effects bound without `may_panic`, rules out explicit panics only
+pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked
 ";
 
     #[test]
@@ -1171,6 +1204,41 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
         );
     }
 
+    /// `pointer_widths` in the header (#72): which widths `deterministic`
+    /// covers, and whether casts are checked.
+    #[test]
+    fn pointer_widths_in_the_header() {
+        let files = [file("store.lib", "a = pure, deterministic\n")];
+        let with = |value: Option<PointerWidths>| {
+            let mut settings = settings(&[], &[]);
+            settings.pointer_widths = value;
+            report(&files, &settings).to_string()
+        };
+        assert_eq!(
+            with(None).lines().nth(3),
+            Some(
+                "pointer widths: `deterministic` covers machines of the checked target's width \
+                 (`pointer_widths` unset): an `as` cast whose result depends on the width is not \
+                 checked"
+            )
+        );
+        assert_eq!(
+            with(Some(PointerWidths::list(&[64]))).lines().nth(3),
+            Some(
+                "pointer widths: `deterministic` covers 64-bit targets (`pointer_widths = \
+                 [64]`), one width: an `as` cast whose result depends on the width is not checked"
+            )
+        );
+        assert_eq!(
+            with(Some(PointerWidths::list(&[64, 32]))).lines().nth(3),
+            Some(
+                "pointer widths: `deterministic` covers 32- and 64-bit targets (`pointer_widths = \
+                 [64, 32]`): it rules out an `as` cast whose result differs between them; not \
+                 checked: `usize::MAX`, `size_of` and overflow that depend on the width"
+            )
+        );
+    }
+
     /// `implicit_panics` in the header: which kinds are charged, and so
     /// what `pure` rules out. An entry that takes `may_panic` from one of
     /// the implicit panics the setting layers is silenced by
@@ -1204,7 +1272,8 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
             "\
 trusted, not listed: warrant-lint, and its built-in claims table for the standard library, with the implicit panics `implicit_panics` selects
 assumed: the snapshot files are what warrant-lint computes, from a run that passed (`cargo warrant check`)
-implicit panics charged as `may_panic`: `calls`, `bounds`, `division` (`implicit_panics = \"charge\"`): `pure`, or an effects bound without `may_panic`, rules those out too; not charged: `overflow`"
+implicit panics charged as `may_panic`: `calls`, `bounds`, `division` (`implicit_panics = \"charge\"`): `pure`, or an effects bound without `may_panic`, rules those out too; not charged: `overflow`
+pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked"
         );
         assert_eq!(
             sections(&charge),
@@ -1347,6 +1416,7 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
 > trusted, not listed: warrant-lint, and its built-in claims table for the standard library
 > assumed: the snapshot files are what warrant-lint computes, from a run that passed (`cargo warrant check`)
 > implicit panics: none charged (`implicit_panics` unset): `pure`, or an effects bound without `may_panic`, rules out explicit panics only
+> pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked
 
 | reason | count |
 |---|---|

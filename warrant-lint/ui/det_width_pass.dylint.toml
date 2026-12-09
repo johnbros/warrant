@@ -1,0 +1,6 @@
+# Passed to the `det_width_pass` UI test as the workspace's `dylint.toml`.
+
+[warrant_lint]
+# The project's `deterministic` code is replayed on a wasm32 client and a
+# 64-bit server (#72).
+pointer_widths = [64, 32]

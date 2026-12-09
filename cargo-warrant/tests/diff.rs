@@ -599,6 +599,83 @@ out indexing an array or slice out of bounds
     );
 }
 
+/// `[warrant_lint] pointer_widths` (#72), read from each side's
+/// `dylint.toml`: a width dropped voids the lines that check
+/// `deterministic`, a width added strengthens them, and a value the lint
+/// rejects is an error.
+#[test]
+fn pointer_widths_setting() {
+    let repo = Repo::new("pointer_widths_setting");
+    let listed = |widths: &str| {
+        format!("[warrant_lint]\nsnapshot = \"warrant\"\npointer_widths = {widths}\n")
+    };
+    let unset = "[warrant_lint]\nsnapshot = \"warrant\"\n";
+    repo.write("ws/dylint.toml", &listed("[32, 64]"));
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(7, "store", "lib") + STORE),
+    );
+    repo.write(
+        "ws/warrant/sim.lib.claims",
+        &(header(7, "sim", "lib") + SIM),
+    );
+    repo.commit("32 and 64");
+
+    repo.write("ws/dylint.toml", unset);
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        (
+            "\
+dylint.toml
+  voided:
+    [warrant_lint] pointer_widths = [32, 64] -> unset (the checked target's width)  (2 \
+functions)
+      pointer widths no longer covered: 32- and 64-bit; a line that claims `deterministic` now \
+covers machines of the checked target's width only, and no `as` cast is checked for a result \
+that differs by width
+      lines that claim `deterministic`: sim (lib) 2
+"
+            .to_owned(),
+            String::new(),
+            1
+        )
+    );
+    repo.write("ws/dylint.toml", &listed("[64, 32, 16]"));
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        (
+            "\
+dylint.toml
+  strengthened:
+    [warrant_lint] pointer_widths = [32, 64] -> [64, 32, 16]  (2 functions)
+      pointer widths now covered: 16-bit; a line that claims `deterministic` now rules out an \
+`as` cast whose result differs between 16-, 32- and 64-bit targets
+      lines that claim `deterministic`: sim (lib) 2
+"
+            .to_owned(),
+            String::new(),
+            0
+        )
+    );
+    repo.write("ws/dylint.toml", &listed("[64, 32]"));
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        ("no claims changed\n".to_owned(), String::new(), 0)
+    );
+
+    repo.write("ws/dylint.toml", &listed("[32, 48]"));
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        (
+            String::new(),
+            "error: `dylint.toml` in the working tree: `warrant_lint.pointer_widths` lists `48`, \
+             which is not a pointer width: 16, 32 or 64; found `[32, 48]`\n"
+                .to_owned(),
+            2
+        )
+    );
+}
+
 /// #71, from the seeded-bug trial (#68). P1: following the diagnostic's
 /// help, `dylint.toml` asserts std's `HashMap::values` `deterministic`,
 /// which the built-in table withholds on purpose, and `HashMap::new`,

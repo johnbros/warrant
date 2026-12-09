@@ -6,6 +6,8 @@ claim = "a typo for `claims`"
 snapshot = "/srv/claims"
 # `"charge"`, `"ignore"` or a list of kinds, not a bool; nothing is charged.
 implicit_panics = true
+# Widths are 16, 32 or 64; nothing is checked.
+pointer_widths = [32, 48]
 
 [warrant_lint.claims]
 "std::env::var" = "pure"

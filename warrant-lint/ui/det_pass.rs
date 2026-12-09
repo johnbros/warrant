@@ -5,8 +5,9 @@
 // methods, operator impls and derived impls on structs of std types; and
 // (#22 follow-up) hashing; and (#28) built-in indexing and arithmetic, and
 // `swap` on an array with constant indices (and, #32, indices `x % N` and
-// `x & M`); and (#30) `copy_from_slice` between arrays of one length. The
-// lint is silent.
+// `x & M`); and (#30) `copy_from_slice` between arrays of one length; and
+// (#72) casts whose result depends on the pointer width, with
+// `pointer_widths` unset. The lint is silent.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -565,7 +566,21 @@ fn copied(dst: &mut [u8; 4], src: &[u8; 4], names: &mut [String; 2], from: &[Str
     local[0] + cells[0].0
 }
 
+// With `pointer_widths` unset (#72), `deterministic` covers machines of
+// the width of the target being checked, so no cast is checked for one
+// whose result depends on the width.
+#[warrant(pure, deterministic)]
+fn width_casts(hash: u64, len: usize, delta: isize) -> (usize, u32, isize, usize) {
+    (
+        hash as usize % len,
+        len as u32,
+        len as isize,
+        delta as usize,
+    )
+}
+
 fn main() {
+    let _ = width_casts(1, 2, 3);
     let _ = bounded_gain(1.0);
     let _ = built_in_operators([1; 4], &[1, 2], &[1], 0, 1);
     let _ = swapped(1, &mut [1, 2, 3]);

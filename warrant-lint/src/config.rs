@@ -30,6 +30,16 @@
 //! "sim::debug" = "effects(console)"
 //! ```
 //!
+//! And it says which pointer widths `deterministic` covers (#72,
+//! `warrant_core::widths`): with more than one listed, an `as` cast whose
+//! result differs between them is not `deterministic`. Unset, it covers the
+//! width of the target being checked, and no cast is checked:
+//!
+//! ```toml
+//! [warrant_lint]
+//! pointer_widths = [32, 64]
+//! ```
+//!
 //! And it can charge implicit panics (#57, #70), by kind
 //! (`warrant_core::implicit`). With `calls`, the entries in
 //! `implicit_panics.toml` (integer methods that overflow or divide by zero,
@@ -60,6 +70,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use warrant_core::implicit::{self, ImplicitPanics, PanicKind};
+use warrant_core::widths::{self, PointerWidths};
 use warrant_core::{Defaults, Table};
 
 /// The built-in table, compiled into the lint.
@@ -86,6 +97,10 @@ const DEFAULT: &str = "default";
 /// The key that selects the implicit panics charged, [`IMPLICIT_PANICS`]
 /// among them. Only the user's `dylint.toml` may set it.
 const IMPLICIT: &str = "implicit_panics";
+
+/// The key for the pointer widths `deterministic` covers (#72). Only the
+/// user's `dylint.toml` may set it.
+const WIDTHS: &str = "pointer_widths";
 
 /// The key for the built-in table's deliberate decisions (#71): only the
 /// built-in table may set it.
@@ -160,6 +175,9 @@ pub struct Config {
     /// The implicit panics `dylint.toml` selects; [`IMPLICIT_PANICS`], or
     /// the part of it they select, was added to `table`.
     pub implicit_panics: ImplicitPanics,
+    /// The pointer widths `deterministic` covers, if `dylint.toml` lists
+    /// them; unset, the width of the target being checked (#72).
+    pub pointer_widths: Option<PointerWidths>,
     /// The built-in table's reasons for what it withholds on purpose: a
     /// property a listed key lacks, or a key left unlisted (#71). By
     /// pattern, as table keys are; see [`Config::withheld`].
@@ -217,13 +235,13 @@ impl Config {
             return;
         };
         for key in section.keys().filter(|key| {
-            ![CLAIMS, DEFAULT, IMPLICIT, SNAPSHOT].contains(&key.as_str())
+            ![CLAIMS, DEFAULT, IMPLICIT, SNAPSHOT, WIDTHS].contains(&key.as_str())
                 && !(key.as_str() == WITHHELD && origin == Origin::Builtin)
                 && !(key.as_str() == DIVISOR && origin == Origin::ImplicitPanics)
         }) {
             self.errors.push(format!(
                 "in {origin}, `[{SECTION}]` has an unknown key `{key}`; expected `{CLAIMS}`, \
-                 `{DEFAULT}`, `{IMPLICIT}` or `{SNAPSHOT}`"
+                 `{DEFAULT}`, `{IMPLICIT}`, `{WIDTHS}` or `{SNAPSHOT}`"
             ));
         }
         if let Some(snapshot) = section.get(SNAPSHOT) {
@@ -231,6 +249,9 @@ impl Config {
         }
         if let Some(implicit) = section.get(IMPLICIT) {
             self.set_implicit_panics(implicit, origin);
+        }
+        if let Some(widths) = section.get(WIDTHS) {
+            self.set_pointer_widths(widths, origin);
         }
         if let Some(defaults) = section.get(DEFAULT) {
             self.add_defaults(defaults, origin);
@@ -346,6 +367,37 @@ impl Config {
         self.errors.push(format!(
             "in {origin}, `{SECTION}.{IMPLICIT}` {problem}, e.g. `{IMPLICIT} = \"charge\"`; \
              found `{value}`"
+        ));
+    }
+
+    /// Reads `pointer_widths`: a list of the pointer widths, from 16, 32 and
+    /// 64, each once (`warrant_core::widths`).
+    fn set_pointer_widths(&mut self, value: &toml::Value, origin: Origin) {
+        let problem = if origin != Origin::DylintToml {
+            "can only be set in `dylint.toml`".to_owned()
+        } else {
+            let items: Vec<Result<i64, &str>>;
+            let read = match value {
+                toml::Value::Array(array) => {
+                    items = array
+                        .iter()
+                        .map(|item| item.as_integer().ok_or(item.type_str()))
+                        .collect();
+                    widths::Value::List(&items)
+                }
+                other => widths::Value::Other(other.type_str()),
+            };
+            match PointerWidths::parse(read) {
+                Ok(widths) => {
+                    self.pointer_widths = Some(widths);
+                    return;
+                }
+                Err(problem) => problem,
+            }
+        };
+        self.errors.push(format!(
+            "in {origin}, `{SECTION}.{WIDTHS}` {problem}, e.g. `{WIDTHS} = [32, 64]`; found \
+             `{value}`"
         ));
     }
 
@@ -594,7 +646,7 @@ mod tests {
             config.errors,
             [
                 "in `dylint.toml`, `[warrant_lint]` has an unknown key `claim`; expected `claims`, \
-                 `default`, `implicit_panics` or `snapshot`",
+                 `default`, `implicit_panics`, `pointer_widths` or `snapshot`",
                 "in `dylint.toml`, `warrant_lint.snapshot` must be relative to the workspace \
                  root, not absolute, e.g. `snapshot = \"warrant\"`; found `\"/abs\"`",
                 "in `dylint.toml`, `[warrant_lint.claims]` entry `\"number\"` must be a string of \
@@ -611,6 +663,54 @@ mod tests {
         // The good entry still applies.
         assert!(config.table.lookup("ok::fine").is_some());
         assert_eq!(config.snapshot, None);
+    }
+
+    /// `pointer_widths` (#72): unset by default; a list of widths, or a
+    /// configuration error naming the key.
+    #[test]
+    fn pointer_widths_are_unset_by_default_and_a_list_when_set() {
+        let mut config = Config::default();
+        config.add_builtin();
+        assert_eq!(config.pointer_widths, None);
+        let read = |value: &str| {
+            let mut config = Config::default();
+            config.add_section(
+                &section(&format!("[warrant_lint]\npointer_widths = {value}\n")),
+                Origin::DylintToml,
+            );
+            (config.pointer_widths, config.errors)
+        };
+        assert_eq!(
+            read("[64, 32]"),
+            (Some(PointerWidths::list(&[32, 64])), Vec::new())
+        );
+        assert_eq!(
+            read("[32, 32]"),
+            (
+                None,
+                vec![
+                    "in `dylint.toml`, `warrant_lint.pointer_widths` lists `32` more than once, \
+                     e.g. `pointer_widths = [32, 64]`; found `[32, 32]`"
+                        .to_owned()
+                ]
+            )
+        );
+        assert_eq!(read("[]").1.len(), 1);
+        assert_eq!(read("[8, 32]").1.len(), 1);
+        assert_eq!(read("64").1.len(), 1);
+        let mut builtin = Config::default();
+        builtin.add_section(
+            &section("[warrant_lint]\npointer_widths = [32, 64]\n"),
+            Origin::Builtin,
+        );
+        assert_eq!(builtin.pointer_widths, None);
+        assert_eq!(
+            builtin.errors,
+            [
+                "in the built-in table, `warrant_lint.pointer_widths` can only be set in \
+                 `dylint.toml`, e.g. `pointer_widths = [32, 64]`; found `[32, 64]`"
+            ]
+        );
     }
 
     #[test]
@@ -950,7 +1050,7 @@ mod tests {
             config.errors,
             [
                 "in `dylint.toml`, `[warrant_lint]` has an unknown key `divisor`; expected \
-                 `claims`, `default`, `implicit_panics` or `snapshot`"
+                 `claims`, `default`, `implicit_panics`, `pointer_widths` or `snapshot`"
             ]
         );
         assert!(config.divisors.is_empty());

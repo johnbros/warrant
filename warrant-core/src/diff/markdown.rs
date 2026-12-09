@@ -16,7 +16,7 @@
 //! the rest are counted, by class, in a note after the sections. Nothing in
 //! it depends on anything but the report and the limit.
 
-use super::{Class, Entry, FileReport, Report, What};
+use super::{Class, Entry, FileReport, Report, Unset, What};
 
 /// The most characters [`Report::markdown`] writes: under the 65,536 a
 /// GitHub comment holds, leaving room for what a workflow adds around it.
@@ -380,9 +380,10 @@ fn what_markdown(what: &What) -> String {
             default,
             count,
         } => {
-            let value = |value: &Option<String>| match value {
-                Some(value) => code(value),
-                None => format!("unset ({})", code(&format!("\"{default}\""))),
+            let value = |value: &Option<String>| match (value, default) {
+                (Some(value), _) => code(value),
+                (None, Unset::Value(default)) => format!("unset ({})", code(default)),
+                (None, Unset::Means(default)) => format!("unset ({})", text(default)),
             };
             format!(
                 "{}: {} → {} ({})",
