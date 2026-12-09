@@ -1,0 +1,169 @@
+error: `slot` is declared `deterministic` but casts `hash as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/det_width_fail.rs:11:5
+   |
+LL |     hash as usize % len
+   |     ^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: reduce the value before the cast, so that every width listed holds it, as in `(hash % len as u64) as usize`; or convert it with `usize::try_from(hash)`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `slot` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = note: `#[deny(warrant_deterministic)]` on by default
+
+error: `into_size` is declared `deterministic` but casts `wide as isize`, which keeps the low 32 bits of an `i64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/det_width_fail.rs:19:9
+   |
+LL |         wide as isize,
+   |         ^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: reduce the value before the cast, so that every width listed holds it, as in `(hash % len as u64) as usize`; or convert it with `isize::try_from(wide)`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `into_size` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `into_size` is declared `deterministic` but casts `signed as usize`, which turns `-1` from an `i32` into `u32::MAX` on a 32-bit target and `u64::MAX` on a 64-bit one
+  --> $DIR/det_width_fail.rs:20:9
+   |
+LL |         signed as usize,
+   |         ^^^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: convert it with `usize::try_from(signed)`, which returns an error where the value does not fit instead of changing its sign on some widths; or keep it in a fixed-width type
+   = help: if `into_size` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `into_size` is declared `deterministic` but casts `unsigned as isize`, which reads a `u32` above `i32::MAX` as negative on a 32-bit target and keeps its value on a 64-bit one
+  --> $DIR/det_width_fail.rs:21:9
+   |
+LL |         unsigned as isize,
+   |         ^^^^^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: convert it with `isize::try_from(unsigned)`, which returns an error where the value does not fit instead of changing its sign on some widths; or keep it in a fixed-width type
+   = help: if `into_size` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `into_size` is declared `deterministic` but casts `ratio as usize`, which saturates an `f64` at `u32::MAX` on a 32-bit target and at `u64::MAX` on a 64-bit one
+  --> $DIR/det_width_fail.rs:22:9
+   |
+LL |         ratio as usize,
+   |         ^^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: cast to a fixed-width integer first, which saturates at the same bounds on every target (`ratio as u64`), then convert that with `usize::try_from`
+   = help: if `into_size` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `from_size` is declared `deterministic` but casts `len as u32`, which keeps all 32 bits of a `usize` on a 32-bit target and the low 32 of 64 on a 64-bit one
+  --> $DIR/det_width_fail.rs:29:6
+   |
+LL |     (len as u32, offset as i16)
+   |      ^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: convert it with `u32::try_from(len)`, which returns an error where the value does not fit instead of keeping its low bits on wider targets; or widen it first to a type of 64 bits or more (`len as u64`), which holds it at every width listed
+   = help: if `from_size` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `from_size` is declared `deterministic` but casts `offset as i16`, which keeps the low 16 of 32 bits of an `isize` on a 32-bit target and the low 16 of 64 on a 64-bit one
+  --> $DIR/det_width_fail.rs:29:18
+   |
+LL |     (len as u32, offset as i16)
+   |                  ^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: convert it with `i16::try_from(offset)`, which returns an error where the value does not fit instead of keeping its low bits on wider targets; or widen it first to a type of 64 bits or more (`offset as i64`), which holds it at every width listed
+   = help: if `from_size` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `between` is declared `deterministic` but casts `len as isize`, which reads a `usize` above `i32::MAX` as negative on a 32-bit target and only one above `i64::MAX` on a 64-bit one
+  --> $DIR/det_width_fail.rs:37:9
+   |
+LL |         len as isize,
+   |         ^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: convert it with `isize::try_from(len)`, which returns an error where the value does not fit instead of changing its sign on some widths; or keep it in a fixed-width type
+   = help: if `between` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `between` is declared `deterministic` but casts `delta as usize`, which turns `-1` into `u32::MAX` on a 32-bit target and `u64::MAX` on a 64-bit one
+  --> $DIR/det_width_fail.rs:38:9
+   |
+LL |         delta as usize,
+   |         ^^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: convert it with `usize::try_from(delta)`, which returns an error where the value does not fit instead of changing its sign on some widths; or keep it in a fixed-width type
+   = help: if `between` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `between` is declared `deterministic` but casts `address as u32`, which keeps all 32 bits of an address on a 32-bit target and the low 32 of 64 on a 64-bit one
+  --> $DIR/det_width_fail.rs:39:9
+   |
+LL |         address as u32,
+   |         ^^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: convert it with `u32::try_from(address)`, which returns an error where the value does not fit instead of keeping its low bits on wider targets; or widen it first to a type of 64 bits or more (`address as u64`), which holds it at every width listed
+   = help: if `between` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `between` is declared `deterministic` but casts `address as isize`, which reads an address above `i32::MAX` as negative on a 32-bit target and only one above `i64::MAX` on a 64-bit one
+  --> $DIR/det_width_fail.rs:40:9
+   |
+LL |         address as isize,
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: convert it with `isize::try_from(address)`, which returns an error where the value does not fit instead of changing its sign on some widths; or keep it in a fixed-width type
+   = help: if `between` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `constants` is declared `deterministic` but casts `BIG as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/det_width_fail.rs:49:6
+   |
+LL |     (BIG as usize, -1i32 as usize)
+   |      ^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: reduce the value before the cast, so that every width listed holds it, as in `(hash % len as u64) as usize`; or convert it with `usize::try_from(BIG)`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `constants` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `constants` is declared `deterministic` but casts `-1i32 as usize`, which turns `-1` from an `i32` into `u32::MAX` on a 32-bit target and `u64::MAX` on a 64-bit one
+  --> $DIR/det_width_fail.rs:49:20
+   |
+LL |     (BIG as usize, -1i32 as usize)
+   |                    ^^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: convert it with `usize::try_from(-1i32)`, which returns an error where the value does not fit instead of changing its sign on some widths; or keep it in a fixed-width type
+   = help: if `constants` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `reduced_too_little` is declared `deterministic` but casts `(hash % buckets) as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/det_width_fail.rs:55:5
+   |
+LL |     (hash % buckets) as usize
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: reduce the value before the cast, so that every width listed holds it, as in `(hash % len as u64) as usize`; or convert it with `usize::try_from(hash % buckets)`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `reduced_too_little` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `indices` is declared `deterministic` but casts `hash as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/det_width_fail.rs:61:31
+   |
+LL |     hashes.iter().map(|&hash| hash as usize).collect()
+   |                               ^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: reduce the value before the cast, so that every width listed holds it, as in `(hash % len as u64) as usize`; or convert it with `usize::try_from(hash)`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `indices` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `place` is declared `deterministic` but calls `bucket`, which casts `hash as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/det_width_fail.rs:72:5
+   |
+LL |     bucket(hash)
+   |     ^^^^^^^^^^^^
+   |
+note: here `bucket` casts `hash as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/det_width_fail.rs:67:5
+   |
+LL |     hash as usize
+   |     ^^^^^^^^^^^^^
+   = note: `bucket` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `place`, which calls it
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: reduce the value before the cast, so that every width listed holds it, as in `(hash % len as u64) as usize`; or convert it with `usize::try_from(hash)`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `place` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: aborting due to 16 previous errors
+

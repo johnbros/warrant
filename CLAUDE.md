@@ -44,7 +44,8 @@ Don't start later milestones without being asked.
   `warrant-lint/src/lib.rs`. `pass.rs` and the `*_pass.rs` files must produce
   no diagnostics (their `.stderr` is empty); every other fixture must produce
   exactly its `.stderr`. `config.rs`, `bad_config.rs`, `default_*.rs`,
-  `implicit_*.rs` and `consts_pass.rs` run with the `*.dylint.toml` next to
+  `implicit_*.rs`, `det_width_*.rs` and `consts_pass.rs` run with the
+  `*.dylint.toml` next to
   them, through `ui_with_config`. Grouped by topic: plain calls (`pass`/`fail`), the
   standard library's claims table (`std_*`), traits and impl conformance
   (`traits_*`; traits whose claims come from the table in
@@ -52,7 +53,8 @@ Don't start later milestones without being asked.
   (`calls_*`), callbacks: functions passed to and called by functions with
   claims (`callbacks_*`), local functions with no claims followed from
   functions with claims (`helpers_*`, #66), the `deterministic` claim
-  (`det_*`), I/O streams (`io_*`), formatting (`fmt_*`), destructors run
+  (`det_*`; `as` casts whose result depends on the pointer width, under
+  `pointer_widths = [32, 64]`, in `det_width_*`, #72), I/O streams (`io_*`), formatting (`fmt_*`), destructors run
   where values are dropped (`drop_*`), default claims for a crate or module from
   `[warrant_lint.default]` (`default_*`; the fixture's crate is named after
   the file, e.g. `default_fail`), std's implicit panics charged under

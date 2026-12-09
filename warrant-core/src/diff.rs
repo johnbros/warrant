@@ -60,6 +60,11 @@
 //!       lines without `may_panic`: app (bin) 1, store (lib) 3
 //! ```
 //!
+//! `[warrant_lint] pointer_widths` (#72) is compared the same way, by the
+//! widths `deterministic` covers ([`Settings::covered_widths`]): a width
+//! dropped is voided, one added strengthened, counting the lines that check
+//! `deterministic`.
+//!
 //! So are the project's own entries (#71): `[warrant_lint.claims]` entries
 //! no `table` line comes from, at either revision, and
 //! `[warrant_lint.default]` entries for crates with no snapshot file at
@@ -89,6 +94,7 @@ use crate::{
 };
 
 pub use crate::implicit::{ImplicitPanics, PanicKind};
+pub use crate::widths::PointerWidths;
 pub use markdown::{COLLAPSE_OVER, MARKDOWN_LIMIT};
 
 pub(crate) mod markdown;
@@ -101,6 +107,8 @@ pub(crate) mod markdown;
 pub struct Settings {
     /// `[warrant_lint] implicit_panics`, `None` if unset.
     pub implicit_panics: Option<ImplicitPanics>,
+    /// `[warrant_lint] pointer_widths` (#72), `None` if unset.
+    pub pointer_widths: Option<PointerWidths>,
     /// `[warrant_lint.claims]`, read as the lint reads it.
     pub claims: Table<()>,
     /// `[warrant_lint.default]`, read as the lint reads it.
@@ -111,6 +119,16 @@ impl Settings {
     /// The implicit panics that were charged: `"ignore"` if unset.
     pub fn implicit(&self) -> ImplicitPanics {
         self.implicit_panics.clone().unwrap_or_default()
+    }
+
+    /// The pointer widths `deterministic` covers beyond the target being
+    /// checked: those listed, if more than one is; otherwise none, since
+    /// one width, or none listed, checks no cast (#72).
+    pub fn covered_widths(&self) -> BTreeSet<u32> {
+        match &self.pointer_widths {
+            Some(widths) if widths.checks_casts() => widths.widths().collect(),
+            _ => BTreeSet::new(),
+        }
     }
 }
 
@@ -326,7 +344,7 @@ pub(crate) enum What {
         key: &'static str,
         old: Option<String>,
         new: Option<String>,
-        default: &'static str,
+        default: Unset,
         count: String,
     },
     /// An entry of the project's `dylint.toml`, `"key" = "claims"` in
@@ -337,6 +355,16 @@ pub(crate) enum What {
         old: Option<Claims>,
         new: Option<Claims>,
     },
+}
+
+/// What a setting left unset means: a value it could be set to
+/// (`"ignore"`), or something no value says (the target's width).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unset {
+    /// The value, as written in `dylint.toml`.
+    Value(&'static str),
+    /// What it means, in words.
+    Means(&'static str),
 }
 
 /// A table of entries in `dylint.toml`.
@@ -454,9 +482,11 @@ impl fmt::Display for What {
                 default,
                 count,
             } => {
-                let value = |value: &Option<String>| match value {
-                    Some(value) => value.clone(),
-                    None => format!("unset (\"{default}\")"),
+                let value = |value: &Option<String>| match (value, default) {
+                    (Some(value), _) => value.clone(),
+                    (None, Unset::Value(default) | Unset::Means(default)) => {
+                        format!("unset ({default})")
+                    }
                 };
                 write!(
                     f,
@@ -614,6 +644,12 @@ pub fn diff_with_settings(
     }
     let mut config: Vec<Entry> = implicit_panics_entry(&base, &head, base_settings, head_settings)
         .into_iter()
+        .chain(pointer_widths_entry(
+            &base,
+            &head,
+            base_settings,
+            head_settings,
+        ))
         .collect();
     config.extend(claims_entries(
         &base,
@@ -718,7 +754,120 @@ fn implicit_panics_entry(
             key: "implicit_panics",
             old: value(base_settings),
             new: value(head_settings),
-            default: "ignore",
+            default: Unset::Value("\"ignore\""),
+            count: plural(total, "function", "functions"),
+        },
+        changes,
+        consumers: None,
+    })
+}
+
+/// The entry for `[warrant_lint] pointer_widths`, if the widths
+/// `deterministic` covers changed (#72). A width dropped is voided: a line
+/// that claims `deterministic` was checked to give the same results on a
+/// machine of that width, and no longer is, so the lines are counted at
+/// base. A width added, and none dropped, is strengthened, counted at head.
+/// One width listed, or none, covers no width beyond the target's own and
+/// checks no cast ([`Settings::covered_widths`]), so dropping the key
+/// after listing one is no change, and narrowing `[32, 64]` to `[64]`
+/// drops 32. Lines marked `table`, or that assert `deterministic`, are not
+/// counted: nothing checked their claims either way. The order the widths
+/// are written in is no change.
+fn pointer_widths_entry(
+    base: &BTreeMap<String, SnapshotFile>,
+    head: &BTreeMap<String, SnapshotFile>,
+    base_settings: &Settings,
+    head_settings: &Settings,
+) -> Option<Entry> {
+    let listed = |settings: &Settings| -> BTreeSet<u32> {
+        settings
+            .pointer_widths
+            .as_ref()
+            .map(|widths| widths.widths().collect())
+            .unwrap_or_default()
+    };
+    let (old, new) = (
+        base_settings.covered_widths(),
+        head_settings.covered_widths(),
+    );
+    let dropped: Vec<u32> = old.difference(&listed(head_settings)).copied().collect();
+    let added: Vec<u32> = new.difference(&listed(base_settings)).copied().collect();
+    let new: Vec<u32> = new.into_iter().collect();
+    let phrase = crate::widths::width_phrase;
+    let mut changes = Vec::new();
+    if !dropped.is_empty() {
+        let now = if new.is_empty() {
+            "machines of the checked target's width only, and no `as` cast is checked for a \
+             result that differs by width"
+                .to_owned()
+        } else {
+            format!("{} targets only", phrase(&new))
+        };
+        changes.push(Change::affecting(
+            Class::Voided,
+            format!(
+                "pointer widths no longer covered: {}; a line that claims `deterministic` now \
+                 covers {now}",
+                phrase(&dropped)
+            ),
+            Affects::Callers,
+        ));
+    }
+    if !added.is_empty() {
+        changes.push(Change::affecting(
+            Class::Strengthened,
+            format!(
+                "pointer widths now covered: {}; a line that claims `deterministic` now rules out \
+                 an `as` cast whose result differs between {} targets",
+                phrase(&added),
+                phrase(&new)
+            ),
+            Affects::Callers,
+        ));
+    }
+    let (class, files) = match (dropped.is_empty(), added.is_empty()) {
+        (true, true) => return None,
+        (false, _) => (Class::Voided, base),
+        (true, false) => (Class::Strengthened, head),
+    };
+    let mut total = 0;
+    let mut per_file = Vec::new();
+    for file in files.values() {
+        let count = file
+            .lines
+            .iter()
+            .filter(|line| {
+                !line.marks.is_table()
+                    && line.claims.is_deterministic()
+                    && !line.claims.is_asserted(Property::Deterministic)
+            })
+            .count();
+        if count > 0 {
+            total += count;
+            per_file.push(format!("{} ({}) {count}", file.crate_name, file.kind));
+        }
+    }
+    if !per_file.is_empty() {
+        changes.push(Change::affecting(
+            class,
+            format!("lines that claim `deterministic`: {}", per_file.join(", ")),
+            Affects::Callers,
+        ));
+    }
+    let value = |settings: &Settings| {
+        settings
+            .pointer_widths
+            .as_ref()
+            .map(|value| value.written().to_owned())
+    };
+    Some(Entry {
+        class,
+        key: (SETTING, "pointer_widths".to_owned()),
+        what: What::Setting {
+            key: "pointer_widths",
+            old: value(base_settings),
+            new: value(head_settings),
+            default: Unset::Means("the checked target's width"),
             count: plural(total, "function", "functions"),
         },
         changes,
@@ -1871,6 +2020,123 @@ indexing an array or slice out of bounds; or integer division or remainder by ze
         assert_eq!(
             diff(files.to_vec(), files.to_vec()).unwrap(),
             run(None, None)
+        );
+    }
+
+    fn widths(list: &[u32]) -> Settings {
+        Settings {
+            pointer_widths: Some(PointerWidths::list(list)),
+            ..Settings::default()
+        }
+    }
+
+    /// `pointer_widths` (#72): a width dropped voids every line that
+    /// checks `deterministic` (`table` lines and `assert(deterministic)`
+    /// aside), counted at base; a width added strengthens them, counted at
+    /// head. One width listed, or none, covers no other width, so going
+    /// between them is no change, and neither is the order of the list.
+    #[test]
+    fn pointer_widths_setting() {
+        let store = "\
+a = pure, deterministic
+b = deterministic, effects(may_panic)
+c = pure, assert(deterministic)
+d = pure
+legacy::e = deterministic  # table
+";
+        let files = [
+            file("app.bin", "main = deterministic\n"),
+            file("store.lib", store),
+        ];
+        let run = |base, head| with_settings(&files, &files, base, head);
+        let unset = Settings::default;
+
+        let off = run(widths(&[32, 64]), unset());
+        assert_eq!(
+            off.to_string(),
+            "\
+dylint.toml
+  voided:
+    [warrant_lint] pointer_widths = [32, 64] -> unset (the checked target's width)  (3 \
+functions)
+      pointer widths no longer covered: 32- and 64-bit; a line that claims `deterministic` now \
+covers machines of the checked target's width only, and no `as` cast is checked for a result \
+that differs by width
+      lines that claim `deterministic`: app (bin) 1, store (lib) 2
+"
+        );
+        assert!(off.is_voided());
+        let narrowed = run(widths(&[16, 32, 64]), widths(&[64, 16]));
+        assert_eq!(
+            narrowed.to_string().lines().nth(2),
+            Some("    [warrant_lint] pointer_widths = [16, 32, 64] -> [64, 16]  (3 functions)")
+        );
+        assert_eq!(
+            narrowed.to_string().lines().nth(3),
+            Some(
+                "      pointer widths no longer covered: 32-bit; a line that claims \
+                 `deterministic` now covers 16- and 64-bit targets only"
+            )
+        );
+        assert!(run(widths(&[32, 64]), widths(&[64])).is_voided());
+
+        let on = run(widths(&[64]), widths(&[32, 64]));
+        assert_eq!(
+            on.to_string(),
+            "\
+dylint.toml
+  strengthened:
+    [warrant_lint] pointer_widths = [64] -> [32, 64]  (3 functions)
+      pointer widths now covered: 32-bit; a line that claims `deterministic` now rules out an \
+`as` cast whose result differs between 32- and 64-bit targets
+      lines that claim `deterministic`: app (bin) 1, store (lib) 2
+"
+        );
+        assert!(!on.is_voided());
+        assert_eq!(on.count(Class::Strengthened), 1);
+        assert_eq!(
+            run(unset(), widths(&[32, 64])).to_string().lines().nth(2),
+            Some(
+                "    [warrant_lint] pointer_widths = unset (the checked target's width) -> [32, \
+                 64]  (3 functions)"
+            )
+        );
+
+        // One dropped and one added: voided, saying both.
+        let swapped = run(widths(&[32, 64]), widths(&[16, 64]));
+        assert!(swapped.is_voided());
+        assert_eq!(swapped.to_string().lines().count(), 6, "{swapped}");
+        assert!(
+            swapped
+                .to_string()
+                .contains("pointer widths now covered: 16-bit; a line"),
+            "{swapped}"
+        );
+
+        // What `deterministic` covers is unchanged.
+        for (base, head) in [
+            (unset(), widths(&[64])),
+            (widths(&[32]), unset()),
+            (widths(&[32]), widths(&[64])),
+            (widths(&[32, 64]), widths(&[64, 32])),
+            (unset(), unset()),
+        ] {
+            let report = run(base.clone(), head.clone());
+            assert!(report.is_empty(), "{base:?} -> {head:?}");
+        }
+    }
+
+    /// The markdown names what an unset `pointer_widths` means in words,
+    /// and an unset `implicit_panics` by its value.
+    #[test]
+    fn unset_settings_in_markdown() {
+        let files = [file("app.bin", "main = deterministic\n")];
+        let report = with_settings(&files, &files, widths(&[32, 64]), Settings::default());
+        let markdown = report.markdown(Class::Voided);
+        assert!(
+            markdown.contains("unset (the checked target’s width)")
+                || markdown.contains("unset (the checked target's width)"),
+            "{markdown}"
         );
     }
 

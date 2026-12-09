@@ -312,7 +312,7 @@ pub fn unsigned(value: &Value<'_>) -> Option<u128> {
 
 /// `value`, an integer or a `bool`, as a sign and a magnitude, so values of
 /// different types compare as numbers; `None` for a float.
-fn integer_value(value: &Value<'_>) -> Option<(bool, u128)> {
+pub fn integer_value(value: &Value<'_>) -> Option<(bool, u128)> {
     let int = value.to_scalar_int().discard_err()?;
     match value.layout.ty.kind() {
         ty::Int(_) => {

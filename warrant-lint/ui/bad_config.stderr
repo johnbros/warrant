@@ -1,8 +1,10 @@
-error: warrant_lint: in `dylint.toml`, `[warrant_lint]` has an unknown key `claim`; expected `claims`, `default`, `implicit_panics` or `snapshot`
+error: warrant_lint: in `dylint.toml`, `[warrant_lint]` has an unknown key `claim`; expected `claims`, `default`, `implicit_panics`, `pointer_widths` or `snapshot`
 
 error: warrant_lint: in `dylint.toml`, `warrant_lint.snapshot` must be relative to the workspace root, not absolute, e.g. `snapshot = "warrant"`; found `"/srv/claims"`
 
 error: warrant_lint: in `dylint.toml`, `warrant_lint.implicit_panics` must be `"charge"`, `"ignore"` (the default) or a list of the kinds to charge, from `"calls"`, `"bounds"`, `"division"` and `"overflow"`, e.g. `implicit_panics = "charge"`; found `true`
+
+error: warrant_lint: in `dylint.toml`, `warrant_lint.pointer_widths` lists `48`, which is not a pointer width: 16, 32 or 64, e.g. `pointer_widths = [32, 64]`; found `[32, 48]`
 
 error: warrant_lint: in `dylint.toml`, `[warrant_lint.default]` has an invalid entry `"bad_config::*" = "pure"`: invalid path: a default covers the module it names and everything in it, so write the module's path without `::*`, e.g. `"bad_config"`
 
@@ -16,5 +18,5 @@ error: warrant_lint: in `dylint.toml`, `[warrant_lint.claims]` entry `"std::thre
 
 error: warrant_lint: in `dylint.toml`, `[warrant_lint.claims]` has an invalid entry `"std::vec::Vec::<T>::new" = "pure"`: invalid path: `<T>` is not a path segment; write plain names without generic arguments or spaces, e.g. `std::vec::Vec::new`
 
-error: aborting due to 9 previous errors
+error: aborting due to 10 previous errors
 

@@ -6,8 +6,9 @@
 //! Nothing is built: each side's files are read with `git`, from the
 //! directory that side's own `dylint.toml` names (`[warrant_lint]
 //! snapshot`), relative to the workspace root, so the diff runs anywhere,
-//! on stable. Each side's `[warrant_lint] implicit_panics` (#57, #70) is read from
-//! the same file and compared too, and so are its `[warrant_lint.claims]`
+//! on stable. Each side's `[warrant_lint] implicit_panics` (#57, #70) and
+//! `pointer_widths` (#72) are read from the same file and compared too, and
+//! so are its `[warrant_lint.claims]`
 //! and `[warrant_lint.default]` entries (#71), the claims entries against
 //! warrant-lint's built-in table, compiled in here from the lint's own
 //! files ([`builtin`]). With `--fail-on weakened`, a weakened warrant fails
@@ -48,6 +49,7 @@ use warrant_core::check::Diagnostic;
 use warrant_core::consumers::Graph;
 use warrant_core::diff::{Builtin, Class, Settings};
 use warrant_core::implicit::{self, ImplicitPanics};
+use warrant_core::widths::{self, PointerWidths};
 use warrant_core::{Defaults, Table};
 
 const USAGE: &str = "\
@@ -63,7 +65,8 @@ Usage: cargo warrant diff [--dir <dir>] [--fail-on <class>] [--format <format>]
 those at <head>, or in the working tree if <head> is not given, and reports the
 claims each change voids, weakens or strengthens, and what it covers. Run it
 anywhere in a Cargo workspace; nothing is built. Changes to each side's
-`dylint.toml` are listed first: `[warrant_lint] implicit_panics`, and the
+`dylint.toml` are listed first: `[warrant_lint] implicit_panics` and
+`pointer_widths`, and the
 `[warrant_lint.claims]` and `[warrant_lint.default]` entries no snapshot line
 shows. Nothing checks those entries, so one added or claiming more weakens a
 warrant, and one claiming more than warrant-lint's built-in table for its key
@@ -844,7 +847,8 @@ fn snapshot_dir(text: &str) -> Result<String, String> {
 
 /// The settings in a `dylint.toml`'s text that `diff` compares: `[warrant_lint]
 /// implicit_panics`, which must be `"charge"`, `"ignore"` or a list of kinds
-/// ([`implicit_panics`]), and the entries
+/// ([`implicit_panics`]), `pointer_widths`, a list of widths
+/// ([`pointer_widths`]), and the entries
 /// of `[warrant_lint.claims]` and `[warrant_lint.default]`, each read as the
 /// lint reads it (`warrant-lint/src/config.rs`), so what it rejects is an
 /// error here too.
@@ -854,6 +858,10 @@ fn settings(text: &str) -> Result<Settings, String> {
     let implicit_panics = match section.and_then(|section| section.get("implicit_panics")) {
         None => None,
         Some(value) => Some(implicit_panics(value)?),
+    };
+    let pointer_widths = match section.and_then(|section| section.get("pointer_widths")) {
+        None => None,
+        Some(value) => Some(pointer_widths(value)?),
     };
     let mut claims = Table::new();
     for (key, value) in entries(section, "claims")? {
@@ -880,6 +888,7 @@ fn settings(text: &str) -> Result<Settings, String> {
     }
     Ok(Settings {
         implicit_panics,
+        pointer_widths,
         claims,
         defaults,
     })
@@ -916,6 +925,38 @@ fn implicit_panics(value: &toml::Value) -> Result<ImplicitPanics, String> {
             other => format!("{} {}", article(other.type_str()), other.type_str()),
         };
         format!("`warrant_lint.implicit_panics` {problem}; found {found}")
+    })
+}
+
+/// `[warrant_lint] pointer_widths`, read as the lint reads it (#72): a
+/// list of pointer widths, each 16, 32 or 64 and listed once.
+fn pointer_widths(value: &toml::Value) -> Result<PointerWidths, String> {
+    let items: Vec<Result<i64, &str>>;
+    let read = match value {
+        toml::Value::Array(array) => {
+            items = array
+                .iter()
+                .map(|item| item.as_integer().ok_or(item.type_str()))
+                .collect();
+            widths::Value::List(&items)
+        }
+        other => widths::Value::Other(other.type_str()),
+    };
+    PointerWidths::parse(read).map_err(|problem| {
+        let shown = |item: &toml::Value| match item {
+            toml::Value::Integer(n) => n.to_string(),
+            toml::Value::String(text) => format!("\"{text}\""),
+            other => other.type_str().to_owned(),
+        };
+        let found = match value {
+            toml::Value::Array(array) => {
+                let items: Vec<String> = array.iter().map(shown).collect();
+                format!("`[{}]`", items.join(", "))
+            }
+            toml::Value::Integer(_) | toml::Value::String(_) => format!("`{}`", shown(value)),
+            other => format!("{} {}", article(other.type_str()), other.type_str()),
+        };
+        format!("`warrant_lint.pointer_widths` {problem}; found {found}")
     })
 }
 
@@ -1454,6 +1495,48 @@ mod tests {
                     .to_owned()
             )
         );
+    }
+
+    /// `pointer_widths` (#72), read as the lint reads it.
+    #[test]
+    fn the_pointer_widths_from_dylint_toml() {
+        let read = settings("[warrant_lint]\npointer_widths = [64, 32]\n")
+            .unwrap()
+            .pointer_widths
+            .unwrap();
+        assert_eq!(read, PointerWidths::list(&[32, 64]));
+        assert_eq!(read.written(), "[64, 32]");
+        assert_eq!(settings("").unwrap().pointer_widths, None);
+        for (text, error) in [
+            (
+                "32",
+                "must be a list of the pointer widths, in bits, of the machines the \
+                    project's `deterministic` code must give the same results on, from 16, 32 \
+                    and 64; found `32`",
+            ),
+            (
+                "[]",
+                "lists no width; list the pointer widths of the machines that must agree, \
+                    or leave it unset for the width of the target being checked; found `[]`",
+            ),
+            (
+                "[32, 128]",
+                "lists `128`, which is not a pointer width: 16, 32 or 64; found \
+                           `[32, 128]`",
+            ),
+            ("[32, 32]", "lists `32` more than once; found `[32, 32]`"),
+            (
+                "[\"32\"]",
+                "must list widths as integers, from 16, 32 and 64; found a string in \
+                          the list; found `[\"32\"]`",
+            ),
+        ] {
+            assert_eq!(
+                settings(&format!("[warrant_lint]\npointer_widths = {text}\n")),
+                Err(format!("`warrant_lint.pointer_widths` {error}")),
+                "{text}"
+            );
+        }
     }
 
     /// The project's entries, read as the lint reads them: what it rejects

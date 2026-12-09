@@ -107,6 +107,7 @@ use rustc_session::Session;
 
 use rustc_span::{DesugaringKind, ExpnKind, MacroKind, Span};
 use warrant_core::implicit::{ImplicitPanics, PanicKind};
+use warrant_core::widths::{self, PointerWidths};
 use warrant_core::{Claims, Effect, Entry, Property};
 
 use crate::config::{Config, Divisor, Origin};
@@ -301,9 +302,15 @@ declare_lint! {
     /// from a `HashMap`, then sorting), write `assert(deterministic)`: the
     /// body is not checked by this lint, its effects still are.
     ///
+    /// With more than one pointer width listed in `dylint.toml`
+    /// (`pointer_widths = [32, 64]`, #72), an `as` cast whose result
+    /// differs between them is reported too: `hash as usize` keeps the low
+    /// 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one.
+    ///
     /// Not checked: built-in arithmetic on floats, which is not a call;
-    /// `usize`'s width; `unsafe` code; `Drop` impls; impls in other crates
-    /// of traits the table says are `deterministic`.
+    /// other values that depend on `usize`'s width (`usize::MAX`,
+    /// `size_of`, overflow); `unsafe` code; `Drop` impls; impls in other
+    /// crates of traits the table says are `deterministic`.
     ///
     /// ### Example
     ///
@@ -924,7 +931,16 @@ impl Warrant {
         let call = call_of(cx, expr, caller);
         let coercion = unsize_coercion(cx, expr);
         let derefs = overloaded_derefs(cx, expr);
-        if call.is_none() && coercion.is_none() && derefs.is_empty() {
+        let cast = match expr.kind {
+            ExprKind::Cast(inner, _) => self
+                .config
+                .pointer_widths
+                .as_ref()
+                .filter(|widths| widths.checks_casts())
+                .map(|widths| (inner, widths)),
+            _ => None,
+        };
+        if call.is_none() && coercion.is_none() && derefs.is_empty() && cast.is_none() {
             return;
         }
         let owned;
@@ -963,6 +979,9 @@ impl Warrant {
         }
         if !derefs.is_empty() {
             self.check_derefs(cx, &site, &derefs);
+        }
+        if let Some((inner, widths)) = cast {
+            check_cast(cx, &site, expr, inner, widths);
         }
     }
 
@@ -6182,6 +6201,241 @@ fn check_deterministic(
     );
 }
 
+/// Reports `expr`, an `as` cast of `inner`, made where `deterministic` is
+/// checked, if its result can differ between the pointer widths `widths`
+/// lists (#72; the rule is `warrant_core::widths`): to `usize` or `isize`
+/// from a type that does not fit it at the narrowest width, from them (or
+/// an address) to a type narrower than the widest, and between them. A
+/// cast of a constant that fits the target type at every width is not
+/// reported. Code evaluated at compile time (an inline `const { }` block,
+/// an array length) is not a function body, and is not read (#24).
+fn check_cast<'tcx>(
+    cx: &LateContext<'tcx>,
+    site: &Site<'_>,
+    expr: &'tcx Expr<'tcx>,
+    inner: &'tcx Expr<'tcx>,
+    widths: &PointerWidths,
+) {
+    let claims = site.caller_claims;
+    if !claims.is_deterministic() || claims.is_asserted(Property::Deterministic) {
+        return;
+    }
+    let tcx = cx.tcx;
+    let owner = tcx.hir_enclosing_body_owner(expr.hir_id);
+    if !tcx.def_kind(owner).is_fn_like() {
+        return;
+    }
+    let typeck = cx.typeck_results();
+    let Some(to) = int_type(typeck.expr_ty(expr)) else {
+        return;
+    };
+    let Some(from) = cast_source(typeck.expr_ty_adjusted(inner)) else {
+        return;
+    };
+    let Some(differs) = widths.cast(from, to) else {
+        return;
+    };
+    if fits_every_width(cx, &eval::Evaluator::new(cx), inner, to, widths, 0) {
+        return;
+    }
+    let snippet = |span: Span| {
+        (!span.from_expansion())
+            .then(|| cx.sess().source_map().span_to_snippet(span).ok())
+            .flatten()
+            .filter(|text| text.len() <= 60 && !text.contains('\n'))
+    };
+    let to_name = to.name();
+    let how = &differs.how;
+    let does = match snippet(expr.span) {
+        Some(text) => format!("casts `{text}`, which {how}"),
+        None => format!("casts to `{to_name}` with `as`, which {how}"),
+    };
+    let operand = snippet(inner.span)
+        .map_or_else(|| "..".to_owned(), |text| without_parens(&text).to_owned());
+    let try_from = format!("`{to_name}::try_from({operand})`");
+    // Whether the value is cut to the narrowest width, rather than read
+    // with the other sign.
+    let truncated = match from {
+        widths::Source::Int(widths::Int {
+            bits: Some(bits), ..
+        }) => bits > differs.narrow,
+        widths::Source::Char => 21 > differs.narrow,
+        _ => false,
+    };
+    let help = match (from, differs.into_size) {
+        (widths::Source::Float(bits), _) => format!(
+            "cast to a fixed-width integer first, which saturates at the same bounds on every \
+             target (`{operand} as {}{bits}`), then convert that with `{to_name}::try_from`",
+            if to.signed { 'i' } else { 'u' }
+        ),
+        (_, true) if truncated => format!(
+            "reduce the value before the cast, so that every width listed holds it, as in \
+             `(hash % len as u64) as usize`; or convert it with {try_from}, which returns an \
+             error where it does not fit instead of a value that depends on the width; or keep \
+             it in a fixed-width type"
+        ),
+        (_, true) => format!(
+            "convert it with {try_from}, which returns an error where the value does not fit \
+             instead of changing its sign on some widths; or keep it in a fixed-width type"
+        ),
+        (_, false) => {
+            let signed = matches!(from, widths::Source::Int(widths::Int { signed: true, .. }));
+            format!(
+                "convert it with {try_from}, which returns an error where the value does not \
+                 fit instead of keeping its low bits on wider targets; or widen it first to a \
+                 type of {wide} bits or more (`{operand} as {}{wide}`), which holds it at every \
+                 width listed",
+                if signed { 'i' } else { 'u' },
+                wide = differs.wide
+            )
+        }
+    };
+    let mut context = inherited_context(cx, site);
+    context.notes.push(format!(
+        "`pointer_widths = {widths}` in `dylint.toml` says `deterministic` code gives the same \
+         results on {} targets, and `usize` and `isize` are as wide as a pointer, so a cast to \
+         or from them can depend on the target",
+        widths.phrase()
+    ));
+    let headline_kind = Headline::Breaks(Property::Deterministic);
+    emit(
+        cx,
+        site,
+        WARRANT_DETERMINISTIC,
+        site.span,
+        ClaimDiag {
+            message: headline(site, headline_kind, &does),
+            span_notes: context.span_notes,
+            notes: context.notes,
+            helps: vec![help],
+        },
+        does,
+        Grouping::default(),
+        headline_kind,
+    );
+}
+
+/// `ty` as `warrant_core::widths` names an integer type, if it is one.
+fn int_type(ty: Ty<'_>) -> Option<widths::Int> {
+    match *ty.kind() {
+        ty::Int(int) => Some(widths::Int {
+            bits: int.bit_width().map(|bits| bits as u32),
+            signed: true,
+        }),
+        ty::Uint(uint) => Some(widths::Int {
+            bits: uint.bit_width().map(|bits| bits as u32),
+            signed: false,
+        }),
+        _ => None,
+    }
+}
+
+/// What an `as` cast from a value of type `ty` casts from, if it can be
+/// cast to an integer type: an integer, a `char`, a `bool`, a float, or a
+/// pointer or function, whose address it casts.
+fn cast_source(ty: Ty<'_>) -> Option<widths::Source> {
+    Some(match *ty.kind() {
+        ty::Int(_) | ty::Uint(_) => widths::Source::Int(int_type(ty)?),
+        ty::Char => widths::Source::Char,
+        ty::Bool => widths::Source::Bool,
+        ty::Float(float) => widths::Source::Float(float.bit_width() as u32),
+        ty::RawPtr(..) | ty::FnPtr(..) | ty::FnDef(..) => widths::Source::Address,
+        _ => return None,
+    })
+}
+
+/// Whether the value of `expr` is known to fit integer type `to` at every
+/// width `widths` lists, so that a cast of it to `to` gives the same result
+/// on each (#72), from the expression alone: its type's every value does
+/// (`u16`, a `usize` for a `usize`); it is a constant that does (rustc's
+/// constant evaluation, [`eval::Evaluator`]); it is a cast that keeps every
+/// value (`len as u64` from a `usize`) of an expression that fits; or, on
+/// an unsigned type, `a % b` where `b` fits (or `b - 1` does, for a
+/// constant `b`), the reduction before a cast (`(hash % len as u64) as
+/// usize`), `a & m` where either side fits, and `a / b` or `a >> b` where
+/// `a` fits.
+fn fits_every_width<'tcx>(
+    cx: &LateContext<'tcx>,
+    evaluator: &eval::Evaluator<'_, 'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    to: widths::Int,
+    widths: &PointerWidths,
+    depth: usize,
+) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    let typeck = cx.typeck_results();
+    let ty = typeck.expr_ty_adjusted(expr);
+    if cast_source(ty).is_some_and(|from| widths.keeps_every_value(from, to)) {
+        return true;
+    }
+    let constant = |expr: &'tcx Expr<'tcx>| {
+        evaluator
+            .eval(expr)
+            .and_then(|value| eval::integer_value(&value))
+    };
+    if let Some((negative, magnitude)) = constant(expr) {
+        return widths.fits(negative, magnitude, to);
+    }
+    let fits =
+        |expr: &'tcx Expr<'tcx>| fits_every_width(cx, evaluator, expr, to, widths, depth + 1);
+    let unsigned = matches!(ty.kind(), ty::Uint(_));
+    match expr.kind {
+        ExprKind::Cast(inner, _) => {
+            cast_source(typeck.expr_ty_adjusted(inner)).is_some_and(|from| {
+                int_type(ty).is_some_and(|ty| widths.keeps_every_value(from, ty))
+            }) && fits(inner)
+        }
+        ExprKind::Binary(op, left, right) if unsigned && !typeck.is_method_call(expr) => {
+            match op.node {
+                BinOpKind::Rem => match constant(right) {
+                    Some((false, divisor)) if divisor > 0 => widths.fits(false, divisor - 1, to),
+                    Some(_) => false,
+                    None => fits(right),
+                },
+                BinOpKind::BitAnd => fits(left) || fits(right),
+                BinOpKind::Div | BinOpKind::Shr => fits(left),
+                _ => false,
+            }
+        }
+        ExprKind::Block(block, None) if block.stmts.is_empty() => {
+            block.expr.is_some_and(|inner| fits(inner))
+        }
+        // `u64::from(small)`, `small.into()`: std's integer conversions
+        // keep every value.
+        ExprKind::Call(_, [arg]) | ExprKind::MethodCall(_, arg, [], _)
+            if !evaluator.unfollowed_call(expr) =>
+        {
+            fits(arg)
+        }
+        _ => false,
+    }
+}
+
+/// `text` without the parentheses around all of it, if it has them:
+/// `(a / 3)` is `a / 3`, `(a) + (b)` is itself.
+fn without_parens(text: &str) -> &str {
+    let Some(inner) = text
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return text;
+    };
+    let mut depth = 0_i32;
+    for c in inner.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return text;
+        }
+    }
+    if depth == 0 { inner } else { text }
+}
+
 /// What every diagnostic about one call says about where the claims involved
 /// came from.
 #[derive(Clone, Default)]
@@ -7805,6 +8059,13 @@ mod tests {
         Test::example(NAME, "implicit_wrap_pass")
             .dylint_toml(include_str!("../ui/implicit_wrap_pass.dylint.toml"))
             .rustc_flags(["-C", "overflow-checks=off"])
+            .run();
+        // Casts whose result depends on the pointer width (#72).
+        Test::example(NAME, "det_width_pass")
+            .dylint_toml(include_str!("../ui/det_width_pass.dylint.toml"))
+            .run();
+        Test::example(NAME, "det_width_fail")
+            .dylint_toml(include_str!("../ui/det_width_fail.dylint.toml"))
             .run();
     }
 }

@@ -40,6 +40,7 @@ pub mod risk;
 pub mod since;
 mod snapshot;
 mod table;
+pub mod widths;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -52,6 +53,7 @@ pub use snapshot::{
     SNAPSHOT_VERSION, Snapshot, SnapshotFile, SnapshotLine, parse_snapshot_line,
 };
 pub use table::{Entry, EntryError, EntryErrorKind, Found, Pattern, PatternError, Table};
+pub use widths::PointerWidths;
 
 /// Something a function does besides returning a value.
 ///

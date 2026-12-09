@@ -109,6 +109,7 @@ const HEADER: &str = "\
 trusted, not listed: warrant-lint, and its built-in claims table for the standard library
 assumed: the snapshot files are what warrant-lint computes, from a run that passed (`cargo warrant check`)
 implicit panics: none charged (`implicit_panics` unset): `pure`, or an effects bound without `may_panic`, rules out explicit panics only
+pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked
 ";
 
 /// The map of the working tree and of a revision, each read with its own
@@ -183,6 +184,7 @@ asserted, `table`: the claims are a dylint.toml entry's, and nothing checks the 
 trusted, not listed: warrant-lint, and its built-in claims table for the standard library, with the implicit panics `implicit_panics` selects
 assumed: the snapshot files are what warrant-lint computes, from a run that passed (`cargo warrant check`)
 implicit panics charged as `may_panic`: `calls`, `bounds`, `division` (`implicit_panics = \"charge\"`): `pure`, or an effects bound without `may_panic`, rules those out too; not charged: `overflow`
+pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked
 
 4 claim items on 3 lines in 1 file: 1 proven, 3 not
   silenced: 1

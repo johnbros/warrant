@@ -163,6 +163,16 @@ path = "ui/implicit_const_pass.rs"
 name = "implicit_const_fail"
 path = "ui/implicit_const_fail.rs"
 
+# Run with `ui/det_width_*.dylint.toml`, which list the pointer widths
+# `deterministic` covers: casts that differ between them (#72).
+[[example]]
+name = "det_width_pass"
+path = "ui/det_width_pass.rs"
+
+[[example]]
+name = "det_width_fail"
+path = "ui/det_width_fail.rs"
+
 [dependencies]
 dylint_linting = "6.0"
 # Same major version as `dylint_linting`, whose config API returns `toml::Value`.

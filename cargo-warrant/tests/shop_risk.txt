@@ -1,6 +1,7 @@
 trusted, not listed: warrant-lint, and its built-in claims table for the standard library
 assumed: the snapshot files are what warrant-lint computes, from a run that passed (`cargo warrant check`)
 implicit panics: none charged (`implicit_panics` unset): `pure`, or an effects bound without `may_panic`, rules out explicit panics only
+pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked
 
 110 claim items on 74 lines in 3 files: 85 proven, 25 not
   silenced: 11
