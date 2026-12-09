@@ -227,9 +227,7 @@ LL |     std::collections::HashMap::new()
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
-           [warrant_lint.claims]
-           "std::collections::HashMap::new" = "..."
+   = help: the built-in table leaves `std::collections::HashMap::new` out on purpose, so its claims stay unknown: it seeds the map's hasher from per-process randomness, so its iteration order differs between runs: no claim fits (no random value reaches the caller, so it is not `random`, but it is not `pure` either); use a `BTreeMap`, or `HashMap::with_hasher` with a hasher that has fixed keys
    = help: otherwise, if `builds_a_hash_map` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `builds_two_hash_maps` is declared `pure` but calls `std::collections::HashMap::new`, which has no `#[warrant]` claim or table entry
@@ -239,12 +237,7 @@ LL |     let a: std::collections::HashMap<u32, u32> = std::collections::HashMap:
    |                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
-           [warrant_lint.claims]
-           "std::collections::HashMap::new" = "..."
-   = help: `builds_two_hash_maps` also calls `std::collections::HashMap::with_capacity` with no claims; if one claim fits all of them, one entry covers everything under `std::collections::HashMap`:
-           [warrant_lint.claims]
-           "std::collections::HashMap::*" = "..."
+   = help: the built-in table leaves `std::collections::HashMap::new` out on purpose, so its claims stay unknown: it seeds the map's hasher from per-process randomness, so its iteration order differs between runs: no claim fits (no random value reaches the caller, so it is not `random`, but it is not `pure` either); use a `BTreeMap`, or `HashMap::with_hasher` with a hasher that has fixed keys
    = help: otherwise, if `builds_two_hash_maps` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `builds_two_hash_maps` is declared `pure` but calls `std::collections::HashMap::with_capacity`, which has no `#[warrant]` claim or table entry
@@ -254,9 +247,7 @@ LL |     let b: std::collections::HashMap<u32, u32> = std::collections::HashMap:
    |                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
-           [warrant_lint.claims]
-           "std::collections::HashMap::with_capacity" = "..."
+   = help: the built-in table leaves `std::collections::HashMap::with_capacity` out on purpose, so its claims stay unknown: it seeds the map's hasher from per-process randomness, so its iteration order differs between runs: no claim fits (no random value reaches the caller, so it is not `random`, but it is not `pure` either); use a `BTreeMap`, or `HashMap::with_hasher` with a hasher that has fixed keys
    = help: otherwise, if `builds_two_hash_maps` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `type_of_a_pipe` is declared `pure` but calls `std::any::Any::type_id`, which has no `#[warrant]` claim or table entry
@@ -282,9 +273,7 @@ LL |     hasher.finish()
    = note: the claims on `std::hash::DefaultHasher::finish` come from the built-in table: `"std::hash::DefaultHasher::finish" = "pure"`
    = note: `std::hash::DefaultHasher::finish` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::hash::DefaultHasher::finish` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::hash::DefaultHasher::finish" = "deterministic, pure"
+   = help: the built-in table leaves `std::hash::DefaultHasher::finish` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
    = help: if `hashes` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
    = note: `#[deny(warrant_deterministic)]` on by default
 

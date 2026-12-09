@@ -102,9 +102,7 @@ LL |     for value in counts.values() {
    = note: the claims on `std::collections::HashMap::values` come from the built-in table: `"std::collections::HashMap::values" = "pure"`
    = note: `std::collections::HashMap::values` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::collections::HashMap::values` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::HashMap::values" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::HashMap::values` without `deterministic` on purpose: it shows the map's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeMap`, sort the keys before relying on their order, or look entries up with `get`
    = help: if `total` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
    = note: `#[deny(warrant_deterministic)]` on by default
 

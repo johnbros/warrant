@@ -125,9 +125,7 @@ error: `builds_a_hash_map` is declared `pure` but calls `std::collections::HashM
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-  = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
-          [warrant_lint.claims]
-          "std::collections::HashMap::new" = "..."
+  = help: the built-in table leaves `std::collections::HashMap::new` out on purpose, so its claims stay unknown: it seeds the map's hasher from per-process randomness, so its iteration order differs between runs: no claim fits (no random value reaches the caller, so it is not `random`, but it is not `pure` either); use a `BTreeMap`, or `HashMap::with_hasher` with a hasher that has fixed keys
   = help: otherwise, if `builds_a_hash_map` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 ```
 
@@ -135,7 +133,7 @@ error: `builds_a_hash_map` is declared `pure` but calls `std::collections::HashM
 warning: `reader` calls `ext::undeclared`, which has no `#[warrant]` claim, so the claim `effects(db_read)` on `reader` is not fully checked
 ```
 
-The advice comes in order: first give the callee a claim (an attribute, or a `dylint.toml` entry with the exact key), and only if the caller really can't keep its claim, weaken it, with one way out per unverified claim in one sentence. When a function calls the same unknown callee more than once, each call is reported, but only the first explains; the others point back to it. When several unknown callees in one function share a parent path (`ext::Hasher::new`, `ext::Hasher::update`), the first report also shows the prefix entry that covers them all (`"ext::Hasher::*" = "..."`).
+The advice comes in order: first give the callee a claim (an attribute, or a `dylint.toml` entry with the exact key, which the help writes out), and only if the caller really can't keep its claim, weaken it, with one way out per unverified claim in one sentence. Where the built-in table decided on purpose, as for `HashMap::new` above or a `HashMap`'s iteration order under `deterministic` (`HashMap::values`), the help gives the table's reason and the alternative (a `BTreeMap`, sorting the keys, `get`) instead of the `dylint.toml` line, which would override the decision rather than fill a gap (#71); the reasons are in `[warrant_lint.withheld]` at the end of [`std.toml`](warrant-lint/std.toml). When a function calls the same unknown callee more than once, each call is reported, but only the first explains; the others point back to it. When several unknown callees in one function share a parent path (`ext::Hasher::new`, `ext::Hasher::update`), the first report also shows the prefix entry that covers them all (`"ext::Hasher::*" = "..."`).
 
 Calls in one macro call that break a claim the same way are reported once, at the macro call, with a note naming the other callees: `writeln!(std::io::stderr(), ..)` in a `pure` function calls both `stderr` and `Stderr::write_fmt`, and is one `console` error, not two. Unknown callees are not merged this way, since each needs its own claim.
 

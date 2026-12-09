@@ -206,9 +206,7 @@ LL |     write!(w, "{seen:?}")
    = note: `std::collections::HashSet<u32>` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt` has `pure` from the table, under `std::collections::HashSet::fmt`
    = note: the claims on `std::collections::HashSet::fmt` come from the built-in table: `"std::collections::HashSet::fmt" = "pure"`
    = note: `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::collections::HashSet::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::HashSet::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::HashSet::fmt` without `deterministic` on purpose: it shows the set's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeSet`, sort the items before relying on their order, or test membership with `contains`
    = help: if `render` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
    = note: `#[deny(warrant_deterministic)]` on by default
 

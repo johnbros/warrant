@@ -2035,6 +2035,7 @@ impl Warrant {
                 exceeds_default: None,
                 hand_written_entry: None,
                 unlisted_stream: None,
+                withheld: None,
             };
         }
         if let Some((claims, default)) = self.declared(cx, def_id) {
@@ -2047,6 +2048,7 @@ impl Warrant {
                 exceeds_default: None,
                 hand_written_entry: None,
                 unlisted_stream: None,
+                withheld: None,
             };
         }
         // Local code is annotated, not tabled, except a function a macro
@@ -2063,6 +2065,7 @@ impl Warrant {
                 exceeds_default: None,
                 hand_written_entry,
                 unlisted_stream: None,
+                withheld: None,
             };
         }
         // A local impl without a claim that does more than the table's
@@ -2087,6 +2090,7 @@ impl Warrant {
                     exceeds_default: None,
                     hand_written_entry: None,
                     unlisted_stream: None,
+                    withheld: None,
                 },
                 None => Callee {
                     def_id: impl_fn,
@@ -2097,6 +2101,7 @@ impl Warrant {
                     exceeds_default: Some((Box::new(default.trait_fn.clone()), default.may_keep())),
                     hand_written_entry: None,
                     unlisted_stream: None,
+                    withheld: None,
                 },
             };
         }
@@ -2141,9 +2146,17 @@ impl Warrant {
                     exceeds_default: None,
                     hand_written_entry: None,
                     unlisted_stream: found.entries.first().copied(),
+                    withheld: None,
                 };
             }
             let key = if found.typed { &typed } else { &path };
+            // A reason the built-in table gives for its own entries, not
+            // for one the project wrote.
+            let withheld = key
+                .as_deref()
+                .filter(|_| found.entries.iter().any(|e| e.source != Origin::DylintToml))
+                .and_then(|key| self.config.withheld(key))
+                .map(|(reason, _)| reason);
             return Callee {
                 def_id,
                 name: key.clone().unwrap_or_default(),
@@ -2153,17 +2166,27 @@ impl Warrant {
                 exceeds_default: None,
                 hand_written_entry: None,
                 unlisted_stream: None,
+                withheld,
             };
         }
+        let name = path.clone().unwrap_or_else(|| fn_name(tcx, def_id));
+        let keys: Vec<String> = [path, typed].into_iter().flatten().collect();
+        // Left out on purpose: only an exact reason counts, since a prefix's
+        // is about the methods the table lists under it.
+        let withheld = keys.iter().find_map(|key| match self.config.withheld(key) {
+            Some((reason, true)) => Some(reason),
+            _ => None,
+        });
         Callee {
             def_id,
-            name: path.clone().unwrap_or_else(|| fn_name(tcx, def_id)),
+            name,
             claims: None,
-            keys: [path, typed].into_iter().flatten().collect(),
+            keys,
             impl_fn,
             exceeds_default: None,
             hand_written_entry: None,
             unlisted_stream: None,
+            withheld,
         }
     }
 
@@ -2503,7 +2526,18 @@ impl Warrant {
                                 continue;
                             }
                             let note = table_note(&key, &typed.entries);
-                            (Some(claims), ReachedKind::Table { key }, Some(note))
+                            let withheld = typed
+                                .entries
+                                .iter()
+                                .any(|entry| entry.source != Origin::DylintToml)
+                                .then(|| self.config.withheld(&key))
+                                .flatten()
+                                .map(|(reason, _)| reason.to_owned());
+                            (
+                                Some(claims),
+                                ReachedKind::Table { key, withheld },
+                                Some(note),
+                            )
                         }
                         _ if is_io_trait(tcx, tcx.parent(trait_fn))
                             && !is_stream_wrapper(tcx, impl_id) =>
@@ -3014,6 +3048,7 @@ impl Warrant {
                 exceeds_default: None,
                 hand_written_entry: None,
                 unlisted_stream: None,
+                withheld: None,
             };
             self.check_callee(cx, &site, &callee, None);
         }
@@ -3134,6 +3169,7 @@ impl Warrant {
                                     exceeds_default: None,
                                     hand_written_entry: None,
                                     unlisted_stream: None,
+                                    withheld: None,
                                 }),
                                 reached: None,
                             });
@@ -4960,6 +4996,11 @@ struct Callee<'a> {
     /// crate that has no table entry and wraps no other stream: the trait
     /// method's entry, which describes it apart from the stream.
     unlisted_stream: Option<&'a Entry<Origin>>,
+    /// The built-in table's reason for leaving out on purpose what the
+    /// diagnostic would otherwise offer a `dylint.toml` line for (#71): for
+    /// a callee with a table entry, the `deterministic` it lacks; for one
+    /// with none, the entry itself. See [`Config::withheld`].
+    withheld: Option<&'a str>,
 }
 
 /// Where a callee's claims come from.
@@ -5128,7 +5169,12 @@ enum ReachedKind {
     Quiet { why: Option<String>, may: bool },
     /// None: it is in another crate, and the table has entries for its type
     /// under this key (`std::fs::File::read`), combined with the trait's.
-    Table { key: String },
+    /// `withheld` is the built-in table's reason for leaving out the
+    /// `deterministic` it lacks on purpose, if it gives one (#71).
+    Table {
+        key: String,
+        withheld: Option<String>,
+    },
     /// None: it is an I/O impl in another crate that is not a wrapper, and
     /// the table has no entry for its type under this key, so what it does
     /// with the stream is unknown.
@@ -5357,7 +5403,13 @@ fn check_reached(
             .iter()
             .map(|reached| {
                 let name = &reached.name;
-                if let ReachedKind::Table { key } = &reached.kind {
+                if let ReachedKind::Table {
+                    key,
+                    withheld: Some(reason),
+                } = &reached.kind
+                {
+                    withheld_help(key, reason)
+                } else if let ReachedKind::Table { key, .. } = &reached.kind {
                     let mut claims = reached.claims.clone().unwrap_or_default();
                     claims.properties.insert(Property::Deterministic);
                     format!(
@@ -5505,7 +5557,7 @@ fn reached_has(cx: &LateContext<'_>, reached: &Reached) -> String {
             format!("has `{claims}` from a default, with no `#[warrant]` of its own")
         }
         (Some(claims), ReachedKind::Declared) => format!("declares `{claims}`"),
-        (Some(claims), ReachedKind::Table { key }) => {
+        (Some(claims), ReachedKind::Table { key, .. }) => {
             format!("has `{claims}` from the table, under `{key}`")
         }
         (Some(claims), ReachedKind::Quiet { why: Some(why), .. }) => {
@@ -5675,6 +5727,14 @@ fn strict_property(bound: &Claims, effects: &[Effect]) -> Option<Property> {
     }
 }
 
+/// The help for a callee the built-in table leaves without `deterministic`
+/// on purpose, for `reason` (#71): the reason and what to do instead, and no
+/// `dylint.toml` line, which would override a decision rather than fill a
+/// gap.
+fn withheld_help(name: &str, reason: &str) -> String {
+    format!("the built-in table leaves `{name}` without `deterministic` on purpose: {reason}")
+}
+
 /// Reports a call, made from a `deterministic` function, to a callee that
 /// is not `deterministic`. The rule itself lives in `warrant-core`.
 fn check_deterministic(
@@ -5696,6 +5756,9 @@ fn check_deterministic(
     }
     let mut helps = Vec::new();
     match &callee.claims {
+        Some((_, Source::Table(_))) if callee.withheld.is_some() => {
+            helps.push(withheld_help(name, callee.withheld.unwrap_or_default()));
+        }
         Some((_, Source::Table(entries))) => {
             // The matched entry is cited above; an exact entry for this one
             // function overrides it, whichever layer it came from. It is
@@ -6075,6 +6138,21 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
             ),
             format!("add a `#[warrant(...)]` claim to `{impl_name}`"),
             named(&impl_name, None),
+        )
+    } else if let Some(reason) = callee.withheld {
+        // Left out of the built-in table on purpose (#71): a line would
+        // override that decision, so the help says why, and no key is
+        // suggested for its repeats either.
+        (
+            format!(
+                "{} `{name}`, which has no `#[warrant]` claim or table entry",
+                site.calls
+            ),
+            format!(
+                "the built-in table leaves `{name}` out on purpose, so its claims stay unknown: \
+                 {reason}"
+            ),
+            named(name, None),
         )
     } else {
         let mut help = if paths::is_std(cx.tcx, callee.def_id) {

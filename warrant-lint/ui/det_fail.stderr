@@ -7,9 +7,7 @@ LL |     for (_, score) in scores {
    = note: the claims on `std::collections::HashMap::into_iter` come from the built-in table: `"std::collections::HashMap::into_iter" = "pure"`
    = note: `std::collections::HashMap::into_iter` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::collections::HashMap::into_iter` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::HashMap::into_iter" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::HashMap::into_iter` without `deterministic` on purpose: it shows the map's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeMap`, sort the keys before relying on their order, or look entries up with `get`
    = help: if `sum_scores` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
    = note: `#[deny(warrant_deterministic)]` on by default
 
@@ -22,9 +20,7 @@ LL |     scores.values().next().copied()
    = note: the claims on `std::collections::HashMap::values` come from the built-in table: `"std::collections::HashMap::values" = "pure"`
    = note: `std::collections::HashMap::values` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::collections::HashMap::values` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::HashMap::values" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::HashMap::values` without `deterministic` on purpose: it shows the map's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeMap`, sort the keys before relying on their order, or look entries up with `get`
    = help: if `first_score` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `read_tick` is declared `deterministic` but calls `std::sync::atomic::Atomic::load`, which is not
@@ -36,9 +32,7 @@ LL |     tick.load(Ordering::Relaxed)
    = note: the claims on `std::sync::atomic::Atomic::load` come from the built-in table: `"std::sync::atomic::*" = "pure"`
    = note: `std::sync::atomic::Atomic::load` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::sync::atomic::Atomic::load` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::sync::atomic::Atomic::load" = "deterministic, pure"
+   = help: the built-in table leaves `std::sync::atomic::Atomic::load` without `deterministic` on purpose: what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)
    = help: if `read_tick` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `step` is declared `deterministic` but calls `halve`, which is not
@@ -180,9 +174,7 @@ LL |     (x * 2.0).sin()
    = note: the claims on `f64::sin` come from the built-in table: `"f64::*" = "pure"`
    = note: `f64::sin` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `f64::sin` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "f64::sin" = "deterministic, pure"
+   = help: the built-in table leaves `f64::sin` without `deterministic` on purpose: std says its precision "varies by platform, Rust version, and can even differ within the same execution"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`
    = help: if `wobble` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `float_family` is declared `deterministic` but calls `f64::max`, which is not
@@ -194,9 +186,7 @@ LL |     x.powi(2).to_degrees().max(0.0)
    = note: the claims on `f64::max` come from the built-in table: `"f64::*" = "pure"`
    = note: `f64::max` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `f64::max` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "f64::max" = "deterministic, pure"
+   = help: the built-in table leaves `f64::max` without `deterministic` on purpose: given `0.0` and `-0.0`, std says "either input may be returned non-deterministically"; compare with `<` instead, or use `maximum`/`minimum`
    = help: if `float_family` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `float_family` is declared `deterministic` but calls `f64::to_degrees`, which is not
@@ -208,9 +198,7 @@ LL |     x.powi(2).to_degrees().max(0.0)
    = note: the claims on `f64::to_degrees` come from the built-in table: `"f64::*" = "pure"`
    = note: `f64::to_degrees` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `f64::to_degrees` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "f64::to_degrees" = "deterministic, pure"
+   = help: the built-in table leaves `f64::to_degrees` without `deterministic` on purpose: std says its precision "varies by platform, Rust version, and can even differ within the same execution"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`
    = help: if `float_family` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `float_family` is declared `deterministic` but calls `f64::powi`, which is not
@@ -222,9 +210,7 @@ LL |     x.powi(2).to_degrees().max(0.0)
    = note: the claims on `f64::powi` come from the built-in table: `"f64::*" = "pure"`
    = note: `f64::powi` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `f64::powi` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "f64::powi" = "deterministic, pure"
+   = help: the built-in table leaves `f64::powi` without `deterministic` on purpose: std says its precision "varies by platform, Rust version, and can even differ within the same execution"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`
    = help: if `float_family` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `float_to_owned` is declared `deterministic` but calls `f64::to_owned`, which is not
@@ -250,9 +236,7 @@ LL |     scores.retain(|_, score| *score > 0);
    = note: the claims on `std::collections::HashMap::retain` come from the built-in table: `"std::collections::HashMap::retain" = "pure"`
    = note: `std::collections::HashMap::retain` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::collections::HashMap::retain` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::HashMap::retain" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::HashMap::retain` without `deterministic` on purpose: it shows the map's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeMap`, sort the keys before relying on their order, or look entries up with `get`
    = help: if `prune` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `prune` is declared `deterministic` but calls `std::collections::HashMap::drain`, which is not
@@ -264,9 +248,7 @@ LL |     let drained = scores.drain().count();
    = note: the claims on `std::collections::HashMap::drain` come from the built-in table: `"std::collections::HashMap::drain" = "pure"`
    = note: `std::collections::HashMap::drain` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::collections::HashMap::drain` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::HashMap::drain" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::HashMap::drain` without `deterministic` on purpose: it shows the map's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeMap`, sort the keys before relying on their order, or look entries up with `get`
    = help: if `prune` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `prune` is declared `deterministic` but calls `std::collections::HashSet::union`, which is not
@@ -278,9 +260,7 @@ LL |     drained + a.union(b).count()
    = note: the claims on `std::collections::HashSet::union` come from the built-in table: `"std::collections::HashSet::union" = "pure"`
    = note: `std::collections::HashSet::union` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::collections::HashSet::union` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::HashSet::union" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::HashSet::union` without `deterministic` on purpose: it shows the set's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeSet`, sort the items before relying on their order, or test membership with `contains`
    = help: if `prune` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `sharing` is declared `deterministic` but calls `std::sync::Arc::strong_count`, which is not
@@ -292,9 +272,7 @@ LL |     Arc::strong_count(shared) + cell.as_ptr() as usize
    = note: the claims on `std::sync::Arc::strong_count` come from the built-in table: `"std::sync::Arc::strong_count" = "pure"`
    = note: `std::sync::Arc::strong_count` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::sync::Arc::strong_count` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::sync::Arc::strong_count" = "deterministic, pure"
+   = help: the built-in table leaves `std::sync::Arc::strong_count` without `deterministic` on purpose: what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)
    = help: if `sharing` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `sharing` is declared `deterministic` but calls `std::cell::Cell::as_ptr`, which is not
@@ -306,9 +284,7 @@ LL |     Arc::strong_count(shared) + cell.as_ptr() as usize
    = note: the claims on `std::cell::Cell::as_ptr` come from the built-in table: `"std::cell::Cell::as_ptr" = "pure"`
    = note: `std::cell::Cell::as_ptr` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::cell::Cell::as_ptr` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::cell::Cell::as_ptr" = "deterministic, pure"
+   = help: the built-in table leaves `std::cell::Cell::as_ptr` without `deterministic` on purpose: it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id
    = help: if `sharing` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `core::fmt::rt::Argument::new_pointer`, which is not
@@ -321,9 +297,7 @@ LL |     let name = format!("{id} {:p} {:p} {:?}", dir, &id, dir);
    = note: `core::fmt::rt::Argument::new_pointer` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
    = note: this macro call also calls `core::fmt::rt::Argument::new_pointer`, which is not `deterministic` either
-   = help: if `core::fmt::rt::Argument::new_pointer` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "core::fmt::rt::Argument::new_pointer" = "deterministic, pure"
+   = help: the built-in table leaves `core::fmt::rt::Argument::new_pointer` without `deterministic` on purpose: `{:p}` prints an address, which differs between runs; print something the program assigns instead
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::path::Path as std::fmt::Debug>::fmt`, which is not
@@ -335,9 +309,7 @@ LL |     let name = format!("{id} {:p} {:p} {:?}", dir, &id, dir);
    = note: `std::path::Path` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::path::Path as std::fmt::Debug>::fmt` has `pure` from the table, under `std::path::Path::fmt`
    = note: the claims on `std::path::Path::fmt` come from the built-in table: `"std::path::Path::fmt" = "pure"`
    = note: `<std::path::Path as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::path::Path::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::path::Path::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::path::Path::fmt` without `deterministic` on purpose: paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `std::path::Path::join`, which is not
@@ -349,9 +321,7 @@ LL |     let full = dir.join(&name);
    = note: the claims on `std::path::Path::join` come from the built-in table: `"std::path::Path::join" = "pure"`
    = note: `std::path::Path::join` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::path::Path::join` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::path::Path::join" = "deterministic, pure"
+   = help: the built-in table leaves `std::path::Path::join` without `deterministic` on purpose: paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `std::path::Path::components`, which is not
@@ -363,9 +333,7 @@ LL |         full.components().count() + std::mem::size_of::<usize>(),
    = note: the claims on `std::path::Path::components` come from the built-in table: `"std::path::Path::components" = "pure"`
    = note: `std::path::Path::components` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::path::Path::components` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::path::Path::components" = "deterministic, pure"
+   = help: the built-in table leaves `std::path::Path::components` without `deterministic` on purpose: paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `std::mem::size_of`, which is not
@@ -377,9 +345,7 @@ LL |         full.components().count() + std::mem::size_of::<usize>(),
    = note: the claims on `std::mem::size_of` come from the built-in table: `"std::mem::size_of" = "pure"`
    = note: `std::mem::size_of` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::mem::size_of` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::mem::size_of" = "deterministic, pure"
+   = help: the built-in table leaves `std::mem::size_of` without `deterministic` on purpose: std says the size of a type is not stable across compilations, and std's own types differ between operating systems; use a constant the program defines
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 warning: `sorted_scores` calls `undeclared`, which has no `#[warrant]` claim, so the claim `assert(deterministic)` on `sorted_scores` is not fully checked
@@ -640,9 +606,7 @@ LL |     let hasher = std::hash::RandomState::new().build_hasher();
    = note: the claims on `std::hash::RandomState::build_hasher` come from the built-in table: `"std::hash::RandomState::build_hasher" = "pure"`
    = note: `std::hash::RandomState::build_hasher` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::hash::RandomState::build_hasher` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::hash::RandomState::build_hasher" = "deterministic, pure"
+   = help: the built-in table leaves `std::hash::RandomState::build_hasher` without `deterministic` on purpose: its keys are random per process, so what it hashes differs between runs; use a `BTreeMap`, or `BuildHasherDefault` with a hasher that has fixed keys
    = help: if `seeded` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `seeded` is declared `deterministic` and `pure` but calls `std::hash::RandomState::new`, which has no `#[warrant]` claim or table entry
@@ -652,9 +616,7 @@ LL |     let hasher = std::hash::RandomState::new().build_hasher();
    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: `deterministic` and `pure` are checked against every call in the body, so a call with unknown claims leaves them unverified
-   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
-           [warrant_lint.claims]
-           "std::hash::RandomState::new" = "..."
+   = help: the built-in table leaves `std::hash::RandomState::new` out on purpose, so its claims stay unknown: its keys are random per process, so what it hashes differs between runs; use a `BTreeMap`, or `BuildHasherDefault` with a hasher that has fixed keys
    = help: otherwise, if `seeded` can't keep these claims, weaken them: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
 
 error: `seeded` is declared `deterministic` but calls `std::hash::DefaultHasher::finish`, which is not
@@ -666,9 +628,7 @@ LL |     hasher.finish() ^ std::hash::RandomState::default().hash_one(value)
    = note: the claims on `std::hash::DefaultHasher::finish` come from the built-in table: `"std::hash::DefaultHasher::finish" = "pure"`
    = note: `std::hash::DefaultHasher::finish` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::hash::DefaultHasher::finish` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::hash::DefaultHasher::finish" = "deterministic, pure"
+   = help: the built-in table leaves `std::hash::DefaultHasher::finish` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
    = help: if `seeded` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `seeded` is declared `deterministic` but calls `std::hash::RandomState::hash_one`, which is not
@@ -680,9 +640,7 @@ LL |     hasher.finish() ^ std::hash::RandomState::default().hash_one(value)
    = note: the claims on `std::hash::RandomState::hash_one` come from the built-in table: `"std::hash::RandomState::hash_one" = "pure"`
    = note: `std::hash::RandomState::hash_one` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::hash::RandomState::hash_one` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::hash::RandomState::hash_one" = "deterministic, pure"
+   = help: the built-in table leaves `std::hash::RandomState::hash_one` without `deterministic` on purpose: its keys are random per process, so what it hashes differs between runs; use a `BTreeMap`, or `BuildHasherDefault` with a hasher that has fixed keys
    = help: if `seeded` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `default_hasher` is declared `deterministic` but calls `std::hash::DefaultHasher::write_u64`, which may call `<std::hash::DefaultHasher as std::hash::Hasher>::finish`, which is not
@@ -694,9 +652,7 @@ LL |     hasher.write_u64(value);
    = note: `std::hash::DefaultHasher` is passed to `std::hash::DefaultHasher::write_u64`, whose claims hold for implementations of `std::hash::Hasher::finish` that keep to the table's; `<std::hash::DefaultHasher as std::hash::Hasher>::finish` has `pure` from the table, under `std::hash::DefaultHasher::finish`
    = note: the claims on `std::hash::DefaultHasher::finish` come from the built-in table: `"std::hash::DefaultHasher::finish" = "pure"`
    = note: `<std::hash::DefaultHasher as std::hash::Hasher>::finish` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::hash::DefaultHasher::finish` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::hash::DefaultHasher::finish" = "deterministic, pure"
+   = help: the built-in table leaves `std::hash::DefaultHasher::finish` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
    = help: if `default_hasher` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `default_hasher` is declared `deterministic` but calls `std::hash::DefaultHasher::finish`, which is not
@@ -708,9 +664,7 @@ LL |     hasher.finish()
    = note: the claims on `std::hash::DefaultHasher::finish` come from the built-in table: `"std::hash::DefaultHasher::finish" = "pure"`
    = note: `std::hash::DefaultHasher::finish` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::hash::DefaultHasher::finish` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::hash::DefaultHasher::finish" = "deterministic, pure"
+   = help: the built-in table leaves `std::hash::DefaultHasher::finish` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
    = help: if `default_hasher` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `unit_interval` is declared `deterministic` but calls `f64::clamp`, which is not
@@ -723,9 +677,7 @@ LL |     x.clamp(0.0, 1.0)
    = note: the claims on `f64::clamp` come from the built-in table: `"f64::clamp" = "effects(may_panic)"`
    = note: `f64::clamp` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `f64::clamp` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "f64::clamp" = "deterministic, effects(may_panic)"
+   = help: the built-in table leaves `f64::clamp` without `deterministic` on purpose: given `0.0` and `-0.0`, std says "either input may be returned non-deterministically"; compare with `<` instead, or use `maximum`/`minimum`
    = help: if `unit_interval` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `pointer::hash`, which is not
@@ -737,9 +689,7 @@ LL |     (value as *const u32).hash(&mut fnv);
    = note: the claims on `pointer::hash` come from the built-in table: `"pointer::hash" = "pure"`
    = note: `pointer::hash` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `pointer::hash` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "pointer::hash" = "deterministic, pure"
+   = help: the built-in table leaves `pointer::hash` without `deterministic` on purpose: it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::ptr::NonNull::hash`, which is not
@@ -751,9 +701,7 @@ LL |     std::ptr::NonNull::from(value).hash(&mut fnv);
    = note: the claims on `std::ptr::NonNull::hash` come from the built-in table: `"std::ptr::NonNull::hash" = "pure"`
    = note: `std::ptr::NonNull::hash` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::ptr::NonNull::hash` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::ptr::NonNull::hash" = "deterministic, pure"
+   = help: the built-in table leaves `std::ptr::NonNull::hash` without `deterministic` on purpose: it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `fn::hash`, which is not
@@ -765,9 +713,7 @@ LL |     f.hash(&mut fnv);
    = note: the claims on `fn::hash` come from the built-in table: `"fn::hash" = "pure"`
    = note: `fn::hash` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `fn::hash` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "fn::hash" = "deterministic, pure"
+   = help: the built-in table leaves `fn::hash` without `deterministic` on purpose: it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::ptr::hash`, which is not
@@ -779,9 +725,7 @@ LL |     std::ptr::hash(value, &mut fnv);
    = note: the claims on `std::ptr::hash` come from the built-in table: `"std::ptr::hash" = "pure"`
    = note: `std::ptr::hash` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::ptr::hash` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::ptr::hash" = "deterministic, pure"
+   = help: the built-in table leaves `std::ptr::hash` without `deterministic` on purpose: it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::any::TypeId::hash`, which is not
@@ -793,9 +737,7 @@ LL |     ty.hash(&mut fnv);
    = note: the claims on `std::any::TypeId::hash` come from the built-in table: `"std::any::TypeId::hash" = "pure"`
    = note: `std::any::TypeId::hash` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::any::TypeId::hash` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::any::TypeId::hash" = "deterministic, pure"
+   = help: the built-in table leaves `std::any::TypeId::hash` without `deterministic` on purpose: it shows how or where the crate was built, or the call stack, which differ between builds and machines; keep it out of results that must be deterministic
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::thread::ThreadId::hash`, which is not
@@ -807,9 +749,7 @@ LL |     thread.hash(&mut fnv);
    = note: the claims on `std::thread::ThreadId::hash` come from the built-in table: `"std::thread::ThreadId::hash" = "pure"`
    = note: `std::thread::ThreadId::hash` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::thread::ThreadId::hash` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::thread::ThreadId::hash" = "deterministic, pure"
+   = help: the built-in table leaves `std::thread::ThreadId::hash` without `deterministic` on purpose: what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::path::Path::hash`, which is not
@@ -821,9 +761,7 @@ LL |     path.hash(&mut fnv);
    = note: the claims on `std::path::Path::hash` come from the built-in table: `"std::path::Path::hash" = "pure"`
    = note: `std::path::Path::hash` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::path::Path::hash` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::path::Path::hash" = "deterministic, pure"
+   = help: the built-in table leaves `std::path::Path::hash` without `deterministic` on purpose: paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `digest`, which may call `<*const u32 as std::hash::Hash>::hash`, which is not
@@ -835,9 +773,7 @@ LL |     digest(&(value as *const u32), &mut Fnv::default())
    = note: `*const u32` is passed to `digest`, whose claims hold for implementations of `std::hash::Hash::hash` that keep to the table's; `<*const u32 as std::hash::Hash>::hash` has `pure` from the table, under `pointer::hash`
    = note: the claims on `pointer::hash` come from the built-in table: `"pointer::hash" = "pure"`
    = note: `<*const u32 as std::hash::Hash>::hash` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `pointer::hash` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "pointer::hash" = "deterministic, pure"
+   = help: the built-in table leaves `pointer::hash` without `deterministic` on purpose: it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: aborting due to 59 previous errors; 2 warnings emitted

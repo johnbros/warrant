@@ -84,6 +84,9 @@
 #     between machines (see Hashing below), paths (their syntax is the OS's)
 #     and
 #     anything with an effect other than `may_panic`.
+#     Each such decision has a reason in `[warrant_lint.withheld]` at the
+#     end of this file (#71), which the lint's help gives instead of the
+#     `dylint.toml` line it offers where the table has no decision.
 #     A trait entry that says `deterministic` holds the project's own impls
 #     of the trait to it, like any claim on a trait entry, and vouches for
 #     every impl in std and other crates; where a std impl is not
@@ -107,6 +110,8 @@
 #     into a `HashMap` are `deterministic` through their trait entries.)
 #   - Ambient reads the vocabulary has no name for:
 #     `std::thread::available_parallelism`, `std::io::Error::last_os_error`.
+# Each has a reason in `[warrant_lint.withheld]`, so the help for a call to
+# one says why and what to use instead, not which line to add (#71).
 
 [warrant_lint.claims]
 
@@ -1941,3 +1946,155 @@
 "std::cell::RefCell::replace_with" = "deterministic, effects(may_panic)"
 "std::cell::RefCell::swap" = "deterministic, effects(may_panic)"
 "std::cell::RefCell::take" = "deterministic, effects(may_panic)"
+
+
+# --- Withheld on purpose (#71) ------------------------------------------------
+# Why the table leaves something out: a key listed without `deterministic`
+# whose result differs between runs or machines, or a key left unlisted so
+# that calls stay unknown (the header's "Deliberately not listed"). A
+# diagnostic that would offer a `dylint.toml` line saying the opposite
+# ("if `HashMap::values` really is deterministic, say so") gives the
+# reason and the alternative instead: the line would override a decision,
+# not fill a gap. Keys are matched as table keys are, an exact key over the
+# longest `prefix::*`; an unlisted key needs an exact one. A prefix covers
+# only what the table decided under it: `f32::*`/`f64::*` stay out, since
+# their `pure` prefix is for methods nobody has read the docs of yet, which
+# keep the line. A unit test checks that every entry without
+# `deterministic` and without an effect has a reason here.
+[warrant_lint.withheld]
+"core::fmt::rt::Argument::new_pointer" = "`{:p}` prints an address, which differs between runs; print something the program assigns instead"
+"std::fmt::Pointer::fmt" = "`{:p}` prints an address, which differs between runs; print something the program assigns instead"
+"fn::*" = "it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id"
+"pointer::*" = "it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id"
+"std::ptr::*" = "it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id"
+"std::task::*" = "it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id"
+"std::cell::Cell::as_ptr" = "it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id"
+"std::cell::RefCell::as_ptr" = "it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id"
+"std::rc::Rc::as_ptr" = "it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id"
+"std::sync::Arc::as_ptr" = "it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id"
+"std::collections::HashMap::*" = "it shows the map's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeMap`, sort the keys before relying on their order, or look entries up with `get`"
+"std::collections::hash_map::*" = "it shows the map's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeMap`, sort the keys before relying on their order, or look entries up with `get`"
+"std::collections::HashSet::*" = "it shows the set's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeSet`, sort the items before relying on their order, or test membership with `contains`"
+"std::collections::hash_set::*" = "it shows the set's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeSet`, sort the items before relying on their order, or test membership with `contains`"
+"std::collections::HashMap::new" = "it seeds the map's hasher from per-process randomness, so its iteration order differs between runs: no claim fits (no random value reaches the caller, so it is not `random`, but it is not `pure` either); use a `BTreeMap`, or `HashMap::with_hasher` with a hasher that has fixed keys"
+"std::collections::HashMap::with_capacity" = "it seeds the map's hasher from per-process randomness, so its iteration order differs between runs: no claim fits (no random value reaches the caller, so it is not `random`, but it is not `pure` either); use a `BTreeMap`, or `HashMap::with_hasher` with a hasher that has fixed keys"
+"std::collections::HashSet::new" = "it seeds the set's hasher from per-process randomness, so its iteration order differs between runs: no claim fits (no random value reaches the caller, so it is not `random`, but it is not `pure` either); use a `BTreeSet`, or `HashSet::with_hasher` with a hasher that has fixed keys"
+"std::collections::HashSet::with_capacity" = "it seeds the set's hasher from per-process randomness, so its iteration order differs between runs: no claim fits (no random value reaches the caller, so it is not `random`, but it is not `pure` either); use a `BTreeSet`, or `HashSet::with_hasher` with a hasher that has fixed keys"
+"std::collections::HashMap::capacity" = "a capacity is whatever the allocation strategy chose, which std may change; use `len`"
+"std::vec::Vec::capacity" = "a capacity is whatever the allocation strategy chose, which std may change; use `len`"
+"std::string::String::capacity" = "a capacity is whatever the allocation strategy chose, which std may change; use `len`"
+"std::hash::RandomState::*" = "its keys are random per process, so what it hashes differs between runs; use a `BTreeMap`, or `BuildHasherDefault` with a hasher that has fixed keys"
+"std::hash::RandomState::new" = "its keys are random per process, so what it hashes differs between runs; use a `BTreeMap`, or `BuildHasherDefault` with a hasher that has fixed keys"
+"std::hash::DefaultHasher::*" = "`finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)"
+"std::sync::*" = "what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)"
+"std::thread::*" = "what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)"
+"std::sync::LazyLock::*" = "forcing it runs an initialiser the lint can't see (and, for a `LazyLock`, races other threads for it); compute the value in a function with a claim of its own and pass it in"
+"std::cell::LazyCell::*" = "forcing it runs an initialiser the lint can't see (and, for a `LazyLock`, races other threads for it); compute the value in a function with a claim of its own and pass it in"
+"std::thread::LocalKey::*" = "it reaches this thread's own copy of a thread-local, which other code on the thread may have changed; pass the value in"
+"std::thread::available_parallelism" = "it reads how many threads the machine can run, an ambient read the vocabulary has no name for; pass the count in from configuration"
+"std::any::TypeId::*" = "it shows how or where the crate was built, or the call stack, which differ between builds and machines; keep it out of results that must be deterministic"
+"std::backtrace::*" = "it shows how or where the crate was built, or the call stack, which differ between builds and machines; keep it out of results that must be deterministic"
+"std::panic::*" = "it shows how or where the crate was built, or the call stack, which differ between builds and machines; keep it out of results that must be deterministic"
+"std::env::VarError::*" = "it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first"
+"std::fs::*" = "it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first"
+"std::io::*" = "it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first"
+"std::os::*" = "it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first"
+"std::process::*" = "it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first"
+"std::time::*" = "it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first"
+"std::io::Error::last_os_error" = "it reads the OS's last error code for this thread, an ambient read the vocabulary has no name for; use the error the failing call returned"
+"std::process::Command::*" = "it describes a process to start with the platform's paths, arguments and environment; build it outside the code that must be deterministic"
+"std::process::Stdio::*" = "it describes a process to start with the platform's paths, arguments and environment; build it outside the code that must be deterministic"
+"std::ffi::*" = "paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes"
+"std::path::*" = "paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes"
+"std::env::join_paths" = "paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes"
+"std::env::split_paths" = "paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes"
+"std::mem::align_of" = "std says the size of a type is not stable across compilations, and std's own types differ between operating systems; use a constant the program defines"
+"std::mem::size_of" = "std says the size of a type is not stable across compilations, and std's own types differ between operating systems; use a constant the program defines"
+"std::mem::size_of_val" = "std says the size of a type is not stable across compilations, and std's own types differ between operating systems; use a constant the program defines"
+"std::error::Error::source" = "an error from another crate may build its source from anything, and the trait entry vouches for every impl; match on the error's own variants instead"
+"f32::powi" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::powf" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::exp" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::exp2" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::ln" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::log" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::log2" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::log10" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::cbrt" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::hypot" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::sin" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::cos" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::tan" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::asin" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::acos" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::atan" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::atan2" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::sin_cos" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::exp_m1" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::ln_1p" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::sinh" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::cosh" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::tanh" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::asinh" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::acosh" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::atanh" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::gamma" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::ln_gamma" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::erf" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::erfc" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::abs_sub" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::to_degrees" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::to_radians" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f32::max" = "given `0.0` and `-0.0`, std says \"either input may be returned non-deterministically\"; compare with `<` instead, or use `maximum`/`minimum`"
+"f32::min" = "given `0.0` and `-0.0`, std says \"either input may be returned non-deterministically\"; compare with `<` instead, or use `maximum`/`minimum`"
+"f32::clamp" = "given `0.0` and `-0.0`, std says \"either input may be returned non-deterministically\"; compare with `<` instead, or use `maximum`/`minimum`"
+"f32::clamp_magnitude" = "given `0.0` and `-0.0`, std says \"either input may be returned non-deterministically\"; compare with `<` instead, or use `maximum`/`minimum`"
+"f32::clamp_to" = "given `0.0` and `-0.0`, std says \"either input may be returned non-deterministically\"; compare with `<` instead, or use `maximum`/`minimum`"
+"f32::algebraic_add" = "std says the `algebraic_*` operations are non-deterministic; use the plain operator"
+"f32::algebraic_sub" = "std says the `algebraic_*` operations are non-deterministic; use the plain operator"
+"f32::algebraic_mul" = "std says the `algebraic_*` operations are non-deterministic; use the plain operator"
+"f32::algebraic_div" = "std says the `algebraic_*` operations are non-deterministic; use the plain operator"
+"f32::algebraic_rem" = "std says the `algebraic_*` operations are non-deterministic; use the plain operator"
+"f64::powi" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::powf" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::exp" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::exp2" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::ln" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::log" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::log2" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::log10" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::cbrt" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::hypot" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::sin" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::cos" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::tan" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::asin" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::acos" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::atan" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::atan2" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::sin_cos" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::exp_m1" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::ln_1p" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::sinh" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::cosh" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::tanh" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::asinh" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::acosh" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::atanh" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::gamma" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::ln_gamma" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::erf" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::erfc" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::abs_sub" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::to_degrees" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::to_radians" = "std says its precision \"varies by platform, Rust version, and can even differ within the same execution\"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`"
+"f64::max" = "given `0.0` and `-0.0`, std says \"either input may be returned non-deterministically\"; compare with `<` instead, or use `maximum`/`minimum`"
+"f64::min" = "given `0.0` and `-0.0`, std says \"either input may be returned non-deterministically\"; compare with `<` instead, or use `maximum`/`minimum`"
+"f64::clamp" = "given `0.0` and `-0.0`, std says \"either input may be returned non-deterministically\"; compare with `<` instead, or use `maximum`/`minimum`"
+"f64::clamp_magnitude" = "given `0.0` and `-0.0`, std says \"either input may be returned non-deterministically\"; compare with `<` instead, or use `maximum`/`minimum`"
+"f64::clamp_to" = "given `0.0` and `-0.0`, std says \"either input may be returned non-deterministically\"; compare with `<` instead, or use `maximum`/`minimum`"
+"f64::algebraic_add" = "std says the `algebraic_*` operations are non-deterministic; use the plain operator"
+"f64::algebraic_sub" = "std says the `algebraic_*` operations are non-deterministic; use the plain operator"
+"f64::algebraic_mul" = "std says the `algebraic_*` operations are non-deterministic; use the plain operator"
+"f64::algebraic_div" = "std says the `algebraic_*` operations are non-deterministic; use the plain operator"
+"f64::algebraic_rem" = "std says the `algebraic_*` operations are non-deterministic; use the plain operator"

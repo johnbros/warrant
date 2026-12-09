@@ -45,6 +45,11 @@
 //! implicit_panics = "charge"
 //! # or: implicit_panics = ["calls", "bounds", "division", "overflow"]
 //! ```
+//!
+//! The built-in table also says which of its decisions are deliberate
+//! (#71): `[warrant_lint.withheld]` in `std.toml` gives a reason for each
+//! key whose missing property, or missing entry, was decided, so the help
+//! explains it instead of offering a `dylint.toml` line that overrides it.
 
 use std::fmt;
 
@@ -75,6 +80,10 @@ const DEFAULT: &str = "default";
 /// The key that selects the implicit panics charged, [`IMPLICIT_PANICS`]
 /// among them. Only the user's `dylint.toml` may set it.
 const IMPLICIT: &str = "implicit_panics";
+
+/// The key for the built-in table's deliberate decisions (#71): only the
+/// built-in table may set it.
+const WITHHELD: &str = "withheld";
 
 /// Where a table entry came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +124,10 @@ pub struct Config {
     /// The implicit panics `dylint.toml` selects; [`IMPLICIT_PANICS`], or
     /// the part of it they select, was added to `table`.
     pub implicit_panics: ImplicitPanics,
+    /// The built-in table's reasons for what it withholds on purpose: a
+    /// property a listed key lacks, or a key left unlisted (#71). By
+    /// pattern, as table keys are; see [`Config::withheld`].
+    pub withheld: Vec<(String, String)>,
     pub errors: Vec<String>,
 }
 
@@ -163,10 +176,10 @@ impl Config {
                 .push(format!("in {origin}, `{SECTION}` must be a table"));
             return;
         };
-        for key in section
-            .keys()
-            .filter(|key| ![CLAIMS, DEFAULT, IMPLICIT, SNAPSHOT].contains(&key.as_str()))
-        {
+        for key in section.keys().filter(|key| {
+            ![CLAIMS, DEFAULT, IMPLICIT, SNAPSHOT].contains(&key.as_str())
+                && !(key.as_str() == WITHHELD && origin == Origin::Builtin)
+        }) {
             self.errors.push(format!(
                 "in {origin}, `[{SECTION}]` has an unknown key `{key}`; expected `{CLAIMS}`, \
                  `{DEFAULT}`, `{IMPLICIT}` or `{SNAPSHOT}`"
@@ -180,6 +193,11 @@ impl Config {
         }
         if let Some(defaults) = section.get(DEFAULT) {
             self.add_defaults(defaults, origin);
+        }
+        if origin == Origin::Builtin
+            && let Some(withheld) = section.get(WITHHELD)
+        {
+            self.add_withheld(withheld);
         }
         let Some(claims) = section.get(CLAIMS) else {
             return;
@@ -308,6 +326,53 @@ impl Config {
         }
     }
 
+    /// Reads `[warrant_lint.withheld]` in the built-in table: `"pattern" =
+    /// "reason"`, a reason for each key whose missing property (or missing
+    /// entry) is a decision, not a gap (#71).
+    fn add_withheld(&mut self, withheld: &toml::Value) {
+        let Some(withheld) = withheld.as_table() else {
+            self.errors.push(format!(
+                "in {}, `{SECTION}.{WITHHELD}` must be a table of \"path\" = \"reason\"",
+                Origin::Builtin
+            ));
+            return;
+        };
+        for (key, value) in withheld {
+            match value.as_str() {
+                Some(reason) => self.withheld.push((key.clone(), reason.to_owned())),
+                None => self.errors.push(format!(
+                    "in {}, `[{SECTION}.{WITHHELD}]` entry `\"{key}\"` must be a string",
+                    Origin::Builtin
+                )),
+            }
+        }
+    }
+
+    /// The built-in table's reason for withholding something from `key`, a
+    /// table key (#71), and whether it is given for `key` exactly: that of
+    /// an exact pattern for it, or else of the longest `prefix::*` pattern
+    /// that covers it, as table entries match.
+    pub fn withheld(&self, key: &str) -> Option<(&str, bool)> {
+        let mut best: Option<(usize, &str)> = None;
+        for (pattern, reason) in &self.withheld {
+            let rank = if pattern == key {
+                usize::MAX
+            } else if let Some(prefix) = pattern.strip_suffix("::*")
+                && key.len() > prefix.len() + 2
+                && key.starts_with(prefix)
+                && key[prefix.len()..].starts_with("::")
+            {
+                prefix.len()
+            } else {
+                continue;
+            };
+            if best.is_none_or(|(so_far, _)| rank > so_far) {
+                best = Some((rank, reason));
+            }
+        }
+        best.map(|(rank, reason)| (reason, rank == usize::MAX))
+    }
+
     /// Reads `snapshot = "dir"`: a relative path, so the snapshot lands in
     /// the same place on every machine.
     fn set_snapshot(&mut self, value: &toml::Value, origin: Origin) {
@@ -333,6 +398,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use warrant_core::Effect;
 
     fn section(text: &str) -> toml::Value {
         let file: toml::Table = text.parse().unwrap();
@@ -517,6 +583,76 @@ mod tests {
         assert_eq!(claims(&config, "i32::checked_pow").1, Origin::Builtin);
         assert_eq!(claims(&config, "u32::wrapping_add").1, Origin::Builtin);
         assert_eq!(claims(&config, "u32::isqrt").1, Origin::Builtin);
+    }
+
+    /// Every built-in entry that leaves out `deterministic` without an
+    /// effect to explain it (where the help would otherwise offer a line
+    /// saying it is) gives a reason in `[warrant_lint.withheld]` (#71),
+    /// except the float prefixes, which stand for methods not read yet. And
+    /// every reason is for something: an exact key is listed or one of the
+    /// keys left unlisted on purpose, a prefix covers a listed entry.
+    #[test]
+    fn withheld_reasons_cover_every_decision() {
+        let mut config = Config::default();
+        config.add_builtin();
+        assert_eq!(config.errors, Vec::<String>::new());
+        let mut missing = Vec::new();
+        for entry in config.table.entries() {
+            let key = entry.pattern.as_str();
+            let has_effect = entry.claims.effects.iter().any(|e| *e != Effect::MayPanic);
+            if entry.claims.is_deterministic() || has_effect || ["f32::*", "f64::*"].contains(&key)
+            {
+                continue;
+            }
+            if config.withheld(key).is_none() {
+                missing.push(key.to_owned());
+            }
+        }
+        assert_eq!(missing, Vec::<String>::new(), "entries without a reason");
+        let unlisted = [
+            "std::collections::HashMap::new",
+            "std::collections::HashMap::with_capacity",
+            "std::collections::HashSet::new",
+            "std::collections::HashSet::with_capacity",
+            "std::hash::RandomState::new",
+            "std::io::Error::last_os_error",
+            "std::thread::available_parallelism",
+        ];
+        for (pattern, reason) in &config.withheld {
+            assert!(!reason.is_empty(), "{pattern}");
+            if let Some(prefix) = pattern.strip_suffix("::*") {
+                let under = format!("{prefix}::");
+                assert!(
+                    config
+                        .table
+                        .entries()
+                        .any(|entry| entry.pattern.as_str().starts_with(&under)),
+                    "{pattern} covers no entry"
+                );
+            } else if config.table.lookup(pattern).is_none() {
+                assert!(
+                    unlisted.contains(&pattern.as_str()),
+                    "{pattern} is neither listed nor left out"
+                );
+            } else {
+                assert!(!unlisted.contains(&pattern.as_str()), "{pattern} is listed");
+            }
+        }
+        // An exact reason beats a prefix's; an unlisted key needs an exact one.
+        assert_eq!(
+            config
+                .withheld("std::collections::HashMap::new")
+                .map(|(r, exact)| (&r[..9], exact)),
+            Some(("it seeds ", true))
+        );
+        assert_eq!(
+            config
+                .withheld("std::collections::HashMap::values")
+                .map(|(_, exact)| exact),
+            Some(false)
+        );
+        assert_eq!(config.withheld("f64::to_owned"), None);
+        assert!(config.withheld("f64::sin").is_some());
     }
 
     /// The implicit table only trades `pure` for `may_panic`: every entry is

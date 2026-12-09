@@ -19,9 +19,7 @@ LL |     angle.sin()
    = note: the claims on `f64::sin` come from the built-in table: `"f64::*" = "pure"`
    = note: `f64::sin` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `f64::sin` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "f64::sin" = "deterministic, pure"
+   = help: the built-in table leaves `f64::sin` without `deterministic` on purpose: std says its precision "varies by platform, Rust version, and can even differ within the same execution"; use a software implementation such as the `libm` crate, given an entry in the project's `dylint.toml`
    = help: if `wobble` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
    = help: to make an exception, give `wobble` its own `#[warrant(...)]`
    = note: `#[deny(warrant_deterministic)]` on by default
@@ -64,9 +62,7 @@ LL |         write!(f, "{} at {:p}", self.0, self)
    = note: the claims on `core::fmt::rt::Argument::new_pointer` come from the built-in table: `"core::fmt::rt::Argument::new_pointer" = "pure"`
    = note: `core::fmt::rt::Argument::new_pointer` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `core::fmt::rt::Argument::new_pointer` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "core::fmt::rt::Argument::new_pointer" = "deterministic, pure"
+   = help: the built-in table leaves `core::fmt::rt::Argument::new_pointer` without `deterministic` on purpose: `{:p}` prints an address, which differs between runs; print something the program assigns instead
    = help: if `<Score as std::fmt::Display>::fmt` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
    = help: to make an exception, give `<Score as std::fmt::Display>::fmt` its own `#[warrant(...)]`
 
@@ -81,9 +77,7 @@ LL |         format!("{:?}", std::collections::HashSet::from([self.x, self.y]))
    = note: `std::collections::HashSet<i64>` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt` has `pure` from the table, under `std::collections::HashSet::fmt`
    = note: the claims on `std::collections::HashSet::fmt` come from the built-in table: `"std::collections::HashSet::fmt" = "pure"`
    = note: `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::collections::HashSet::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::HashSet::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::HashSet::fmt` without `deterministic` on purpose: it shows the set's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeSet`, sort the items before relying on their order, or test membership with `contains`
    = help: if `<Point as Render>::render` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
 
 error: `<Score as Render>::render` declares effect `console`, but implements `Render::render`, which is `pure`
@@ -120,9 +114,7 @@ LL |     point.hash(&mut hasher);
    = note: `std::hash::DefaultHasher` is passed to `std::hash::Hash::hash`, whose claims hold for implementations of `std::hash::Hasher::finish` that keep to the table's; `<std::hash::DefaultHasher as std::hash::Hasher>::finish` has `pure` from the table, under `std::hash::DefaultHasher::finish`
    = note: the claims on `std::hash::DefaultHasher::finish` come from the built-in table: `"std::hash::DefaultHasher::finish" = "pure"`
    = note: `<std::hash::DefaultHasher as std::hash::Hasher>::finish` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::hash::DefaultHasher::finish` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::hash::DefaultHasher::finish" = "deterministic, pure"
+   = help: the built-in table leaves `std::hash::DefaultHasher::finish` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
    = help: if `digest` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
    = help: to make an exception, give `digest` its own `#[warrant(...)]`
 
@@ -136,9 +128,7 @@ LL |     hasher.finish()
    = note: the claims on `std::hash::DefaultHasher::finish` come from the built-in table: `"std::hash::DefaultHasher::finish" = "pure"`
    = note: `std::hash::DefaultHasher::finish` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::hash::DefaultHasher::finish` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::hash::DefaultHasher::finish" = "deterministic, pure"
+   = help: the built-in table leaves `std::hash::DefaultHasher::finish` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
    = help: if `digest` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
    = help: to make an exception, give `digest` its own `#[warrant(...)]`
 
@@ -172,9 +162,7 @@ LL |     std::hash::RandomState::new().build_hasher().finish() ^ Clocked(0).fini
    = note: the claims on `std::hash::DefaultHasher::finish` come from the built-in table: `"std::hash::DefaultHasher::finish" = "pure"`
    = note: `std::hash::DefaultHasher::finish` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::hash::DefaultHasher::finish` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::hash::DefaultHasher::finish" = "deterministic, pure"
+   = help: the built-in table leaves `std::hash::DefaultHasher::finish` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
    = help: if `seeded` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
    = help: to make an exception, give `seeded` its own `#[warrant(...)]`
 
@@ -188,9 +176,7 @@ LL |     std::hash::RandomState::new().build_hasher().finish() ^ Clocked(0).fini
    = note: the claims on `std::hash::RandomState::build_hasher` come from the built-in table: `"std::hash::RandomState::build_hasher" = "pure"`
    = note: `std::hash::RandomState::build_hasher` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::hash::RandomState::build_hasher` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::hash::RandomState::build_hasher" = "deterministic, pure"
+   = help: the built-in table leaves `std::hash::RandomState::build_hasher` without `deterministic` on purpose: its keys are random per process, so what it hashes differs between runs; use a `BTreeMap`, or `BuildHasherDefault` with a hasher that has fixed keys
    = help: if `seeded` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
    = help: to make an exception, give `seeded` its own `#[warrant(...)]`
 
@@ -202,9 +188,7 @@ LL |     std::hash::RandomState::new().build_hasher().finish() ^ Clocked(0).fini
    |
    = note: `seeded` has no `#[warrant]`, so it is checked against the default for `default_fail` in `dylint.toml`: `pure, deterministic`
    = note: `deterministic` and `pure` are checked against every call in the body, so a call with unknown claims leaves them unverified
-   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
-           [warrant_lint.claims]
-           "std::hash::RandomState::new" = "..."
+   = help: the built-in table leaves `std::hash::RandomState::new` out on purpose, so its claims stay unknown: its keys are random per process, so what it hashes differs between runs; use a `BTreeMap`, or `BuildHasherDefault` with a hasher that has fixed keys
    = help: otherwise, if `seeded` can't keep these claims, give it its own `#[warrant(...)]` with weaker claims: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
    = help: to make an exception, give `seeded` its own `#[warrant(...)]`
    = note: `#[deny(warrant_unverified)]` on by default
@@ -329,9 +313,7 @@ LL |         write!(f, "{:p}", self.bytes)
    = note: the claims on `core::fmt::rt::Argument::new_pointer` come from the built-in table: `"core::fmt::rt::Argument::new_pointer" = "pure"`
    = note: `core::fmt::rt::Argument::new_pointer` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `core::fmt::rt::Argument::new_pointer` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "core::fmt::rt::Argument::new_pointer" = "deterministic, pure"
+   = help: the built-in table leaves `core::fmt::rt::Argument::new_pointer` without `deterministic` on purpose: `{:p}` prints an address, which differs between runs; print something the program assigns instead
    = help: if `<Reader as std::fmt::Display>::fmt` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
    = help: to make an exception, give `<Reader as std::fmt::Display>::fmt` its own `#[warrant(...)]`
 

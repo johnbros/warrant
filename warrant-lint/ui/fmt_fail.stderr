@@ -7,9 +7,7 @@ LL |     format!("{rc:p}")
    = note: the claims on `core::fmt::rt::Argument::new_pointer` come from the built-in table: `"core::fmt::rt::Argument::new_pointer" = "pure"`
    = note: `core::fmt::rt::Argument::new_pointer` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `core::fmt::rt::Argument::new_pointer` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "core::fmt::rt::Argument::new_pointer" = "deterministic, pure"
+   = help: the built-in table leaves `core::fmt::rt::Argument::new_pointer` without `deterministic` on purpose: `{:p}` prints an address, which differs between runs; print something the program assigns instead
    = help: if `addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
    = note: `#[deny(warrant_deterministic)]` on by default
 
@@ -22,9 +20,7 @@ LL |         + &format!("{raw:?}")
    = note: `*const u8` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<*const T as std::fmt::Debug>::fmt` has `pure` from the table, under `pointer::fmt`
    = note: the claims on `pointer::fmt` come from the built-in table: `"pointer::fmt" = "pure"`
    = note: `<*const T as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `pointer::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "pointer::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `pointer::fmt` without `deterministic` on purpose: it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id
    = help: if `addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `addresses` is declared `deterministic` and `pure` but passes a function value to `core::fmt::rt::Argument::new_debug`, which may call it
@@ -48,9 +44,7 @@ LL |         + &format!("{f:?}")
    = note: `fn(u32) -> u32` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<fn(u32) -> u32 as std::fmt::Debug>::fmt` has `pure` from the table, under `fn::fmt`
    = note: the claims on `fn::fmt` come from the built-in table: `"fn::fmt" = "pure"`
    = note: `<fn(u32) -> u32 as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `fn::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "fn::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `fn::fmt` without `deterministic` on purpose: it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id
    = help: if `addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `addresses` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::ptr::NonNull<T> as std::fmt::Debug>::fmt`, which is not
@@ -62,9 +56,7 @@ LL |         + &format!("{non_null:?}")
    = note: `std::ptr::NonNull<u8>` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::ptr::NonNull<T> as std::fmt::Debug>::fmt` has `pure` from the table, under `std::ptr::NonNull::fmt`
    = note: the claims on `std::ptr::NonNull::fmt` come from the built-in table: `"std::ptr::NonNull::fmt" = "pure"`
    = note: `<std::ptr::NonNull<T> as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::ptr::NonNull::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::ptr::NonNull::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::ptr::NonNull::fmt` without `deterministic` on purpose: it shows an address, which differs between runs; print, hash or compare something the program assigns instead, such as an index or an id
    = help: if `addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `addresses` is declared `deterministic` but calls `core::fmt::rt::Argument::new_pointer`, which is not
@@ -76,9 +68,7 @@ LL |         + &format!("{tagged:p}")
    = note: the claims on `core::fmt::rt::Argument::new_pointer` come from the built-in table: `"core::fmt::rt::Argument::new_pointer" = "pure"`
    = note: `core::fmt::rt::Argument::new_pointer` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `core::fmt::rt::Argument::new_pointer` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "core::fmt::rt::Argument::new_pointer" = "deterministic, pure"
+   = help: the built-in table leaves `core::fmt::rt::Argument::new_pointer` without `deterministic` on purpose: `{:p}` prints an address, which differs between runs; print something the program assigns instead
    = help: if `addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hash_order` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::collections::HashMap<K, V, S, A> as std::fmt::Debug>::fmt`, which is not
@@ -90,9 +80,7 @@ LL |     format!("{map:?}") + &format!("{set:?}") + &format!("{:?}", map.keys())
    = note: `std::collections::HashMap<u32, u32>` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::collections::HashMap<K, V, S, A> as std::fmt::Debug>::fmt` has `pure` from the table, under `std::collections::HashMap::fmt`
    = note: the claims on `std::collections::HashMap::fmt` come from the built-in table: `"std::collections::HashMap::fmt" = "pure"`
    = note: `<std::collections::HashMap<K, V, S, A> as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::collections::HashMap::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::HashMap::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::HashMap::fmt` without `deterministic` on purpose: it shows the map's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeMap`, sort the keys before relying on their order, or look entries up with `get`
    = help: if `hash_order` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hash_order` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt`, which is not
@@ -104,9 +92,7 @@ LL |     format!("{map:?}") + &format!("{set:?}") + &format!("{:?}", map.keys())
    = note: `std::collections::HashSet<u32>` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt` has `pure` from the table, under `std::collections::HashSet::fmt`
    = note: the claims on `std::collections::HashSet::fmt` come from the built-in table: `"std::collections::HashSet::fmt" = "pure"`
    = note: `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::collections::HashSet::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::HashSet::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::HashSet::fmt` without `deterministic` on purpose: it shows the set's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeSet`, sort the items before relying on their order, or test membership with `contains`
    = help: if `hash_order` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hash_order` is declared `deterministic` but calls `std::collections::HashMap::keys`, which is not
@@ -118,9 +104,7 @@ LL |     format!("{map:?}") + &format!("{set:?}") + &format!("{:?}", map.keys())
    = note: the claims on `std::collections::HashMap::keys` come from the built-in table: `"std::collections::HashMap::keys" = "pure"`
    = note: `std::collections::HashMap::keys` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::collections::HashMap::keys` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::HashMap::keys" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::HashMap::keys` without `deterministic` on purpose: it shows the map's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeMap`, sort the keys before relying on their order, or look entries up with `get`
    = help: if `hash_order` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hash_order` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::collections::hash_map::Keys<'_, K, V> as std::fmt::Debug>::fmt`, which is not
@@ -132,9 +116,7 @@ LL |     format!("{map:?}") + &format!("{set:?}") + &format!("{:?}", map.keys())
    = note: `std::collections::hash_map::Keys<'_, u32, u32>` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::collections::hash_map::Keys<'_, K, V> as std::fmt::Debug>::fmt` has `pure` from the table, under `std::collections::hash_map::Keys::fmt`
    = note: the claims on `std::collections::hash_map::Keys::fmt` come from the built-in table: `"std::collections::hash_map::Keys::fmt" = "pure"`
    = note: `<std::collections::hash_map::Keys<'_, K, V> as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::collections::hash_map::Keys::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::hash_map::Keys::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::hash_map::Keys::fmt` without `deterministic` on purpose: it shows the map's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeMap`, sort the keys before relying on their order, or look entries up with `get`
    = help: if `hash_order` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hash_order` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt`, which is not
@@ -146,9 +128,7 @@ LL |     format!("{map:?}") + &format!("{set:?}") + &format!("{:?}", map.keys())
    = note: `std::collections::HashSet<u32>` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt` has `pure` from the table, under `std::collections::HashSet::fmt`
    = note: the claims on `std::collections::HashSet::fmt` come from the built-in table: `"std::collections::HashSet::fmt" = "pure"`
    = note: `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::collections::HashSet::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::HashSet::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::HashSet::fmt` without `deterministic` on purpose: it shows the set's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeSet`, sort the items before relying on their order, or test membership with `contains`
    = help: if `hash_order` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `inventory` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<Inventory as std::fmt::Debug>::fmt`, which is not
@@ -172,9 +152,7 @@ LL |     let shown: &dyn fmt::Debug = map;
    = note: calls through `dyn std::fmt::Debug` are checked against the table's claims for `std::fmt::Debug::fmt`; `<std::collections::HashMap<K, V, S, A> as std::fmt::Debug>::fmt` has `pure` from the table, under `std::collections::HashMap::fmt`
    = note: the claims on `std::collections::HashMap::fmt` come from the built-in table: `"std::collections::HashMap::fmt" = "pure"`
    = note: `<std::collections::HashMap<K, V, S, A> as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::collections::HashMap::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::collections::HashMap::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::collections::HashMap::fmt` without `deterministic` on purpose: it shows the map's iteration order, which comes from a hasher seeded per process and differs between runs; use a `BTreeMap`, sort the keys before relying on their order, or look entries up with `get`
    = help: if `as_dyn` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `tags` is declared `deterministic` but calls `std::string::ToString::to_string`, which may call `<Tags as std::fmt::Display>::fmt`, which is not
@@ -198,9 +176,7 @@ LL |     format!("{lock:?}")
    = note: `std::sync::Mutex<u32>` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::sync::Mutex<T> as std::fmt::Debug>::fmt` has `pure` from the table, under `std::sync::Mutex::fmt`
    = note: the claims on `std::sync::Mutex::fmt` come from the built-in table: `"std::sync::Mutex::fmt" = "pure"`
    = note: `<std::sync::Mutex<T> as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::sync::Mutex::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::sync::Mutex::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::sync::Mutex::fmt` without `deterministic` on purpose: what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)
    = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `threads` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::sync::RwLock<T> as std::fmt::Debug>::fmt`, which is not
@@ -212,9 +188,7 @@ LL |         + &format!("{rw:?}")
    = note: `std::sync::RwLock<u32>` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::sync::RwLock<T> as std::fmt::Debug>::fmt` has `pure` from the table, under `std::sync::RwLock::fmt`
    = note: the claims on `std::sync::RwLock::fmt` come from the built-in table: `"std::sync::RwLock::fmt" = "pure"`
    = note: `<std::sync::RwLock<T> as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::sync::RwLock::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::sync::RwLock::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::sync::RwLock::fmt` without `deterministic` on purpose: what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)
    = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `threads` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::sync::OnceLock<T> as std::fmt::Debug>::fmt`, which is not
@@ -226,9 +200,7 @@ LL |         + &format!("{once:?}")
    = note: `std::sync::OnceLock<u32>` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::sync::OnceLock<T> as std::fmt::Debug>::fmt` has `pure` from the table, under `std::sync::OnceLock::fmt`
    = note: the claims on `std::sync::OnceLock::fmt` come from the built-in table: `"std::sync::OnceLock::fmt" = "pure"`
    = note: `<std::sync::OnceLock<T> as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::sync::OnceLock::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::sync::OnceLock::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::sync::OnceLock::fmt` without `deterministic` on purpose: what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)
    = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `threads` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::thread::ThreadId as std::fmt::Debug>::fmt`, which is not
@@ -240,9 +212,7 @@ LL |         + &format!("{id:?}")
    = note: `std::thread::ThreadId` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::thread::ThreadId as std::fmt::Debug>::fmt` has `pure` from the table, under `std::thread::ThreadId::fmt`
    = note: the claims on `std::thread::ThreadId::fmt` come from the built-in table: `"std::thread::ThreadId::fmt" = "pure"`
    = note: `<std::thread::ThreadId as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::thread::ThreadId::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::thread::ThreadId::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::thread::ThreadId::fmt` without `deterministic` on purpose: what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)
    = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `threads` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::thread::Thread as std::fmt::Debug>::fmt`, which is not
@@ -254,9 +224,7 @@ LL |         + &format!("{thread:?}")
    = note: `std::thread::Thread` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::thread::Thread as std::fmt::Debug>::fmt` has `pure` from the table, under `std::thread::Thread::fmt`
    = note: the claims on `std::thread::Thread::fmt` come from the built-in table: `"std::thread::Thread::fmt" = "pure"`
    = note: `<std::thread::Thread as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::thread::Thread::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::thread::Thread::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::thread::Thread::fmt` without `deterministic` on purpose: what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)
    = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `threads` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::hash::DefaultHasher as std::fmt::Debug>::fmt`, which is not
@@ -268,9 +236,7 @@ LL |         + &format!("{hasher:?}")
    = note: `std::hash::DefaultHasher` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::hash::DefaultHasher as std::fmt::Debug>::fmt` has `pure` from the table, under `std::hash::DefaultHasher::fmt`
    = note: the claims on `std::hash::DefaultHasher::fmt` come from the built-in table: `"std::hash::DefaultHasher::fmt" = "pure"`
    = note: `<std::hash::DefaultHasher as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::hash::DefaultHasher::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::hash::DefaultHasher::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::hash::DefaultHasher::fmt` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
    = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `build` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::any::TypeId as std::fmt::Debug>::fmt`, which is not
@@ -282,9 +248,7 @@ LL |     format!("{ty:?}") + &format!("{at}") + &format!("{trace}")
    = note: `std::any::TypeId` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::any::TypeId as std::fmt::Debug>::fmt` has `pure` from the table, under `std::any::TypeId::fmt`
    = note: the claims on `std::any::TypeId::fmt` come from the built-in table: `"std::any::TypeId::fmt" = "pure"`
    = note: `<std::any::TypeId as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::any::TypeId::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::any::TypeId::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::any::TypeId::fmt` without `deterministic` on purpose: it shows how or where the crate was built, or the call stack, which differ between builds and machines; keep it out of results that must be deterministic
    = help: if `build` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `build` is declared `deterministic` but calls `core::fmt::rt::Argument::new_display`, which may call `<std::panic::Location<'_> as std::fmt::Display>::fmt`, which is not
@@ -296,9 +260,7 @@ LL |     format!("{ty:?}") + &format!("{at}") + &format!("{trace}")
    = note: `std::panic::Location<'_>` is passed to `core::fmt::rt::Argument::new_display`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<std::panic::Location<'_> as std::fmt::Display>::fmt` has `pure` from the table, under `std::panic::Location::fmt`
    = note: the claims on `std::panic::Location::fmt` come from the built-in table: `"std::panic::Location::fmt" = "pure"`
    = note: `<std::panic::Location<'_> as std::fmt::Display>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::panic::Location::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::panic::Location::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::panic::Location::fmt` without `deterministic` on purpose: it shows how or where the crate was built, or the call stack, which differ between builds and machines; keep it out of results that must be deterministic
    = help: if `build` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `build` is declared `deterministic` but calls `core::fmt::rt::Argument::new_display`, which may call `<std::backtrace::Backtrace as std::fmt::Display>::fmt`, which is not
@@ -310,9 +272,7 @@ LL |     format!("{ty:?}") + &format!("{at}") + &format!("{trace}")
    = note: `std::backtrace::Backtrace` is passed to `core::fmt::rt::Argument::new_display`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<std::backtrace::Backtrace as std::fmt::Display>::fmt` has `pure` from the table, under `std::backtrace::Backtrace::fmt`
    = note: the claims on `std::backtrace::Backtrace::fmt` come from the built-in table: `"std::backtrace::Backtrace::fmt" = "pure"`
    = note: `<std::backtrace::Backtrace as std::fmt::Display>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::backtrace::Backtrace::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::backtrace::Backtrace::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::backtrace::Backtrace::fmt` without `deterministic` on purpose: it shows how or where the crate was built, or the call stack, which differ between builds and machines; keep it out of results that must be deterministic
    = help: if `build` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::time::Instant as std::fmt::Debug>::fmt`, which is not
@@ -324,9 +284,7 @@ LL |     format!("{now:?}")
    = note: `std::time::Instant` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::time::Instant as std::fmt::Debug>::fmt` has `pure` from the table, under `std::time::Instant::fmt`
    = note: the claims on `std::time::Instant::fmt` come from the built-in table: `"std::time::Instant::fmt" = "pure"`
    = note: `<std::time::Instant as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::time::Instant::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::time::Instant::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::time::Instant::fmt` without `deterministic` on purpose: it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::time::SystemTime as std::fmt::Debug>::fmt`, which is not
@@ -338,9 +296,7 @@ LL |         + &format!("{wall:?}")
    = note: `std::time::SystemTime` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::time::SystemTime as std::fmt::Debug>::fmt` has `pure` from the table, under `std::time::SystemTime::fmt`
    = note: the claims on `std::time::SystemTime::fmt` come from the built-in table: `"std::time::SystemTime::fmt" = "pure"`
    = note: `<std::time::SystemTime as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::time::SystemTime::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::time::SystemTime::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::time::SystemTime::fmt` without `deterministic` on purpose: it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_display`, which may call `<std::io::Error as std::fmt::Display>::fmt`, which is not
@@ -352,9 +308,7 @@ LL |         + &format!("{error}")
    = note: `std::io::Error` is passed to `core::fmt::rt::Argument::new_display`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<std::io::Error as std::fmt::Display>::fmt` has `pure` from the table, under `std::io::Error::fmt`
    = note: the claims on `std::io::Error::fmt` come from the built-in table: `"std::io::Error::fmt" = "pure"`
    = note: `<std::io::Error as std::fmt::Display>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::io::Error::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::io::Error::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::io::Error::fmt` without `deterministic` on purpose: it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_display`, which may call `<std::process::ExitStatus as std::fmt::Display>::fmt`, which is not
@@ -366,9 +320,7 @@ LL |         + &format!("{status}")
    = note: `std::process::ExitStatus` is passed to `core::fmt::rt::Argument::new_display`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<std::process::ExitStatus as std::fmt::Display>::fmt` has `pure` from the table, under `std::process::ExitStatus::fmt`
    = note: the claims on `std::process::ExitStatus::fmt` come from the built-in table: `"std::process::ExitStatus::fmt" = "pure"`
    = note: `<std::process::ExitStatus as std::fmt::Display>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::process::ExitStatus::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::process::ExitStatus::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::process::ExitStatus::fmt` without `deterministic` on purpose: it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_display`, which may call `<std::env::VarError as std::fmt::Display>::fmt`, which is not
@@ -380,9 +332,7 @@ LL |         + &format!("{var}")
    = note: `std::env::VarError` is passed to `core::fmt::rt::Argument::new_display`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<std::env::VarError as std::fmt::Display>::fmt` has `pure` from the table, under `std::env::VarError::fmt`
    = note: the claims on `std::env::VarError::fmt` come from the built-in table: `"std::env::VarError::fmt" = "pure"`
    = note: `<std::env::VarError as std::fmt::Display>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::env::VarError::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::env::VarError::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::env::VarError::fmt` without `deterministic` on purpose: it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::process::Output as std::fmt::Debug>::fmt`, which is not
@@ -394,9 +344,7 @@ LL |         + &format!("{output:?}")
    = note: `std::process::Output` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::process::Output as std::fmt::Debug>::fmt` has `pure` from the table, under `std::process::Output::fmt`
    = note: the claims on `std::process::Output::fmt` come from the built-in table: `"std::process::Output::fmt" = "pure"`
    = note: `<std::process::Output as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::process::Output::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::process::Output::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::process::Output::fmt` without `deterministic` on purpose: it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::fs::Metadata as std::fmt::Debug>::fmt`, which is not
@@ -408,9 +356,7 @@ LL |         + &format!("{meta:?}")
    = note: `std::fs::Metadata` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::fs::Metadata as std::fmt::Debug>::fmt` has `pure` from the table, under `std::fs::Metadata::fmt`
    = note: the claims on `std::fs::Metadata::fmt` come from the built-in table: `"std::fs::Metadata::fmt" = "pure"`
    = note: `<std::fs::Metadata as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::fs::Metadata::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::fs::Metadata::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::fs::Metadata::fmt` without `deterministic` on purpose: it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::fs::Permissions as std::fmt::Debug>::fmt`, which is not
@@ -422,9 +368,7 @@ LL |         + &format!("{perms:?}")
    = note: `std::fs::Permissions` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::fs::Permissions as std::fmt::Debug>::fmt` has `pure` from the table, under `std::fs::Permissions::fmt`
    = note: the claims on `std::fs::Permissions::fmt` come from the built-in table: `"std::fs::Permissions::fmt" = "pure"`
    = note: `<std::fs::Permissions as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::fs::Permissions::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::fs::Permissions::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::fs::Permissions::fmt` without `deterministic` on purpose: it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::fs::FileType as std::fmt::Debug>::fmt`, which is not
@@ -436,9 +380,7 @@ LL |         + &format!("{kind:?}")
    = note: `std::fs::FileType` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::fs::FileType as std::fmt::Debug>::fmt` has `pure` from the table, under `std::fs::FileType::fmt`
    = note: the claims on `std::fs::FileType::fmt` come from the built-in table: `"std::fs::FileType::fmt" = "pure"`
    = note: `<std::fs::FileType as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::fs::FileType::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::fs::FileType::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::fs::FileType::fmt` without `deterministic` on purpose: it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::process::ExitCode as std::fmt::Debug>::fmt`, which is not
@@ -450,9 +392,7 @@ LL |         + &format!("{code:?}")
    = note: `std::process::ExitCode` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::process::ExitCode as std::fmt::Debug>::fmt` has `pure` from the table, under `std::process::ExitCode::fmt`
    = note: the claims on `std::process::ExitCode::fmt` come from the built-in table: `"std::process::ExitCode::fmt" = "pure"`
    = note: `<std::process::ExitCode as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::process::ExitCode::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::process::ExitCode::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::process::ExitCode::fmt` without `deterministic` on purpose: it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `std::process::ExitStatus::to_string`, which may call `<std::process::ExitStatus as std::fmt::Display>::fmt`, which is not
@@ -464,9 +404,7 @@ LL |         + &status.to_string()
    = note: `std::process::ExitStatus` is passed to `std::process::ExitStatus::to_string`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<std::process::ExitStatus as std::fmt::Display>::fmt` has `pure` from the table, under `std::process::ExitStatus::fmt`
    = note: the claims on `std::process::ExitStatus::fmt` come from the built-in table: `"std::process::ExitStatus::fmt" = "pure"`
    = note: `<std::process::ExitStatus as std::fmt::Display>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::process::ExitStatus::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::process::ExitStatus::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::process::ExitStatus::fmt` without `deterministic` on purpose: it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `paths` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::path::Path as std::fmt::Debug>::fmt`, which is not
@@ -478,9 +416,7 @@ LL |     format!("{path:?}") + &format!("{}", path.display()) + &format!("{os:?}
    = note: `std::path::Path` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::path::Path as std::fmt::Debug>::fmt` has `pure` from the table, under `std::path::Path::fmt`
    = note: the claims on `std::path::Path::fmt` come from the built-in table: `"std::path::Path::fmt" = "pure"`
    = note: `<std::path::Path as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::path::Path::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::path::Path::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::path::Path::fmt` without `deterministic` on purpose: paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes
    = help: if `paths` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `paths` is declared `deterministic` but calls `std::path::Path::display`, which is not
@@ -492,9 +428,7 @@ LL |     format!("{path:?}") + &format!("{}", path.display()) + &format!("{os:?}
    = note: the claims on `std::path::Path::display` come from the built-in table: `"std::path::Path::display" = "pure"`
    = note: `std::path::Path::display` is not declared `deterministic`, so it may give different results on different runs or machines
    = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
-   = help: if `std::path::Path::display` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::path::Path::display" = "deterministic, pure"
+   = help: the built-in table leaves `std::path::Path::display` without `deterministic` on purpose: paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes
    = help: if `paths` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `paths` is declared `deterministic` but calls `core::fmt::rt::Argument::new_display`, which may call `<std::path::Display<'_> as std::fmt::Display>::fmt`, which is not
@@ -506,9 +440,7 @@ LL |     format!("{path:?}") + &format!("{}", path.display()) + &format!("{os:?}
    = note: `std::path::Display<'_>` is passed to `core::fmt::rt::Argument::new_display`, whose claims hold for implementations of `std::fmt::Display::fmt` that keep to the table's; `<std::path::Display<'_> as std::fmt::Display>::fmt` has `pure` from the table, under `std::path::Display::fmt`
    = note: the claims on `std::path::Display::fmt` come from the built-in table: `"std::path::Display::fmt" = "pure"`
    = note: `<std::path::Display<'_> as std::fmt::Display>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::path::Display::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::path::Display::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::path::Display::fmt` without `deterministic` on purpose: paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes
    = help: if `paths` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `paths` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::ffi::OsStr as std::fmt::Debug>::fmt`, which is not
@@ -520,9 +452,7 @@ LL |     format!("{path:?}") + &format!("{}", path.display()) + &format!("{os:?}
    = note: `std::ffi::OsStr` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::ffi::OsStr as std::fmt::Debug>::fmt` has `pure` from the table, under `std::ffi::OsStr::fmt`
    = note: the claims on `std::ffi::OsStr::fmt` come from the built-in table: `"std::ffi::OsStr::fmt" = "pure"`
    = note: `<std::ffi::OsStr as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
-   = help: if `std::ffi::OsStr::fmt` really is deterministic, say so in `dylint.toml`:
-           [warrant_lint.claims]
-           "std::ffi::OsStr::fmt" = "deterministic, pure"
+   = help: the built-in table leaves `std::ffi::OsStr::fmt` without `deterministic` on purpose: paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes
    = help: if `paths` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: aborting due to 38 previous errors
