@@ -69,7 +69,7 @@ fn shop_facts() {
 const REPORT: &str = "\
 app (bin)
   voided:
-    quote_with_tax = effects(db_read) -> effects(db_read, db_write)
+    quote_with_tax = effects(db_read) -> effects(db_read, db_write)  # warn(warrant_unknown_callee)
       effect added: db_write
       consumers:
         app (bin)
@@ -96,7 +96,7 @@ store (lib)
         app (bin)
           breaks: publish_price = idempotent, effects(db_read, fs)
           breaks: quote_and_log = effects(db_read, fs)
-          propagated: quote_with_tax = effects(db_read, db_write)
+          propagated: quote_with_tax = effects(db_read, db_write)  # warn(warrant_unknown_callee)
           absorbed: quotes::quote_and_save = effects(db_read, db_write)
           silenced: quotes::quote_quietly = effects(db_read)  # allow(warrant_effects)
           unclaimed: quotes::quote_twice
@@ -561,7 +561,7 @@ check failed: 11 errors
 const STALE: &str = r##"error: `cargo dylint` reported 14 errors, printed above
 
 error: `warrant/app.bin.claims` is not what warrant-lint computed for `app (bin)`
-  = note: line 7 is `cart_total = deterministic, pure` in the file, and warrant-lint computed `cart_total = pure`
+  = note: line 8 is `cart_total = deterministic, pure` in the file, and warrant-lint computed `cart_total = pure`
   = help: warrant-lint wrote it again in this run: review the change, and commit `warrant/app.bin.claims`
 
 error: `warrant/old.lib.claims` belongs to no crate checked in this run
@@ -692,7 +692,7 @@ check failed: 2 errors
 const WITH_DEPENDENCIES: &str = r##"error: `cargo dylint` reported 14 errors, printed above
 
 error: `warrant/app.bin.claims` is not what warrant-lint computed for `app (bin)`
-  = note: line 7 is `cart_total = deterministic, pure` in the file, and warrant-lint computed `cart_total = pure`
+  = note: line 8 is `cart_total = deterministic, pure` in the file, and warrant-lint computed `cart_total = pure`
   = help: warrant-lint wrote it again in this run: review the change, and commit `warrant/app.bin.claims`
 
 error: `warrant/old.lib.claims` belongs to no crate checked in this run

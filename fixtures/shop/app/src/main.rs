@@ -154,6 +154,7 @@ fn main() {
     mailer::Mailer.notify(1);
     mailer::Pager.notify(1);
     mailer::Beeper.notify(1);
+    mailer::Buzzer.notify(1);
     let _ = history::log_size("orders.log");
     let _ = history::longest_entry("orders.log");
     let _ = history::entry_count("orders.log");

@@ -44,3 +44,18 @@ impl Notifier for Beeper {
         println!("beeped about {item}");
     }
 }
+
+/// Buzzes, and prints that it did.
+pub struct Buzzer;
+
+impl Notifier for Buzzer {
+    /// No `#[warrant]` of its own, so it is held to `Notifier::notify`'s
+    /// `effects(network)`. It prints, and `warrant_effects` is lowered to
+    /// warn here, so the build passes with a warning: like `Beeper`'s, it
+    /// gets a line of its own with the claims it is held to, marked
+    /// `warn(warrant_effects)` (#45, #61).
+    #[cfg_attr(dylint_lib = "warrant_lint", warn(warrant_effects))]
+    fn notify(&self, item: u32) {
+        println!("buzzed about {item}");
+    }
+}

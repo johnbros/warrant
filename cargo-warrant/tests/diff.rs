@@ -294,7 +294,7 @@ store (lib)
         (
             "",
             "error: claims/old.lib.claims: line 1: the snapshot is format v4, too old to read \
-             (v5 to v7 are read); rerun `cargo dylint` with a newer warrant-lint and commit the \
+             (v5 to v8 are read); rerun `cargo dylint` with a newer warrant-lint and commit the \
              files\n",
             2
         )
@@ -391,7 +391,7 @@ fn fails_before_the_build() {
         (
             String::new(),
             "error: HEAD:warrant/old.lib.claims: line 1: the snapshot is format v4, too old to \
-             read (v5 to v7 are read); rerun `cargo dylint` with a newer warrant-lint and commit \
+             read (v5 to v8 are read); rerun `cargo dylint` with a newer warrant-lint and commit \
              the files\n"
                 .to_owned(),
             2
@@ -733,6 +733,113 @@ engine (lib)
              is asserted already, since nothing checks it; write `idempotent`, not \
              `assert(idempotent)`\n"
                 .to_owned(),
+            2
+        )
+    );
+}
+
+/// The `warn` mark (snapshot v8, #61): across the bump a v7 line takes its
+/// `warn` marks from the v8 side, so the bump reports nothing, with a note
+/// (exit 0); once both sides are v8, a finding newly left at warn level
+/// voids its line (exit 1), and one gone is strengthened (exit 0).
+#[test]
+fn warn_marks_across_the_bump() {
+    let repo = Repo::new("warn_marks_across_the_bump");
+    repo.write("ws/dylint.toml", "[warrant_lint]\nsnapshot = \"warrant\"\n");
+    let app = "\
+quote_with_tax = effects(db_read)  # warn(warrant_unknown_callee)
+sku_for = effects(db_read)
+";
+    repo.write(
+        "ws/warrant/app.bin.claims",
+        &(header(7, "app", "bin") + &app.replace("  # warn(warrant_unknown_callee)", "")),
+    );
+    repo.commit("v7");
+    repo.write(
+        "ws/warrant/app.bin.claims",
+        &(header(8, "app", "bin") + app),
+    );
+    repo.commit("v8");
+
+    let note = |side: &str, other: &str| {
+        format!(
+            "note: the {side} is v7, which does not mark findings left at warn level, so its \
+             lines take their `warn` marks from the {other}'s; a warning first left in this \
+             change is not reported\n"
+        )
+    };
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD~1", "HEAD"]),
+        (
+            note("base", "head") + "no claims changed\n",
+            String::new(),
+            0
+        )
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD", "HEAD~1"]),
+        (
+            note("head", "base") + "no claims changed\n",
+            String::new(),
+            0
+        )
+    );
+
+    // Both v8: `sku_for` gains an unknown callee, left at warn level.
+    let warned = app.replace(
+        "sku_for = effects(db_read)\n",
+        "sku_for = effects(db_read)  # warn(warrant_unknown_callee)\n",
+    );
+    repo.write(
+        "ws/warrant/app.bin.claims",
+        &(header(8, "app", "bin") + &warned),
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        (
+            "\
+app (bin)
+  voided:
+    sku_for = effects(db_read)  # (none) -> warn(warrant_unknown_callee)
+      lint silenced: warrant_unknown_callee (warn)
+"
+            .to_owned(),
+            String::new(),
+            1
+        )
+    );
+    // `quote_with_tax`'s callee gets a claim: the warning is gone.
+    let fixed = app.replace("  # warn(warrant_unknown_callee)", "");
+    repo.write(
+        "ws/warrant/app.bin.claims",
+        &(header(8, "app", "bin") + &fixed),
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        (
+            "\
+app (bin)
+  strengthened:
+    quote_with_tax = effects(db_read)  # warn(warrant_unknown_callee) -> (none)
+      lint no longer silenced: warrant_unknown_callee
+"
+            .to_owned(),
+            String::new(),
+            0
+        )
+    );
+    // A v7 file can't have the mark.
+    repo.write(
+        "ws/warrant/app.bin.claims",
+        &(header(7, "app", "bin") + app),
+    );
+    let (out, err, status) = repo.warrant("ws", &["diff", "HEAD"]);
+    assert_eq!(
+        (out.as_str(), err.as_str(), status),
+        (
+            "",
+            "error: warrant/app.bin.claims: line 2: the `warn` mark is v8's, and the header \
+             says v7\n",
             2
         )
     );

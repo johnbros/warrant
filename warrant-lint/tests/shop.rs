@@ -29,7 +29,11 @@
 //! contract has no line unless such a finding in it was silenced; then it
 //! gets one with the claims it is held to (#45): `mailer::Beeper`'s
 //! `notify` (a `#[warrant]` in `store`) and `game::Wind`'s `apply` (a
-//! default in `sim`). A function that calls through a stream or a callback
+//! default in `sim`). Findings left at warn level pass the build too, and
+//! are marked `warn(...)` (#61): the unknown callee in `quote_with_tax`
+//! (`warrant_unknown_callee` is warn by default), and `mailer::Buzzer`'s
+//! `notify`, an impl held to its trait method with `warrant_effects`
+//! lowered to warn, which therefore gets a line too. A function that calls through a stream or a callback
 //! it is handed names it on its line (#36): `sim::read_byte` and its
 //! callers, `sim::apply_with`, `store::pricing::each_line_price`; a
 //! `Formatter` or `Hasher` is not named (`sim::Score`'s impls).
@@ -100,6 +104,13 @@ const EXPECTED: &[&str] = &[
      `<mailer::Mailer as store::orders::Notifier>::notify` calls `store::db::save_order`, \
      which has effect `db_write` that `store::orders::Notifier::notify`, the trait method \
      it implements, does not declare",
+    // The same, in `Buzzer::notify`, with `warrant_effects` lowered to warn
+    // on the method: a warning, and a `warn(warrant_effects)` mark on the
+    // impl's own line in the snapshot (#61).
+    "warning [warrant_effects] app/src/mailer.rs:59:9: \
+     `<mailer::Buzzer as store::orders::Notifier>::notify` calls `std::io::_print`, \
+     which has effect `console` that `store::orders::Notifier::notify`, the trait method \
+     it implements, does not declare",
     // Cross-crate: the claim on `save_order` is read from `store`'s metadata.
     "error [warrant_effects] app/src/receipt.rs:14:5: \
      `receipt::receipt_total` is declared `pure` but calls `store::db::save_order`, \
@@ -117,8 +128,9 @@ const EXPECTED: &[&str] = &[
     // Cross-crate unknown callee (#12): `store::pricing::sales_tax` has no
     // claim and no table entry. Under `pure` that is an error of its own
     // lint, `warrant_unverified`; under `effects(db_read)` it stays a
-    // `warrant_unknown_callee` warning that names the claim left unchecked.
-    // One diagnostic per call, never both.
+    // `warrant_unknown_callee` warning that names the claim left unchecked,
+    // and the line in the snapshot is marked `warn(warrant_unknown_callee)`
+    // (#61). One diagnostic per call, never both.
     "error [warrant_unverified] app/src/receipt.rs:60:5: \
      `receipt::receipt_tax` is declared `pure` but calls `store::pricing::sales_tax`, \
      which has no `#[warrant]` claim or table entry",

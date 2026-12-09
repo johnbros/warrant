@@ -2,6 +2,7 @@ app (bin)
   fn <game::Gravity as sim::Rule>::apply
   fn <game::Wind as sim::Rule>::apply = deterministic, pure  # expect(warrant_effects)
   fn <mailer::Beeper as store::orders::Notifier>::notify = effects(network)  # allow(warrant_effects)
+  fn <mailer::Buzzer as store::orders::Notifier>::notify = effects(network)  # warn(warrant_effects)
   fn <mailer::Mailer as store::orders::Notifier>::notify
   fn <mailer::Pager as store::orders::Notifier>::notify = effects(console, network)  # allow(warrant_effects)
   fn audit::append = effects(fs)
@@ -20,7 +21,7 @@ app (bin)
   fn main
   fn publish_price = idempotent, effects(db_read, fs)
   fn quote_and_log = effects(db_read, fs)
-  fn quote_with_tax = effects(db_read)
+  fn quote_with_tax = effects(db_read)  # warn(warrant_unknown_callee)
   fn receipt::Heading::label = pure  # table
   fn receipt::heading_text = pure
   fn receipt::receipt_line = pure
@@ -36,6 +37,7 @@ app (bin)
   impl <game::Gravity as sim::Rule>::apply of Rule::apply in sim, inherits
   impl <game::Wind as sim::Rule>::apply of Rule::apply in sim, inherits
   impl <mailer::Beeper as store::orders::Notifier>::notify of orders::Notifier::notify in store, inherits
+  impl <mailer::Buzzer as store::orders::Notifier>::notify of orders::Notifier::notify in store, inherits
   impl <mailer::Mailer as store::orders::Notifier>::notify of orders::Notifier::notify in store, inherits
   impl <mailer::Pager as store::orders::Notifier>::notify of orders::Notifier::notify in store
   call <game::Wind as sim::Rule>::apply -> trace in sim
@@ -61,6 +63,7 @@ app (bin)
   call main -> <game::Gravity as sim::Rule>::apply
   call main -> <game::Wind as sim::Rule>::apply
   call main -> <mailer::Beeper as store::orders::Notifier>::notify
+  call main -> <mailer::Buzzer as store::orders::Notifier>::notify
   call main -> <mailer::Mailer as store::orders::Notifier>::notify
   call main -> <mailer::Pager as store::orders::Notifier>::notify
   call main -> audit_lines
@@ -114,7 +117,7 @@ app (bin)
   call taxed_note -> audit::append
   call taxed_note -> pricing::sales_tax in store
   vouched game::position_hash (declared: deterministic, pure) -> <Pos as std::hash::Hash>::hash in sim, taken as deterministic, pure: calls `<sim::Pos as std::hash::Hash>::hash`
-  snapshot: 32 lines
+  snapshot: 33 lines
 labels (lib)
   fn derive_label
   snapshot: none

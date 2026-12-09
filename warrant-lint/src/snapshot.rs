@@ -104,12 +104,13 @@ pub fn collect<'a>(
             // a change to the entry would show nowhere.
             marks.set_table();
             Some(claims)
-        } else if marks.allowed().next().is_some() || marks.expected().next().is_some() {
+        } else if marks.has_silenced() {
             // An impl method held to its trait method's declared contract
             // has no line of its own: the trait method's stands for it. Not
-            // when a finding against that contract in its body was silenced
-            // (#45): then the trait's line would read as holding for every
-            // impl, so this one gets a line with the claims it is held to.
+            // when a finding against that contract in its body passed the
+            // build, silenced (#45) or left at warn level (#61): then the
+            // trait's line would read as holding for every impl, so this
+            // one gets a line with the claims it is held to.
             held_to(def_id)
         } else {
             None

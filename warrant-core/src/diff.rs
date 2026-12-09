@@ -36,7 +36,10 @@
 //! lines that carry it; the lines whose only change is the default's are
 //! not listed again. A line whose claims come from a claims-table entry
 //! (marked `table`, #52) is diffed like any other, so an entry widened in
-//! `dylint.toml` voids the lines it gives claims to.
+//! `dylint.toml` voids the lines it gives claims to. A lint newly in one of
+//! a line's silencing marks, `allow(...)`, `expect(...)` or `warn(...)`
+//! (#41, #61), voids it: the lint found the claims false and the build
+//! passed.
 //!
 //! A `dylint.toml` setting that changes what lines were checked against
 //! without changing a line, `[warrant_lint] implicit_panics` (#57, #70), is
@@ -203,7 +206,7 @@ pub enum Class {
     /// What is covered changed: a line or a crate file added or removed, a
     /// default added, a covered function turned exception or the reverse.
     /// Also where a line goes whose changes change no claim (a lint moved
-    /// between `allow` and `expect`).
+    /// between `allow`, `expect` and `warn`).
     Coverage,
 }
 
@@ -291,11 +294,12 @@ pub(crate) enum What {
         count: String,
         covered: Vec<String>,
     },
-    /// A function's line added, removed or changed.
+    /// A function's line added, removed or changed. Boxed, as the largest
+    /// variant by far.
     Function {
         path: String,
-        old: Option<SnapshotLine>,
-        new: Option<SnapshotLine>,
+        old: Option<Box<SnapshotLine>>,
+        new: Option<Box<SnapshotLine>>,
     },
     /// Lines that share a path and can't be told apart.
     Duplicates { path: String },
@@ -608,7 +612,7 @@ pub fn diff_with_settings(
         config,
         files,
         warnings: Vec::new(),
-        notes: Vec::new(),
+        notes: warn_bump_notes(&base, &head),
     })
 }
 
@@ -984,6 +988,15 @@ fn diff_file(
                 ));
             }
         }
+        // Before v8 a finding left at warn level had no mark: a line takes
+        // its `warn` marks from the other side's, so the bump itself reports
+        // nothing ([`warn_bump_notes`] says so once, for the whole report).
+        if inherits_warn_marks(b, h) {
+            inherit_warn_marks(&mut base_lines, &head_lines);
+        }
+        if inherits_warn_marks(h, b) {
+            inherit_warn_marks(&mut head_lines, &base_lines);
+        }
     }
     let defaults = |file: Option<&SnapshotFile>| -> BTreeMap<String, Claims> {
         file.map(|f| f.defaults.iter().cloned().collect())
@@ -1119,6 +1132,66 @@ fn inherit_trait_marks(lines: &mut [SnapshotLine], from: &[SnapshotLine]) {
     }
 }
 
+/// Whether `old`'s lines take their `warn` marks from `new`'s: `old` is
+/// older than v8, which has no such mark, and `new` has one.
+fn inherits_warn_marks(old: &SnapshotFile, new: &SnapshotFile) -> bool {
+    old.version < 8
+        && new.version >= 8
+        && new
+            .lines
+            .iter()
+            .any(|line| line.marks.warned().next().is_some())
+}
+
+/// The notes for files whose lines took their `warn` marks from the other
+/// side's ([`inherits_warn_marks`]), at most one per side: said for the
+/// whole report, so they show even when nothing changed.
+fn warn_bump_notes(
+    base: &BTreeMap<String, SnapshotFile>,
+    head: &BTreeMap<String, SnapshotFile>,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (old_side, new_side, side, other) in
+        [(base, head, "base", "head"), (head, base, "head", "base")]
+    {
+        let versions: BTreeSet<u32> = old_side
+            .iter()
+            .filter_map(|(name, old)| {
+                let new = new_side.get(name)?;
+                inherits_warn_marks(old, new).then_some(old.version)
+            })
+            .collect();
+        if versions.is_empty() {
+            continue;
+        }
+        let versions: Vec<String> = versions.iter().map(|v| format!("v{v}")).collect();
+        notes.push(format!(
+            "the {side} is {}, which does not mark findings left at warn level, so its lines \
+             take their `warn` marks from the {other}'s; a warning first left in this change is \
+             not reported",
+            versions.join(" and ")
+        ));
+    }
+    notes
+}
+
+/// Gives each of `lines` the `warn` marks of the lines in `from` with the
+/// same path.
+fn inherit_warn_marks(lines: &mut [SnapshotLine], from: &[SnapshotLine]) {
+    let mut warned: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for line in from {
+        warned
+            .entry(line.path.as_str())
+            .or_default()
+            .extend(line.marks.warned());
+    }
+    for line in lines {
+        for lint in warned.get(line.path.as_str()).into_iter().flatten() {
+            line.marks.add_warned(*lint);
+        }
+    }
+}
+
 fn file_entry(name: &str, added: bool) -> Entry {
     Entry {
         class: Class::Coverage,
@@ -1190,9 +1263,7 @@ fn only_the_defaults_change<'a>(
     let only = match (old, new) {
         (Some(old), Some(new)) => old.marks == new.marks,
         (Some(line), None) | (None, Some(line)) => {
-            line.marks.apart_from().is_empty()
-                && line.marks.allowed().next().is_none()
-                && line.marks.expected().next().is_none()
+            line.marks.apart_from().is_empty() && !line.marks.has_silenced()
         }
         (None, None) => false,
     };
@@ -1239,8 +1310,8 @@ fn line_entry(path: &str, old: Option<&SnapshotLine>, new: Option<&SnapshotLine>
     let key = (FUNCTION, path.to_owned());
     let what = What::Function {
         path: path.to_owned(),
-        old: old.cloned(),
-        new: new.cloned(),
+        old: old.cloned().map(Box::new),
+        new: new.cloned().map(Box::new),
     };
     let (old, new) = match (old, new) {
         (Some(old), Some(new)) => (old, new),
@@ -1425,7 +1496,7 @@ fn claim_changes(old: &Claims, new: &Claims, role: Role) -> Vec<Change> {
 }
 
 /// The changes to a line's marks: lints silenced or no longer silenced
-/// (`allow` and `expect` compared as one set), parameters the claims hold
+/// (`allow`, `expect` and `warn` compared as one set), parameters the claims hold
 /// apart from, where the claims come from (the function's own `#[warrant]`,
 /// a default, a claims-table entry), and the `trait` mark.
 fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
@@ -1437,6 +1508,9 @@ fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
         }
         for lint in marks.expected() {
             lints.entry(lint.to_owned()).or_default().push("expect");
+        }
+        for lint in marks.warned() {
+            lints.entry(lint.to_owned()).or_default().push("warn");
         }
         lints
             .into_iter()
@@ -1564,7 +1638,10 @@ mod tests {
 
     /// A current-format file named after `crate.kind`, with `body`.
     fn file(name: &str, body: &str) -> (String, String) {
-        (format!("{name}.claims"), file_v(7, name, body))
+        (
+            format!("{name}.claims"),
+            file_v(crate::SNAPSHOT_VERSION, name, body),
+        )
     }
 
     fn report(base: &[(String, String)], head: &[(String, String)]) -> Report {
@@ -2935,7 +3012,7 @@ store (lib)
     #[test]
     fn a_v6_base_against_a_v7_head() {
         let v6 = |body: &str| vec![("app.bin.claims".to_owned(), file_v(6, "app.bin", body))];
-        let v7 = |body: &str| vec![file("app.bin", body)];
+        let v7 = |body: &str| vec![("app.bin.claims".to_owned(), file_v(7, "app.bin", body))];
         let old = "receipt::heading_text = pure\n";
         let new = "receipt::Heading::label = pure  # table\nreceipt::heading_text = pure\n";
         let forward = report(&v6(old), &v7(new));
@@ -2972,9 +3049,10 @@ entry, so the `table` lines are listed as removed
         );
     }
 
-    /// `fixtures/shop`'s snapshot, regenerated for v7, against itself as v5
-    /// (the three trait method declarations unmarked, no `table` lines):
-    /// only the `table` lines changed, added.
+    /// `fixtures/shop`'s snapshot, regenerated for v8, against itself as v5
+    /// (the three trait method declarations unmarked, no `table` lines, no
+    /// `warn` marks): only the `table` lines changed, added, and the `warn`
+    /// marks are taken from the head, with a note.
     #[test]
     fn the_shop_across_the_bump() {
         let files = [
@@ -2999,10 +3077,17 @@ entry, so the `table` lines are listed as removed
             .iter()
             .map(|(name, text)| {
                 let text: String = text
-                    .replacen("# warrant claims v7:", "# warrant claims v5:", 1)
+                    .replacen("# warrant claims v8:", "# warrant claims v5:", 1)
                     .lines()
                     .filter(|line| !line.ends_with("  # table"))
-                    .map(|line| format!("{line}\n"))
+                    // `warn(...)` is the last mark: cut it off.
+                    .map(|line| {
+                        let line = line
+                            .split_once("  # warn(")
+                            .or_else(|| line.split_once(", warn("))
+                            .map_or(line, |(kept, _)| kept);
+                        format!("{line}\n")
+                    })
                     .collect();
                 let text = text
                     .replace("  # trait, ", "  # ")
@@ -3012,8 +3097,18 @@ entry, so the `table` lines are listed as removed
             .collect();
         assert_ne!(base, head);
         assert!(base.iter().all(|(_, text)| !text.contains("trait\n")));
+        assert!(base.iter().all(|(_, text)| !text.contains("warn(")));
+        assert!(head.iter().any(|(_, text)| text.contains("warn(")));
         let report = report(&base, &head);
         assert!(!report.is_voided());
+        assert_eq!(
+            report.notes,
+            [
+                "the base is v5, which does not mark findings left at warn level, so its lines \
+                 take their `warn` marks from the head's; a warning first left in this change \
+                 is not reported"
+            ]
+        );
         let added: Vec<String> = report
             .files
             .iter()
@@ -3026,6 +3121,137 @@ entry, so the `table` lines are listed as removed
                 "added: receipt::Heading::label = pure  # table",
                 "added: legacy::sku = effects(db_read)  # table",
             ]
+        );
+    }
+
+    /// A `warn` mark (#61) is a silencing mark like `allow` and `expect`:
+    /// a lint added to it voids the line, one gone from all three
+    /// strengthens it, and one moved between them changes no class.
+    #[test]
+    fn warn_marks_silence_like_allow_and_expect() {
+        let base = "\
+q = effects(db_read)
+r = pure  # warn(warrant_unknown_callee)
+s = pure  # allow(warrant_effects)
+t = pure  # warn(warrant_effects)
+u = effects(fs)  # warn(warrant_unknown_callee)
+";
+        let head = "\
+q = effects(db_read)  # warn(warrant_unknown_callee)
+r = pure
+s = pure  # warn(warrant_effects)
+t = pure  # allow(warrant_effects), warn(warrant_effects)
+u = effects(fs)  # warn(warrant_effects, warrant_unknown_callee)
+";
+        let changed = report(&[file("app.bin", base)], &[file("app.bin", head)]);
+        assert!(changed.is_voided());
+        assert!(changed.notes.is_empty());
+        assert_eq!(
+            changed.to_string(),
+            "\
+app (bin)
+  voided:
+    q = effects(db_read)  # (none) -> warn(warrant_unknown_callee)
+      lint silenced: warrant_unknown_callee (warn)
+    u = effects(fs)  # warn(warrant_unknown_callee) -> warn(warrant_effects, warrant_unknown_callee)
+      lint silenced: warrant_effects (warn)
+  strengthened:
+    r = pure  # warn(warrant_unknown_callee) -> (none)
+      lint no longer silenced: warrant_unknown_callee
+  coverage:
+    s = pure  # allow(warrant_effects) -> warn(warrant_effects)
+      lint moved: warrant_effects: allow -> warn
+    t = pure  # warn(warrant_effects) -> allow(warrant_effects), warn(warrant_effects)
+      lint moved: warrant_effects: warn -> allow, warn
+"
+        );
+        // A line a default covers, added with the default, is folded into
+        // it only when nothing on it was silenced, `warn` included.
+        let covered = |body: &str| file("sim.lib", &format!("# default `sim` = pure\n{body}"));
+        let added = report(
+            &[file("sim.lib", "")],
+            &[covered(
+                "a = pure  # default `sim`\nb = pure  # default `sim`, warn(warrant_effects)\n",
+            )],
+        );
+        assert_eq!(
+            added.to_string(),
+            "\
+sim (lib)
+  coverage:
+    added: default `sim` = pure  (2 functions)
+    added: b = pure  # default `sim`, warn(warrant_effects)
+"
+        );
+    }
+
+    /// A v7 file has no `warn` mark: its lines take theirs from the other
+    /// side's, so the bump reports nothing, with a note for the whole report
+    /// (#61). A warning first left in the same change is not seen; against
+    /// a v8 base, the same change is voided.
+    #[test]
+    fn a_v7_base_against_a_v8_head() {
+        let v7 = |body: &str| vec![("app.bin.claims".to_owned(), file_v(7, "app.bin", body))];
+        let v8 = |body: &str| vec![file("app.bin", body)];
+        let old = "quote_with_tax = effects(db_read)\nsku_for = effects(db_read)\n";
+        let new = "quote_with_tax = effects(db_read)  # warn(warrant_unknown_callee)\n\
+                   sku_for = effects(db_read)\n";
+        let forward = report(&v7(old), &v8(new));
+        assert!(!forward.is_voided());
+        assert_eq!(
+            forward.to_string(),
+            "\
+note: the base is v7, which does not mark findings left at warn level, so its lines take their \
+`warn` marks from the head's; a warning first left in this change is not reported
+no claims changed
+"
+        );
+        let backward = report(&v8(new), &v7(old));
+        assert!(!backward.is_voided() && backward.is_empty());
+        assert_eq!(
+            backward.notes,
+            [
+                "the head is v7, which does not mark findings left at warn level, so its lines \
+                 take their `warn` marks from the base's; a warning first left in this change \
+                 is not reported"
+            ]
+        );
+        // Other changes are still reported, and compared with the marks
+        // taken: here only the claims changed.
+        let widened = "quote_with_tax = effects(db_read, network)  # warn(warrant_unknown_callee)\n\
+                       sku_for = effects(db_read)\n";
+        assert_eq!(
+            report(&v7(old), &v8(widened)).to_string(),
+            "\
+note: the base is v7, which does not mark findings left at warn level, so its lines take their \
+`warn` marks from the head's; a warning first left in this change is not reported
+app (bin)
+  voided:
+    quote_with_tax = effects(db_read) -> effects(db_read, network)  # warn(warrant_unknown_callee)
+      effect added: network
+"
+        );
+        // No `warn` mark on the newer side: nothing to take, no note.
+        let report_plain = report(&v7(old), &v8(old));
+        assert!(report_plain.is_empty() && report_plain.notes.is_empty());
+        // Both v8: the mark appearing voids the line.
+        let both = report(&v8(old), &v8(new));
+        assert!(both.is_voided() && both.notes.is_empty());
+        assert_eq!(
+            both.to_string(),
+            "\
+app (bin)
+  voided:
+    quote_with_tax = effects(db_read)  # (none) -> warn(warrant_unknown_callee)
+      lint silenced: warrant_unknown_callee (warn)
+"
+        );
+        // A v7 file can't have the mark.
+        let error = diff(v7(new), v8(new)).unwrap_err();
+        assert_eq!(error.side, Side::Base);
+        assert_eq!(
+            error.to_string(),
+            "app.bin.claims: line 2: the `warn` mark is v8's, and the header says v7"
         );
     }
 
@@ -3042,7 +3268,7 @@ entry, so the `table` lines are listed as removed
         assert_eq!(error.side, Side::Base);
         assert_eq!(
             error.to_string(),
-            "store.lib.claims: line 1: the snapshot is format v4, too old to read (v5 to v7 are \
+            "store.lib.claims: line 1: the snapshot is format v4, too old to read (v5 to v8 are \
              read); rerun `cargo dylint` with a newer warrant-lint and commit the files"
         );
         let error = diff(vec![file("store.lib", "")], vec![bad]).unwrap_err();

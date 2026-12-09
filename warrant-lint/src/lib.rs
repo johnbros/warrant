@@ -548,9 +548,11 @@ struct Noted {
     apart_from: BTreeMap<usize, String>,
     /// The lints a finding of which against the function's claims, in its
     /// body, was not reported because the lint is allowed (`allowed`) or
-    /// expected (`expected`) there (#41), by name, sorted.
+    /// expected (`expected`) there (#41), or was reported at warn level
+    /// (`warned`, #61), so the build passed, by name, sorted.
     allowed: BTreeSet<String>,
     expected: BTreeSet<String>,
+    warned: BTreeSet<String>,
 }
 
 /// Registers the lints with rustc. Dylint calls this when it loads the library.
@@ -625,6 +627,9 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
                     }
                     for lint in &noted.expected {
                         marks.add_expected(lint);
+                    }
+                    for lint in &noted.warned {
+                        marks.add_warned(lint);
                     }
                 },
             )
@@ -4744,7 +4749,8 @@ impl Warrant {
             level.is_allow() || level.is_expect()
         };
         // Whatever the rules below make of them, findings the lint is
-        // allowed or expected at go on their function's line.
+        // allowed or expected at, or reports as warnings, go on their
+        // function's line.
         for p in &mine {
             self.note_silenced(tcx, p.caller, p.lint, p.hir_id);
         }
@@ -4881,21 +4887,27 @@ impl Warrant {
     }
 
     /// Notes, for the line of `caller` in the claims snapshot, a finding of
-    /// `lint` against its claims at `hir_id`, if it is not reported because
-    /// the lint is allowed or expected there (#41): by an attribute on the
-    /// function, on anything around `hir_id` in it, on its module or crate,
-    /// or on the command line. The level is rustc's at that node, so the
-    /// note does not depend on the order findings are made in.
+    /// `lint` against its claims at `hir_id` that passes the build: one not
+    /// reported because the lint is allowed or expected there (#41), or
+    /// reported as a warning (warn or force-warn, #61), by an attribute on
+    /// the function, on anything around `hir_id` in it, on its module or
+    /// crate, by the command line, or by the lint's default level
+    /// (`warrant_unknown_callee`'s is warn). The level is rustc's at that
+    /// node, after `warnings` and `--cap-lints`, so `-D warnings` makes it
+    /// deny, which fails the build and needs no mark; and the note does not
+    /// depend on the order findings are made in.
     fn note_silenced(&self, tcx: TyCtxt<'_>, caller: DefId, lint: &'static Lint, hir_id: HirId) {
-        let level = tcx.lint_level_spec_at_node(lint, hir_id);
+        let level = tcx.lint_level_spec_at_node(lint, hir_id).level();
         let mut noted = self.noted.borrow_mut();
-        if level.is_allow() {
-            let noted = noted.entry(caller).or_default();
-            noted.allowed.insert(lint.name_lower());
-        } else if level.is_expect() {
-            let noted = noted.entry(caller).or_default();
-            noted.expected.insert(lint.name_lower());
-        }
+        let list = match level {
+            rustc_lint::Level::Allow => &mut noted.entry(caller).or_default().allowed,
+            rustc_lint::Level::Expect => &mut noted.entry(caller).or_default().expected,
+            rustc_lint::Level::Warn | rustc_lint::Level::ForceWarn => {
+                &mut noted.entry(caller).or_default().warned
+            }
+            rustc_lint::Level::Deny | rustc_lint::Level::Forbid => return,
+        };
+        list.insert(lint.name_lower());
     }
 }
 

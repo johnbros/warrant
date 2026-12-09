@@ -15,7 +15,8 @@
 //!   claims come from a claims-table entry (marked `table`, #52) and no
 //!   longer cover the callee's, since nothing checks its body at all;
 //! - *absorbed*: its claims already cover the callee's new ones;
-//! - *silenced*: an `allow` or `expect` on its line covers the finding;
+//! - *silenced*: an `allow`, `expect` or `warn` mark on its line covers the
+//!   finding: the lint found it and the build passed (#41, #61);
 //! - *breaks*: its claims do not cover the callee's, and the lint reports
 //!   it;
 //! - *unclaimed*: it has no claims, so nothing checks what it relies on.
@@ -545,13 +546,16 @@ fn lints_of(excess: &Excess) -> Vec<&'static str> {
     lints
 }
 
-/// Whether `marks` silence every one of `lints`.
+/// Whether `marks` silence every one of `lints`: each is allowed,
+/// expected or left at warn level on the line, so a finding of it passes
+/// the build.
 fn silences(marks: Option<&Marks>, lints: &[&str]) -> bool {
     marks.is_some_and(|marks| {
         lints.iter().all(|lint| {
             marks
                 .allowed()
                 .chain(marks.expected())
+                .chain(marks.warned())
                 .any(|silenced| silenced == *lint)
         })
     })
@@ -829,8 +833,9 @@ mod tests {
         (
             format!("{name}.claims"),
             format!(
-                "# warrant claims v7: crate `{crate_name}` ({kind}). Written by warrant-lint; \
-                 do not edit.\n{body}"
+                "# warrant claims v{}: crate `{crate_name}` ({kind}). Written by \
+                 warrant-lint; do not edit.\n{body}",
+                crate::SNAPSHOT_VERSION
             ),
         )
     }
@@ -847,7 +852,8 @@ mod tests {
                  breaks = effects(db_read)\n\
                  propagates = effects(db_read)\n\
                  silences = effects(db_read)  # allow(warrant_effects)\n\
-                 top = effects(db_read)\n",
+                 top = effects(db_read)\n\
+                 warns = effects(db_read)  # warn(warrant_effects)\n",
             ),
         ];
         let head = [
@@ -859,7 +865,8 @@ mod tests {
                  breaks = effects(db_read)\n\
                  propagates = effects(db_read, db_write)\n\
                  silences = effects(db_read)  # allow(warrant_effects)\n\
-                 top = effects(db_read)\n",
+                 top = effects(db_read)\n\
+                 warns = effects(db_read)  # warn(warrant_effects)\n",
             ),
         ];
         let mut report = diff(base, head).unwrap();
@@ -885,6 +892,7 @@ mod tests {
                     (15, "helper", ""),
                     (16, "top", "effects(db_read)"),
                     (17, "main", ""),
+                    (18, "warns", "effects(db_read)  # warn(warrant_effects)"),
                 ],
                 &[],
                 &[
@@ -897,6 +905,7 @@ mod tests {
                     (16, 15),
                     (17, 13),
                     (17, 10),
+                    (18, 1),
                 ],
             ),
         ]);
@@ -923,6 +932,7 @@ store (lib)
           unclaimed: helper
           propagated: propagates = effects(db_read, db_write)
           silenced: silences = effects(db_read)  # allow(warrant_effects)
+          silenced: warns = effects(db_read)  # warn(warrant_effects)
           breaks: top = effects(db_read)  (through helper)
 "
         );

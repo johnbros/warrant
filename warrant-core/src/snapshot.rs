@@ -2,7 +2,7 @@
 //! written to a file that is committed with the code (#13, provisional).
 //!
 //! ```text
-//! # warrant claims v7: crate `store` (lib). Written by warrant-lint; do not edit.
+//! # warrant claims v8: crate `store` (lib). Written by warrant-lint; do not edit.
 //! cart::Cart::add = pure
 //! db::export_prices = assert(idempotent), effects(fs)
 //! ```
@@ -14,7 +14,7 @@
 //! has none:
 //!
 //! ```text
-//! # warrant claims v7: crate `sim` (lib). Written by warrant-lint; do not edit.
+//! # warrant claims v8: crate `sim` (lib). Written by warrant-lint; do not edit.
 //! # default `sim` = deterministic, pure
 //! # default `sim::debug` = effects(console)
 //! sim::Rule::apply = deterministic, pure  # trait, default `sim`
@@ -38,10 +38,14 @@
 //! trait method's declaration (#48), and where its claims are not the whole
 //! story: they hold only apart from the streams and callbacks the function
 //! is handed (#36), or a finding against them was silenced with `allow` or
-//! `expect` (#41).
+//! `expect` (#41) or left at warn level (#61):
+//!
+//! ```text
+//! quote_with_tax = effects(db_read)  # warn(warrant_unknown_callee)
+//! ```
 //!
 //! [`SnapshotFile`] reads a whole file back, in the current format or the
-//! two before it, for the contract diff ([`crate::diff`]).
+//! three before it, for the contract diff ([`crate::diff`]).
 //!
 //! The lint collects the entries and writes the file; this module only says
 //! what the file contains, so the format is testable on stable. The text
@@ -67,12 +71,15 @@ use crate::{Claims, SyntaxError};
 /// rather than misreading it, but the bump says which reader applies.
 /// `7` added lines for functions whose claims come from a claims-table
 /// entry, marked `table` (#52), which a reader of `6` rejects; an older file
-/// simply lacks those lines.
-pub const SNAPSHOT_VERSION: u32 = 7;
+/// simply lacks those lines. `8` added the `warn` mark (#61), for a finding
+/// left at warn level, which a reader of `7` rejects; an older file has the
+/// finding and no mark.
+pub const SNAPSHOT_VERSION: u32 = 8;
 
 /// The oldest version [`SnapshotFile::parse`] reads. A v5 file differs
-/// from a v6 one only in having no `trait` mark, and a v6 one from a v7 one
-/// only in having no `table` lines, so a diff across either bump works;
+/// from a v6 one only in having no `trait` mark, a v6 one from a v7 one
+/// only in having no `table` lines, and a v7 one from a v8 one only in
+/// having no `warn` mark, so a diff across any of these bumps works;
 /// anything older is an error.
 pub const SNAPSHOT_OLDEST_READ: u32 = 5;
 
@@ -106,7 +113,12 @@ pub const SNAPSHOT_MARKS: &str = "  # ";
 ///   which its callers answer for where they pass them (#36).
 /// - `allow(lint, ...)`, `expect(lint, ...)`: a finding of these lints
 ///   against the claims, in the function's body, was silenced by an `allow`
-///   or an `expect`, so the claims may not hold (#41). Each list is sorted.
+///   or an `expect`, so the claims may not hold (#41).
+/// - `warn(lint, ...)`: a finding of these lints against the claims, in the
+///   function's body, was reported at warn level (or force-warn), so the
+///   build passed and the claims may not hold (v8, #61).
+///
+/// Each list of lints is sorted.
 ///
 /// Module paths, parameter names and lint names never contain a backtick,
 /// a comma or a parenthesis, so the marks read back unambiguously
@@ -118,6 +130,7 @@ pub struct Marks {
     apart_from: Vec<String>,
     allowed: BTreeSet<String>,
     expected: BTreeSet<String>,
+    warned: BTreeSet<String>,
 }
 
 /// Where a line's claims come from, when not from the function's own
@@ -172,6 +185,11 @@ impl Marks {
         self.expected.insert(lint.into());
     }
 
+    /// A finding of `lint` against the claims was reported at warn level.
+    pub fn add_warned(&mut self, lint: impl Into<String>) {
+        self.warned.insert(lint.into());
+    }
+
     /// Whether the function is a trait method's declaration.
     pub fn is_trait(&self) -> bool {
         self.trait_method
@@ -205,13 +223,23 @@ impl Marks {
         self.expected.iter().map(String::as_str)
     }
 
+    /// The lints a finding of which was reported at warn level, sorted.
+    pub fn warned(&self) -> impl Iterator<Item = &str> {
+        self.warned.iter().map(String::as_str)
+    }
+
+    /// Whether any finding against the claims passed the build: allowed,
+    /// expected or left at warn level.
+    pub fn has_silenced(&self) -> bool {
+        !self.allowed.is_empty() || !self.expected.is_empty() || !self.warned.is_empty()
+    }
+
     /// Whether there is nothing to mark.
     pub fn is_empty(&self) -> bool {
         !self.trait_method
             && self.from.is_none()
             && self.apart_from.is_empty()
-            && self.allowed.is_empty()
-            && self.expected.is_empty()
+            && !self.has_silenced()
     }
 
     /// Reads marks as [`Marks`]'s `Display` writes them (what follows
@@ -258,9 +286,13 @@ impl Marks {
                 let (lints, after) = after.split_once(')')?;
                 marks.allowed.extend(lints.split(", ").map(str::to_owned));
                 rest = after;
-            } else {
-                let (lints, after) = rest.strip_prefix("expect(")?.split_once(')')?;
+            } else if let Some(after) = rest.strip_prefix("expect(") {
+                let (lints, after) = after.split_once(')')?;
                 marks.expected.extend(lints.split(", ").map(str::to_owned));
+                rest = after;
+            } else {
+                let (lints, after) = rest.strip_prefix("warn(")?.split_once(')')?;
+                marks.warned.extend(lints.split(", ").map(str::to_owned));
                 rest = after;
             }
             if rest.is_empty() {
@@ -271,7 +303,8 @@ impl Marks {
         let empty_name = marks.default_module() == Some("")
             || marks.apart_from.iter().any(String::is_empty)
             || marks.allowed.contains("")
-            || marks.expected.contains("");
+            || marks.expected.contains("")
+            || marks.warned.contains("");
         // Only the canonical spelling reads back.
         (!marks.is_empty() && !empty_name && marks.to_string() == text).then_some(marks)
     }
@@ -292,7 +325,11 @@ impl fmt::Display for Marks {
             let names: Vec<String> = self.apart_from.iter().map(|n| format!("`{n}`")).collect();
             parts.push(format!("apart from {}", names.join(", ")));
         }
-        for (word, lints) in [("allow", &self.allowed), ("expect", &self.expected)] {
+        for (word, lints) in [
+            ("allow", &self.allowed),
+            ("expect", &self.expected),
+            ("warn", &self.warned),
+        ] {
             if !lints.is_empty() {
                 let lints: Vec<&str> = lints.iter().map(String::as_str).collect();
                 parts.push(format!("{word}({})", lints.join(", ")));
@@ -388,6 +425,8 @@ pub enum ReadErrorKind {
     TraitMarkInV5,
     /// A `table` mark in a file older than v7, which has none.
     TableMarkBeforeV7(u32),
+    /// A `warn` mark in a file older than v8, which has none.
+    WarnMarkBeforeV8(u32),
 }
 
 impl fmt::Display for ReadError {
@@ -431,6 +470,9 @@ impl fmt::Display for ReadError {
                     f,
                     "the `table` mark is v7's, and the header says v{version}"
                 )
+            }
+            ReadErrorKind::WarnMarkBeforeV8(version) => {
+                write!(f, "the `warn` mark is v8's, and the header says v{version}")
             }
         }
     }
@@ -493,6 +535,9 @@ impl SnapshotFile {
                     ReadErrorKind::TableMarkBeforeV7(file.version),
                 ));
             }
+            if marks.warned().next().is_some() && file.version < 8 {
+                return Err(error(number, ReadErrorKind::WarnMarkBeforeV8(file.version)));
+            }
             file.lines.push(SnapshotLine {
                 path: path.to_owned(),
                 claims: claims(number, text)?,
@@ -503,7 +548,7 @@ impl SnapshotFile {
     }
 }
 
-/// Reads a header, ``# warrant claims v7: crate `store` (lib). Written by
+/// Reads a header, ``# warrant claims v8: crate `store` (lib). Written by
 /// warrant-lint; do not edit.``, as `(version, crate, kind)`. The version
 /// is checked first, so an old or new file is reported as such even if the
 /// rest of its header differs.
@@ -653,7 +698,7 @@ mod tests {
     fn renders_a_header_then_sorted_lines_in_attribute_syntax() {
         assert_eq!(
             sample().render("store", "lib"),
-            "# warrant claims v7: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v8: crate `store` (lib). Written by warrant-lint; do not edit.\n\
              <cart::Cart as std::default::Default>::default = pure\n\
              cart::Cart::add = pure\n\
              db::export_prices = assert(idempotent), effects(fs)\n\
@@ -682,7 +727,7 @@ mod tests {
         snapshot.add("sim::hash", &claims("assert(deterministic), pure"));
         assert_eq!(
             snapshot.render("sim", "lib"),
-            "# warrant claims v7: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v8: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              sim::hash = pure, assert(deterministic)\n\
              sim::sorted_ids = assert(deterministic), effects(may_panic)\n\
              sim::step = deterministic, pure\n"
@@ -714,7 +759,7 @@ mod tests {
         assert!(!snapshot.is_empty());
         assert_eq!(
             snapshot.render("sim", "lib"),
-            "# warrant claims v7: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v8: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              # default `sim` = deterministic, pure\n\
              # default `sim::debug` = effects(console)\n\
              sim::debug::trace = effects(console)  # default `sim::debug`\n\
@@ -726,7 +771,7 @@ mod tests {
         assert!(!only_default.is_empty());
         assert_eq!(
             only_default.render("sim", "lib"),
-            "# warrant claims v7: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v8: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              # default `sim` = deterministic, pure\n"
         );
     }
@@ -748,7 +793,7 @@ mod tests {
     fn empty_snapshot_is_only_the_header() {
         assert_eq!(
             Snapshot::new().render("app", "bin"),
-            "# warrant claims v7: crate `app` (bin). Written by warrant-lint; do not edit.\n"
+            "# warrant claims v8: crate `app` (bin). Written by warrant-lint; do not edit.\n"
         );
     }
 
@@ -796,7 +841,7 @@ mod tests {
         assert_eq!(snapshot.duplicate_paths(), ["outer::inner"]);
         assert_eq!(
             snapshot.render("c", "lib"),
-            "# warrant claims v7: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v8: crate `c` (lib). Written by warrant-lint; do not edit.\n\
              other = pure\n\
              outer::inner = effects(fs)\n\
              outer::inner = pure\n\
@@ -827,7 +872,7 @@ mod tests {
         let text = snapshot.render("store", "lib");
         assert_eq!(
             text,
-            "# warrant claims v7: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v8: crate `store` (lib). Written by warrant-lint; do not edit.\n\
              <std::vec::Vec<units::Qty<_>> as units::Unit>::unit = pure\n\
              <units::Cents as std::convert::From<u32>>::from = pure\n\
              <units::Cents as std::convert::From<u64>>::from = pure\n\
@@ -901,7 +946,8 @@ mod tests {
     /// The marks of #36 and #41, alone and after a default's, in their fixed
     /// order: `trait` (#48), `table` (#52) or a default, the parameters the
     /// claims hold apart from (in the order given, each once), then
-    /// `allow(...)` and `expect(...)`, each sorted and without repeats.
+    /// `allow(...)`, `expect(...)` and `warn(...)` (#61), each sorted and
+    /// without repeats.
     #[test]
     fn marks_are_written_in_a_fixed_order() {
         let mut snapshot = Snapshot::new();
@@ -947,17 +993,31 @@ mod tests {
         tabled_trait.set_table();
         tabled_trait.add_allowed("warrant_effects");
         snapshot.add_marked("legacy::Source::read", &claims("effects(fs)"), tabled_trait);
+        let mut warned = Marks::new();
+        warned.add_warned("warrant_unknown_callee");
+        warned.add_warned("warrant_effects");
+        warned.add_warned("warrant_unknown_callee");
+        snapshot.add_marked("quote_with_tax", &claims("effects(db_read)"), warned);
+        let mut silenced = covered("sim");
+        silenced.add_warned("warrant_unknown_callee");
+        silenced.add_expected("warrant_deterministic");
+        silenced.add_allowed("warrant_effects");
+        silenced.add_apart_from("r");
+        snapshot.add_marked("sim::all_three", &claims("pure"), silenced);
         assert_eq!(
             snapshot.render("c", "lib"),
-            "# warrant claims v7: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v8: crate `c` (lib). Written by warrant-lint; do not edit.\n\
              Rule::apply = deterministic, pure  # trait, default `sim`\n\
              allowed = deterministic, pure  # default `wrepro`, allow(warrant_effects)\n\
              apply = pure  # apart from `f`, `g`\n\
              f = pure  # expect(warrant_effects, warrant_unverified)\n\
              legacy::Source::read = effects(fs)  # trait, table, allow(warrant_effects)\n\
              orders::Notifier::notify = effects(network)  # trait\n\
+             quote_with_tax = effects(db_read)  # warn(warrant_effects, warrant_unknown_callee)\n\
              read_one = deterministic, pure  # default `probe`, apart from `r`\n\
              receipt::Heading::label = pure  # table\n\
+             sim::all_three = pure  # default `sim`, apart from `r`, allow(warrant_effects), \
+             expect(warrant_deterministic), warn(warrant_unknown_callee)\n\
              sim::everything = pure  # trait, default `sim`, apart from `out`, `hook`, \
              allow(warrant_effects, warrant_unknown_callee), expect(warrant_deterministic)\n"
         );
@@ -1039,6 +1099,24 @@ mod tests {
         assert_eq!(marks.apart_from(), ["r", "f"]);
         assert_eq!(marks.allowed().collect::<Vec<_>>(), ["warrant_effects"]);
         assert_eq!(marks.expected().collect::<Vec<_>>(), ["warrant_unverified"]);
+        assert_eq!(marks.warned().next(), None);
+        assert!(marks.has_silenced());
+        let mut warned = marks.clone();
+        warned.add_warned("warrant_unknown_callee");
+        warned.add_warned("warrant_effects");
+        let text = "default `sim`, apart from `r`, `f`, allow(warrant_effects), \
+                    expect(warrant_unverified), warn(warrant_effects, warrant_unknown_callee)";
+        assert_eq!(warned.to_string(), text);
+        assert_eq!(Marks::parse(text), Some(warned.clone()));
+        assert_eq!(
+            warned.warned().collect::<Vec<_>>(),
+            ["warrant_effects", "warrant_unknown_callee"]
+        );
+        let mut alone = Marks::new();
+        assert!(!alone.has_silenced());
+        alone.add_warned("warrant_unknown_callee");
+        assert!(alone.has_silenced() && !alone.is_empty());
+        assert_eq!(Marks::parse("warn(warrant_unknown_callee)"), Some(alone));
         for bad in [
             "",
             "default `sim`,",
@@ -1068,6 +1146,18 @@ mod tests {
             "tables",
             "table ",
             "allow(warrant_effects), table",
+            "warn()",
+            "warn",
+            "warns(warrant_effects)",
+            "warn(warrant_unknown_callee, warrant_effects)",
+            "warn(warrant_effects, warrant_effects)",
+            "warn(warrant_effects), allow(warrant_effects)",
+            "warn(warrant_effects), expect(warrant_effects)",
+            "warn(warrant_effects), default `sim`",
+            "warn(warrant_effects), trait",
+            "warn(warrant_effects), warn(warrant_unverified)",
+            "warn(warrant_effects),warn(warrant_unverified)",
+            "warn(warrant_effects) ",
         ] {
             assert_eq!(Marks::parse(bad), None, "{bad}");
         }
@@ -1156,8 +1246,9 @@ mod tests {
         assert!(app.defaults.is_empty() && app.lines.is_empty());
     }
 
-    /// The two formats before this one read, as long as they have no mark
-    /// they can't have: `trait` before v6, `table` before v7.
+    /// The three formats before this one read, as long as they have no mark
+    /// they can't have: `trait` before v6, `table` before v7, `warn` before
+    /// v8.
     #[test]
     fn older_files_read_without_newer_marks() {
         let v5 = "# warrant claims v5: crate `store` (lib). Written by warrant-lint; do not edit.\n\
@@ -1198,8 +1289,47 @@ mod tests {
                 "line 4: the `table` mark is v7's, and the header says v6".to_owned()
             )
         );
-        let file = SnapshotFile::parse(&tabled.replacen("v6", "v7", 1)).unwrap();
+        let v7 = tabled.replacen("v6", "v7", 1);
+        let file = SnapshotFile::parse(&v7).unwrap();
         assert!(file.lines[1].marks.is_table());
+        assert!(
+            file.lines
+                .iter()
+                .all(|line| line.marks.warned().next().is_none())
+        );
+        // A `warn` mark is v8's: a v7 file has the finding and no mark.
+        let warned = v7.replace(
+            "effects(network)  # trait\n",
+            "effects(network)  # trait, warn(warrant_unknown_callee)\n",
+        );
+        assert_eq!(
+            SnapshotFile::parse(&warned),
+            Err(ReadError {
+                line: 3,
+                kind: ReadErrorKind::WarnMarkBeforeV8(7)
+            })
+        );
+        assert_eq!(
+            SnapshotFile::parse(&warned).unwrap_err().to_string(),
+            "line 3: the `warn` mark is v8's, and the header says v7"
+        );
+        for older in [5, 6] {
+            let text = warned
+                .replacen("v7", &format!("v{older}"), 1)
+                .replace("  # trait, ", "  # ")
+                .replace("pure  # table", "pure");
+            assert_eq!(
+                SnapshotFile::parse(&text).unwrap_err().kind,
+                ReadErrorKind::WarnMarkBeforeV8(older),
+                "{text}"
+            );
+        }
+        let file = SnapshotFile::parse(&warned.replacen("v7", "v8", 1)).unwrap();
+        assert_eq!(file.version, 8);
+        assert_eq!(
+            file.lines[0].marks.warned().collect::<Vec<_>>(),
+            ["warrant_unknown_callee"]
+        );
     }
 
     /// What does not read, and the line it is reported on.
@@ -1215,19 +1345,19 @@ mod tests {
             "f = pure\n",
             "# warrant claims: crate `store` (lib). Written by warrant-lint; do not edit.\n",
             "# warrant claims vx: crate `store` (lib). Written by warrant-lint; do not edit.\n",
-            "# warrant claims v7: crate `store` (lib).\n",
-            "# warrant claims v7: crate `store` (rlib). Written by warrant-lint; do not edit.\n",
-            "# warrant claims v7: crate `` (lib). Written by warrant-lint; do not edit.\n",
-            "# warrant claims v7: crate store (lib). Written by warrant-lint; do not edit.\n",
+            "# warrant claims v8: crate `store` (lib).\n",
+            "# warrant claims v8: crate `store` (rlib). Written by warrant-lint; do not edit.\n",
+            "# warrant claims v8: crate `` (lib). Written by warrant-lint; do not edit.\n",
+            "# warrant claims v8: crate store (lib). Written by warrant-lint; do not edit.\n",
         ] {
             assert_eq!(kind(bad), (1, ReadErrorKind::NotAHeader), "{bad}");
         }
-        let versioned = |version: u32| header.replacen("v7", &format!("v{version}"), 1);
+        let versioned = |version: u32| header.replacen("v8", &format!("v{version}"), 1);
         assert_eq!(kind(&versioned(4)), (1, ReadErrorKind::Version(4)));
-        assert_eq!(kind(&versioned(8)), (1, ReadErrorKind::Version(8)));
+        assert_eq!(kind(&versioned(9)), (1, ReadErrorKind::Version(9)));
         assert_eq!(
-            SnapshotFile::parse(&versioned(8)).unwrap_err().to_string(),
-            "line 1: the snapshot is format v8, newer than this reader (v5 to v7 are read); \
+            SnapshotFile::parse(&versioned(9)).unwrap_err().to_string(),
+            "line 1: the snapshot is format v9, newer than this reader (v5 to v8 are read); \
              update cargo-warrant"
         );
         for bad in [
