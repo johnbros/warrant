@@ -212,6 +212,20 @@ fn asserted_but_connects(path: &str) {
     let _ = std::net::TcpStream::connect("127.0.0.1:9");
 }
 
+// A Unix domain socket is `network` (#60): connecting to one by its path
+// looks the path up, so it is `fs` too, and writing to it is `network`.
+#[cfg(unix)]
+#[warrant(effects(network))]
+fn local_connect(path: &str) -> Option<std::os::unix::net::UnixStream> {
+    std::os::unix::net::UnixStream::connect(path).ok()
+}
+
+#[cfg(unix)]
+#[warrant(pure)]
+fn local_send(stream: &mut std::os::unix::net::UnixStream) {
+    let _ = stream.write_all(b"x");
+}
+
 // `Ord::clamp` panics if `min > max`, and its entry says so. Called on an
 // integer, the call is keyed both `i64::clamp` and `std::cmp::Ord::clamp`.
 // Neither entry names `clamp` on `i64` exactly, so the call keeps to both:
@@ -381,6 +395,10 @@ fn main() {
     idempotent_but_appends("x");
     save_snapshot_unasserted("x", "y");
     asserted_but_connects("x");
+    #[cfg(unix)]
+    if let Some(mut stream) = local_connect("x.sock") {
+        local_send(&mut stream);
+    }
     pure_but_passes_a_writer(&[1]);
     let _ = pure_but_passes_an_undeclared_function(&[1]);
     let visit = Visit {

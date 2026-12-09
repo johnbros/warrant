@@ -311,8 +311,24 @@ LL |     let _ = std::net::TcpStream::connect("127.0.0.1:9");
    |
    = note: the claims on `std::net::TcpStream::connect` come from the built-in table: `"std::net::*" = "effects(network)"`
 
+error: `local_connect` calls `std::os::unix::net::UnixStream::connect`, which has effect `fs` that `local_connect` does not declare
+  --> $DIR/std_fail.rs:220:5
+   |
+LL |     std::os::unix::net::UnixStream::connect(path).ok()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::os::unix::net::UnixStream::connect` come from the built-in table: `"std::os::unix::net::UnixStream::connect" = "effects(fs, network)"`
+
+error: `local_send` is declared `pure` but calls `std::os::unix::net::UnixStream::write_all`, which has effect `network`
+  --> $DIR/std_fail.rs:226:13
+   |
+LL |     let _ = stream.write_all(b"x");
+   |             ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `std::os::unix::net::UnixStream::write_all` combine two entries in the built-in table, `"std::os::unix::net::*" = "effects(network)"` for its type and `"std::io::Write::write_all" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
 error: `clamp_method` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:222:5
+  --> $DIR/std_fail.rs:236:5
    |
 LL |     x.clamp(lo, hi)
    |     ^^^^^^^^^^^^^^^
@@ -321,7 +337,7 @@ LL |     x.clamp(lo, hi)
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `clamp_trait` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:227:5
+  --> $DIR/std_fail.rs:241:5
    |
 LL |     Ord::clamp(x, lo, hi)
    |     ^^^^^^^^^^^^^^^^^^^^^
@@ -330,7 +346,7 @@ LL |     Ord::clamp(x, lo, hi)
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `isqrt_method` is declared `pure` but calls `i64::isqrt`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:233:5
+  --> $DIR/std_fail.rs:247:5
    |
 LL |     x.isqrt()
    |     ^^^^^^^^^
@@ -338,7 +354,7 @@ LL |     x.isqrt()
    = note: the claims on `i64::isqrt` come from the built-in table: `"i64::isqrt" = "deterministic, effects(may_panic)"`
 
 error: `clamp_reversed` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:243:13
+  --> $DIR/std_fail.rs:257:13
    |
 LL |     let n = x.clamp(10, -10);
    |             ^^^^^^^^^^^^^^^^
@@ -347,7 +363,7 @@ LL |     let n = x.clamp(10, -10);
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `clamp_reversed` is declared `pure` but calls `f64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:244:15
+  --> $DIR/std_fail.rs:258:15
    |
 LL |     let nan = f.clamp(f64::NAN, 1.0);
    |               ^^^^^^^^^^^^^^^^^^^^^^
@@ -356,7 +372,7 @@ LL |     let nan = f.clamp(f64::NAN, 1.0);
    = note: the claims on `f64::clamp` come from the built-in table: `"f64::clamp" = "effects(may_panic)"`
 
 error: `clamp_reversed` is declared `pure` but calls `f64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:245:16
+  --> $DIR/std_fail.rs:259:16
    |
 LL |     let open = f.clamp(lo, 1.0);
    |                ^^^^^^^^^^^^^^^^
@@ -365,7 +381,7 @@ LL |     let open = f.clamp(lo, 1.0);
    = note: the claims on `f64::clamp` come from the built-in table: `"f64::clamp" = "effects(may_panic)"`
 
 error: `clamp_expressions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:253:19
+  --> $DIR/std_fail.rs:267:19
    |
 LL |     let runtime = v.clamp(0, hi);
    |                   ^^^^^^^^^^^^^^
@@ -374,7 +390,7 @@ LL |     let runtime = v.clamp(0, hi);
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `clamp_expressions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:254:20
+  --> $DIR/std_fail.rs:268:20
    |
 LL |     let reversed = v.clamp(4 * ONE, -4 * ONE);
    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -383,7 +399,7 @@ LL |     let reversed = v.clamp(4 * ONE, -4 * ONE);
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `clamp_expressions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:255:19
+  --> $DIR/std_fail.rs:269:19
    |
 LL |     let by_zero = v.clamp(0, ONE / (END - 40));
    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -392,7 +408,7 @@ LL |     let by_zero = v.clamp(0, ONE / (END - 40));
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `swap_unchecked` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:265:5
+  --> $DIR/std_fail.rs:279:5
    |
 LL |     a.swap(0, i);
    |     ^^^^^^^^^^^^
@@ -401,7 +417,7 @@ LL |     a.swap(0, i);
    = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
 
 error: `swap_unchecked` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:266:5
+  --> $DIR/std_fail.rs:280:5
    |
 LL |     a.swap(0, 3);
    |     ^^^^^^^^^^^^
@@ -410,7 +426,7 @@ LL |     a.swap(0, 3);
    = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
 
 error: `swap_unchecked` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:267:5
+  --> $DIR/std_fail.rs:281:5
    |
 LL |     s.swap(0, 1);
    |     ^^^^^^^^^^^^
@@ -418,7 +434,7 @@ LL |     s.swap(0, 1);
    = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
 
 error: `swap_unchecked` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:268:5
+  --> $DIR/std_fail.rs:282:5
    |
 LL |     v.swap(0, 1);
    |     ^^^^^^^^^^^^
@@ -426,7 +442,7 @@ LL |     v.swap(0, 1);
    = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
 
 error: `swap_wrapping` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:290:5
+  --> $DIR/std_fail.rs:304:5
    |
 LL |     a.swap(x % 0, x % (SHORT + 1));
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -435,7 +451,7 @@ LL |     a.swap(x % 0, x % (SHORT + 1));
    = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
 
 error: `swap_wrapping` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:291:5
+  --> $DIR/std_fail.rs:305:5
    |
 LL |     a.swap(x & SHORT, 1);
    |     ^^^^^^^^^^^^^^^^^^^^
@@ -444,7 +460,7 @@ LL |     a.swap(x & SHORT, 1);
    = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
 
 error: `swap_wrapping` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:292:5
+  --> $DIR/std_fail.rs:306:5
    |
 LL |     a.swap(Ring(x) % SHORT, x.min(2));
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -453,7 +469,7 @@ LL |     a.swap(Ring(x) % SHORT, x.min(2));
    = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
 
 error: `swap_wrapping` is declared `pure` but calls `slice::swap`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:293:5
+  --> $DIR/std_fail.rs:307:5
    |
 LL |     g.swap(x % N, 0);
    |     ^^^^^^^^^^^^^^^^
@@ -461,7 +477,7 @@ LL |     g.swap(x % N, 0);
    = note: the claims on `slice::swap` come from the built-in table: `"slice::swap" = "deterministic, effects(may_panic)"`
 
 error: `copy_unchecked` is declared `pure` but calls `slice::copy_from_slice`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:310:5
+  --> $DIR/std_fail.rs:324:5
    |
 LL |     dst.copy_from_slice(bytes);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -470,7 +486,7 @@ LL |     dst.copy_from_slice(bytes);
    = note: the claims on `slice::copy_from_slice` come from the built-in table: `"slice::copy_from_slice" = "deterministic, effects(may_panic)"`
 
 error: `copy_unchecked` is declared `pure` but calls `slice::copy_from_slice`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:311:5
+  --> $DIR/std_fail.rs:325:5
    |
 LL |     dst.copy_from_slice(&bytes[..4]);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -479,7 +495,7 @@ LL |     dst.copy_from_slice(&bytes[..4]);
    = note: the claims on `slice::copy_from_slice` come from the built-in table: `"slice::copy_from_slice" = "deterministic, effects(may_panic)"`
 
 error: `copy_unchecked` is declared `pure` but calls `slice::copy_from_slice`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:312:5
+  --> $DIR/std_fail.rs:326:5
    |
 LL |     dst.copy_from_slice(v);
    |     ^^^^^^^^^^^^^^^^^^^^^^
@@ -488,7 +504,7 @@ LL |     dst.copy_from_slice(v);
    = note: the claims on `slice::copy_from_slice` come from the built-in table: `"slice::copy_from_slice" = "deterministic, effects(may_panic)"`
 
 error: `copy_unchecked` is declared `pure` but calls `slice::copy_from_slice`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:313:5
+  --> $DIR/std_fail.rs:327:5
    |
 LL |     dst.copy_from_slice(short);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -497,7 +513,7 @@ LL |     dst.copy_from_slice(short);
    = note: the claims on `slice::copy_from_slice` come from the built-in table: `"slice::copy_from_slice" = "deterministic, effects(may_panic)"`
 
 error: `copy_unchecked` is declared `pure` but calls `slice::copy_from_slice`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:314:5
+  --> $DIR/std_fail.rs:328:5
    |
 LL |     g.copy_from_slice(h);
    |     ^^^^^^^^^^^^^^^^^^^^
@@ -506,7 +522,7 @@ LL |     g.copy_from_slice(h);
    = note: the claims on `slice::copy_from_slice` come from the built-in table: `"slice::copy_from_slice" = "deterministic, effects(may_panic)"`
 
 error: `copy_unchecked` is declared `pure` but calls `slice::copy_from_slice`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:315:5
+  --> $DIR/std_fail.rs:329:5
    |
 LL |     v.clone().as_mut_slice().copy_from_slice(&[0; 2]);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -515,13 +531,13 @@ LL |     v.clone().as_mut_slice().copy_from_slice(&[0; 2]);
    = note: the claims on `slice::copy_from_slice` come from the built-in table: `"slice::copy_from_slice" = "deterministic, effects(may_panic)"`
 
 error: `clone_checked` is declared `pure` but calls `slice::clone_from_slice`, which may call `<Checked as std::clone::Clone>::clone`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:333:5
+  --> $DIR/std_fail.rs:347:5
    |
 LL |     dst.clone_from_slice(src);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `<Checked as std::clone::Clone>::clone` is declared here
-  --> $DIR/std_fail.rs:325:5
+  --> $DIR/std_fail.rs:339:5
    |
 LL |     fn clone(&self) -> Self {
    |     ^^^^^^^^^^^^^^^^^^^^^^^
@@ -529,7 +545,7 @@ LL |     fn clone(&self) -> Self {
    = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`
 
 error: `clamp_conversions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:342:20
+  --> $DIR/std_fail.rs:356:20
    |
 LL |     let fallible = v.clamp(0, i64::try_from(u64::MAX).unwrap_or(i64::MAX));
    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -538,7 +554,7 @@ LL |     let fallible = v.clamp(0, i64::try_from(u64::MAX).unwrap_or(i64::MAX));
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `clamp_conversions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:343:19
+  --> $DIR/std_fail.rs:357:19
    |
 LL |     let runtime = v.clamp(i64::from(n), 100);
    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -547,7 +563,7 @@ LL |     let runtime = v.clamp(i64::from(n), 100);
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `clamp_conversions` is declared `pure` but calls `f64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:344:17
+  --> $DIR/std_fail.rs:358:17
    |
 LL |     let float = f.clamp(f64::from(1u8), 2.0);
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -556,7 +572,7 @@ LL |     let float = f.clamp(f64::from(1u8), 2.0);
    = note: the claims on `f64::clamp` come from the built-in table: `"f64::clamp" = "effects(may_panic)"`
 
 error: `clamp_conversions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:345:17
+  --> $DIR/std_fail.rs:359:17
    |
 LL |     let calls = v.clamp(i64::min(1, 2), i64::max(3, 4));
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -565,7 +581,7 @@ LL |     let calls = v.clamp(i64::min(1, 2), i64::max(3, 4));
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `clamp_conversions` is declared `pure` but calls `i64::clamp`, which has effect `may_panic`
-  --> $DIR/std_fail.rs:346:15
+  --> $DIR/std_fail.rs:360:15
    |
 LL |     let one = v.clamp(n.into(), i64::max(3, 4));
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -574,12 +590,12 @@ LL |     let one = v.clamp(n.into(), i64::max(3, 4));
    = note: the claims on `i64::clamp` combine two entries in the built-in table, `"i64::*" = "pure, deterministic"` for its type and `"std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `every_other_argument` calls `std::env::Args::step_by`, which has effect `may_panic` that `every_other_argument` does not declare
-  --> $DIR/std_fail.rs:355:5
+  --> $DIR/std_fail.rs:369:5
    |
 LL |     std::env::args().step_by(step).collect()
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: the claims on `std::env::Args::step_by` combine two entries in the built-in table, `"std::env::*" = "effects(env)"` for its type and `"std::iter::Iterator::step_by" = "deterministic, effects(may_panic)"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
-error: aborting due to 61 previous errors; 1 warning emitted
+error: aborting due to 63 previous errors; 1 warning emitted
 

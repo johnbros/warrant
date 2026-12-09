@@ -165,8 +165,18 @@ LL | fn closes(file: std::fs::File) -> bool {
    = note: the claims on `std::fs::File::drop` come from the built-in table: `"std::fs::File::drop" = "effects(fs)"`
    = help: if `closes` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
 
+error: `closes_local` is declared `pure` but drops a value of type `std::os::unix::net::UnixStream`, running `std::os::unix::net::UnixStream::drop`, which has effect `network`
+  --> $DIR/drop_fail.rs:128:17
+   |
+LL | fn closes_local(stream: std::os::unix::net::UnixStream) -> bool {
+   |                 ^^^^^^
+   |
+   = note: a value of type `std::os::unix::net::UnixStream` is dropped in `closes_local`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = note: the claims on `std::os::unix::net::UnixStream::drop` come from the built-in table: `"std::os::unix::net::UnixStream::drop" = "effects(network)"`
+   = help: if `closes_local` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
 error: `buffered` is declared `pure` but drops a value of type `std::io::BufWriter<std::io::Stdout>`, running `<std::io::Stdout as std::io::Write>::write`, which has effect `console`
-  --> $DIR/drop_fail.rs:127:13
+  --> $DIR/drop_fail.rs:135:13
    |
 LL | fn buffered(writer: std::io::BufWriter<std::io::Stdout>) -> bool {
    |             ^^^^^^
@@ -177,7 +187,7 @@ LL | fn buffered(writer: std::io::BufWriter<std::io::Stdout>) -> bool {
    = help: if `buffered` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
 
 error: `opens` is declared `pure` but calls `std::fs::File::open`, which has effect `fs`
-  --> $DIR/drop_fail.rs:136:5
+  --> $DIR/drop_fail.rs:144:5
    |
 LL |     std::fs::File::open(path).is_ok()
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -185,13 +195,13 @@ LL |     std::fs::File::open(path).is_ok()
    = note: the claims on `std::fs::File::open` come from the built-in table: `"std::fs::*" = "effects(fs)"`
 
 error: `counts` is declared `deterministic` but drops a value of type `Counter`, running `<Counter as std::ops::Drop>::drop`, which is not
-  --> $DIR/drop_fail.rs:152:9
+  --> $DIR/drop_fail.rs:160:9
    |
 LL |     let c = Counter(n);
    |         ^
    |
 note: `<Counter as std::ops::Drop>::drop` is declared here
-  --> $DIR/drop_fail.rs:145:5
+  --> $DIR/drop_fail.rs:153:5
    |
 LL |     fn drop(&mut self) {
    |     ^^^^^^^^^^^^^^^^^^
@@ -204,13 +214,13 @@ LL |     fn drop(&mut self) {
    = note: `#[deny(warrant_deterministic)]` on by default
 
 warning: `<Temp as std::ops::Drop>::drop` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Drop::drop`
-  --> $DIR/drop_fail.rs:162:5
+  --> $DIR/drop_fail.rs:170:5
    |
 LL |     fn drop(&mut self) {
    |     ^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `std::fs::remove_file`, which has effect `fs`
-  --> $DIR/drop_fail.rs:163:17
+  --> $DIR/drop_fail.rs:171:17
    |
 LL |         let _ = std::fs::remove_file(&self.0);
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -220,7 +230,7 @@ LL |         let _ = std::fs::remove_file(&self.0);
    = note: `#[warn(warrant_impl_exceeds_default)]` on by default
 
 error: `temp_len` is declared `pure` but drops a value of type `Temp`, running `<Temp as std::ops::Drop>::drop`, which has no `#[warrant]` claim and does more than the claims the table gives `std::ops::Drop::drop`
-  --> $DIR/drop_fail.rs:169:9
+  --> $DIR/drop_fail.rs:177:9
    |
 LL |     let temp = Temp(path.to_owned());
    |         ^^^^
@@ -234,5 +244,5 @@ LL |     let temp = Temp(path.to_owned());
    = help: if `temp_len` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
    = note: `#[deny(warrant_unverified)]` on by default
 
-error: aborting due to 16 previous errors; 1 warning emitted
+error: aborting due to 17 previous errors; 1 warning emitted
 
