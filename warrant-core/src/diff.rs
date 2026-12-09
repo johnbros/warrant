@@ -36,10 +36,13 @@
 //! lines that carry it; the lines whose only change is the default's are
 //! not listed again. A line whose claims come from a claims-table entry
 //! (marked `table`, #52) is diffed like any other, so an entry widened in
-//! `dylint.toml` voids the lines it gives claims to. A lint newly in one of
-//! a line's silencing marks, `allow(...)`, `expect(...)` or `warn(...)`
-//! (#41, #61), voids it: the lint found the claims false and the build
-//! passed.
+//! `dylint.toml` voids the lines it gives claims to; a line whose claims
+//! move to such an entry from its own `#[warrant]` or a default, which are
+//! checked against the body, is warrant weakened, and the reverse
+//! strengthened (M3a, #61), the rule [`crate::risk`] ranks items by. A
+//! lint newly in one of a line's silencing marks, `allow(...)`,
+//! `expect(...)` or `warn(...)` (#41, #61), voids it: the lint found the
+//! claims false and the build passed.
 //!
 //! A `dylint.toml` setting that changes what lines were checked against
 //! without changing a line, `[warrant_lint] implicit_panics` (#57, #70), is
@@ -142,7 +145,7 @@ impl Builtin {
     ///
     /// Returns the entry and, if it is one of the implicit panics, the kind
     /// that layers it.
-    fn overridden(
+    pub(crate) fn overridden(
         &self,
         key: &str,
         implicit: &ImplicitPanics,
@@ -204,8 +207,10 @@ pub enum Class {
     /// silenced, a parameter the claims hold apart from added, a default
     /// removed, lines that can't be told apart.
     Voided,
-    /// The claim reads the same to callers, but a property went from
-    /// checked to asserted, so nothing proves it any more.
+    /// The claim reads the same to callers, but more of it rests on an
+    /// assertion: a property went from checked to asserted, a line's claims
+    /// now come from a claims-table entry (M3a), or a `dylint.toml` entry
+    /// no line shows was added or claims more (#71).
     Weakened,
     /// Safe for callers: the reverse of each voiding change, and a property
     /// going from asserted to checked.
@@ -884,7 +889,7 @@ fn config_entry(
 /// What `claims` claim beyond `bound`, one change line each: every effect
 /// `bound` has and `claims` do not, and every property (closed under
 /// implication) `claims` have and `bound` does not.
-fn beyond(claims: &Claims, bound: &Claims) -> Vec<String> {
+pub(crate) fn beyond(claims: &Claims, bound: &Claims) -> Vec<String> {
     let mut items: Vec<String> = bound
         .effects
         .difference(&claims.effects)
@@ -925,7 +930,7 @@ fn carried_by_lines<'t>(
 
 /// `path` without its `::<...>` segments: `units::Qty::<u8>::small` is
 /// `units::Qty::small`.
-fn without_generic_args(path: &str) -> String {
+pub(crate) fn without_generic_args(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     let mut rest = path;
     while let Some(start) = rest.find("::<") {
@@ -1595,30 +1600,51 @@ fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
         (None, true) => Source::Table,
         (None, false) => Source::Own,
     };
-    let text = match (source(old), source(new)) {
-        (Source::Default(module), Source::Own) => {
-            Some(format!("became an exception to default `{module}`"))
-        }
-        (Source::Own, Source::Default(module)) => Some(format!(
-            "no longer an exception: covered by default `{module}`"
+    // A `#[warrant]` and a default are both checked against the body; a
+    // claims-table entry is not, so a move to one weakens every item's
+    // warrant, and a move from one strengthens it (M3a, #61).
+    let (weakened, strengthened) = (
+        "every item checked -> asserted",
+        "every item asserted -> checked",
+    );
+    let change = match (source(old), source(new)) {
+        (Source::Default(module), Source::Own) => Some((
+            Class::Coverage,
+            format!("became an exception to default `{module}`"),
         )),
-        (Source::Default(before), Source::Default(after)) if before != after => {
-            Some(format!("covered by default `{before}` -> `{after}`"))
-        }
-        (Source::Own, Source::Table) => Some("claims now from a claims-table entry".to_owned()),
-        (Source::Table, Source::Own) => {
-            Some("claims no longer from a claims-table entry".to_owned())
-        }
-        (Source::Default(module), Source::Table) => Some(format!(
-            "covered by default `{module}` -> claims from a claims-table entry"
+        (Source::Own, Source::Default(module)) => Some((
+            Class::Coverage,
+            format!("no longer an exception: covered by default `{module}`"),
         )),
-        (Source::Table, Source::Default(module)) => Some(format!(
-            "claims from a claims-table entry -> covered by default `{module}`"
+        (Source::Default(before), Source::Default(after)) if before != after => Some((
+            Class::Coverage,
+            format!("covered by default `{before}` -> `{after}`"),
+        )),
+        (Source::Own, Source::Table) => Some((
+            Class::Weakened,
+            format!("claims now from a claims-table entry: {weakened}"),
+        )),
+        (Source::Table, Source::Own) => Some((
+            Class::Strengthened,
+            format!("claims no longer from a claims-table entry: {strengthened}"),
+        )),
+        (Source::Default(module), Source::Table) => Some((
+            Class::Weakened,
+            format!(
+                "covered by default `{module}` -> claims from a claims-table entry: {weakened}"
+            ),
+        )),
+        (Source::Table, Source::Default(module)) => Some((
+            Class::Strengthened,
+            format!(
+                "claims from a claims-table entry -> covered by default `{module}`: \
+                 {strengthened}"
+            ),
         )),
         _ => None,
     };
-    if let Some(text) = text {
-        changes.push(Change::new(Some(Class::Coverage), text));
+    if let Some((class, text)) = change {
+        changes.push(Change::new(Some(class), text));
     }
     match (old.is_trait(), new.is_trait()) {
         (false, true) => changes.push(Change::new(
@@ -2957,7 +2983,9 @@ is read as an ordinary function's
 
     /// A line whose claims come from a claims-table entry (#52) is diffed
     /// like any other: the entry widened voids it, narrowed strengthens it.
-    /// Its source changing is coverage.
+    /// Its claims moving to the table from a `#[warrant]` or a default is
+    /// warrant weakened, the reverse strengthened (M3a, #61); between a
+    /// `#[warrant]` and a default, both checked, it is coverage.
     #[test]
     fn a_line_from_the_claims_table() {
         let base = "\
@@ -3015,15 +3043,47 @@ old::d = pure  # default `store::old`
             store(base, head),
             "\
 store (lib)
-  coverage:
+  warrant weakened:
     a = pure  # (none) -> table
-      claims now from a claims-table entry
-    b = pure  # table -> (none)
-      claims no longer from a claims-table entry
+      claims now from a claims-table entry: every item checked -> asserted
     old::c = pure  # default `store::old` -> table
-      covered by default `store::old` -> claims from a claims-table entry
+      covered by default `store::old` -> claims from a claims-table entry: every item checked -> asserted
+  strengthened:
+    b = pure  # table -> (none)
+      claims no longer from a claims-table entry: every item asserted -> checked
     old::d = pure  # table -> default `store::old`
-      claims from a claims-table entry -> covered by default `store::old`
+      claims from a claims-table entry -> covered by default `store::old`: every item asserted -> checked
+"
+        );
+        let moved = self::report(&[file("store.lib", base)], &[file("store.lib", head)]);
+        assert!(!moved.is_voided());
+        assert!(moved.reaches(Class::Weakened));
+        assert_eq!(moved.count(Class::Weakened), 2);
+        assert_eq!(moved.count(Class::Strengthened), 2);
+        // A move to the table with a claim widened is voided, and says both.
+        assert_eq!(
+            store("a = pure\n", "a = effects(fs)  # table\n"),
+            "\
+store (lib)
+  voided:
+    a = pure -> effects(fs)  # (none) -> table
+      effect added: fs
+      property removed: idempotent
+      property removed: pure
+      claims now from a claims-table entry: every item checked -> asserted
+"
+        );
+        // Between a `#[warrant]` and a default, both checked: coverage.
+        assert_eq!(
+            store(
+                "# default `store` = pure\na = pure\n",
+                "# default `store` = pure\na = pure  # default `store`\n"
+            ),
+            "\
+store (lib)
+  coverage:
+    a = pure  # (none) -> default `store`
+      no longer an exception: covered by default `store`
 "
         );
     }

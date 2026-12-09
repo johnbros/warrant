@@ -29,8 +29,13 @@ Don't start later milestones without being asked.
   records (`warrant-core/src/check.rs`) and stale snapshot files; with
   `--since <base>` (#59) it checks only the members that changed or may
   hold claims, and what they depend on (`warrant-core/src/since.rs` is the
-  selection, `cargo-warrant/src/since.rs` reads its inputs). Stable, no
-  rustc dependency, a member of the root workspace; the parsing, diff and
+  selection, `cargo-warrant/src/since.rs` reads its inputs); `risk` (M3a,
+  #61) reads one revision's snapshots and `dylint.toml` as `diff` reads a
+  side and prints the risk map, each claim item's warrant
+  (`warrant-core/src/risk.rs`; `cargo-warrant/tests/risk.rs` checks the
+  shop's map against `cargo-warrant/tests/shop_risk.txt`, which it rewrites
+  in place on a difference, to review and commit). Stable, no rustc
+  dependency, a member of the root workspace; the parsing, diff, risk and
   join logic it calls live in `warrant-core`.
 - `warrant-lint/`: the Dylint library. Its own workspace, on the nightly pinned
   in `warrant-lint/rust-toolchain.toml`.
@@ -63,7 +68,9 @@ Don't start later milestones without being asked.
   Its `dylint.toml` turns on the claims snapshot, and the test requires the
   lint to reproduce `fixtures/shop/warrant/*.claims` byte for byte. When a
   fixture's claims change on purpose, the failing test leaves the new files
-  in place: read the `git diff` and commit them.
+  in place: read the `git diff` and commit them. The root workspace's
+  `cargo test` then rewrites `cargo-warrant/tests/shop_risk.txt`, the
+  shop's risk map, the same way.
   `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with
   the lint: `cargo warrant facts` on the shop must print
   `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new dump
