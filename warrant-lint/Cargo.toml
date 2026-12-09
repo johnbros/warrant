@@ -121,6 +121,16 @@ path = "ui/default_fail.rs"
 name = "consts_pass"
 path = "ui/consts_pass.rs"
 
+# Run with `ui/implicit_pass.dylint.toml` and `ui/implicit_fail.dylint.toml`,
+# which charge the standard library's implicit panics (#57).
+[[example]]
+name = "implicit_pass"
+path = "ui/implicit_pass.rs"
+
+[[example]]
+name = "implicit_fail"
+path = "ui/implicit_fail.rs"
+
 [dependencies]
 dylint_linting = "6.0"
 # Same major version as `dylint_linting`, whose config API returns `toml::Value`.

@@ -1,0 +1,11 @@
+# Passed to the `implicit_pass` UI test as the workspace's `dylint.toml`.
+
+[warrant_lint]
+# Charge the standard library's implicit panics (#57).
+implicit_panics = "charge"
+
+[warrant_lint.claims]
+# `Instant - Instant` saturates; `Instant - Duration`, which has the same
+# key, can panic. A project that only subtracts instants can say so; this
+# entry replaces the implicit one.
+"std::time::Instant::sub" = "pure, deterministic"

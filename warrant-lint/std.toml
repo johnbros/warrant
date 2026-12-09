@@ -39,6 +39,10 @@
 #     returns `Err` when the writer did not fail). So are failures of the
 #     environment that no argument causes: `println!` panics if writing to
 #     stdout fails (a closed pipe), and `std::io::_print` is `console` only.
+#     A workspace that sets `implicit_panics = "charge"` gets the std
+#     functions that panic on indexing, overflow and division by zero
+#     charged `may_panic` from `implicit_panics.toml`, layered over this
+#     file (#57).
 #   - Generic functions that call trait methods on their arguments
 #     (`Clone::clone`, `Iterator::map`, `str::parse`, `Vec::sort`) are listed
 #     as `pure` because std's own impls of those traits are. Calls through a

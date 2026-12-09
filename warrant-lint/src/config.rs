@@ -29,6 +29,18 @@
 //! "sim" = "pure, deterministic"
 //! "sim::debug" = "effects(console)"
 //! ```
+//!
+//! And it can charge the standard library's implicit panics (#57): with
+//! `implicit_panics = "charge"`, the entries in `implicit_panics.toml`
+//! (integer methods that overflow or divide by zero, indexing std's
+//! containers, `Duration` arithmetic, ...) are layered over the built-in
+//! table, before the user's own entries, so those functions are
+//! `may_panic`. The default, `"ignore"`, leaves them as `std.toml` says:
+//!
+//! ```toml
+//! [warrant_lint]
+//! implicit_panics = "charge"
+//! ```
 
 use std::fmt;
 
@@ -36,6 +48,10 @@ use warrant_core::{Defaults, Table};
 
 /// The built-in table, compiled into the lint.
 pub const BUILTIN: &str = include_str!("../std.toml");
+
+/// The built-in entries that charge implicit panics, layered over
+/// [`BUILTIN`] when `dylint.toml` says `implicit_panics = "charge"`.
+pub const IMPLICIT_PANICS: &str = include_str!("../implicit_panics.toml");
 
 /// The library's section in `dylint.toml`.
 pub const SECTION: &str = "warrant_lint";
@@ -50,11 +66,22 @@ const SNAPSHOT: &str = "snapshot";
 /// The key for default claims. Only the user's `dylint.toml` may set them.
 const DEFAULT: &str = "default";
 
+/// The key that turns on [`IMPLICIT_PANICS`]. Only the user's `dylint.toml`
+/// may set it.
+const IMPLICIT: &str = "implicit_panics";
+
+/// `implicit_panics`'s values: the default, and the one that charges them.
+const IGNORE: &str = "ignore";
+const CHARGE: &str = "charge";
+
 /// Where a table entry came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     /// `warrant-lint/std.toml`, shipped with the lint.
     Builtin,
+    /// `warrant-lint/implicit_panics.toml`, shipped with the lint and read
+    /// when `dylint.toml` says `implicit_panics = "charge"`.
+    ImplicitPanics,
     /// The user's `dylint.toml`.
     DylintToml,
 }
@@ -63,6 +90,9 @@ impl fmt::Display for Origin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Origin::Builtin => "the built-in table",
+            Origin::ImplicitPanics => {
+                "the built-in table's implicit panics (`implicit_panics = \"charge\"`)"
+            }
             Origin::DylintToml => "`dylint.toml`",
         })
     }
@@ -79,6 +109,9 @@ pub struct Config {
     /// Where to write the claims snapshot, relative to the workspace root.
     /// `None` (the default) writes nothing.
     pub snapshot: Option<String>,
+    /// Whether `dylint.toml` says `implicit_panics = "charge"`, which added
+    /// [`IMPLICIT_PANICS`] to `table`.
+    pub charges_implicit_panics: bool,
     pub errors: Vec<String>,
 }
 
@@ -99,21 +132,28 @@ impl Config {
     }
 
     fn add_builtin(&mut self) {
-        match BUILTIN.parse::<toml::Table>() {
+        self.add_file(BUILTIN, Origin::Builtin);
+    }
+
+    /// Adds a table shipped with the lint.
+    fn add_file(&mut self, text: &str, origin: Origin) {
+        match text.parse::<toml::Table>() {
             Ok(file) => match file.get(SECTION) {
-                Some(section) => self.add_section(section, Origin::Builtin),
+                Some(section) => self.add_section(section, origin),
                 None => self
                     .errors
-                    .push(format!("the built-in table has no `[{SECTION}]` section")),
+                    .push(format!("{origin} has no `[{SECTION}]` section")),
             },
             Err(error) => self
                 .errors
-                .push(format!("the built-in table is not valid TOML: {error}")),
+                .push(format!("{origin} is not valid TOML: {error}")),
         }
     }
 
     /// Adds the entries in a `[warrant_lint]` section. Entries added later
-    /// replace earlier ones with the same pattern.
+    /// replace earlier ones with the same pattern. A section that says
+    /// `implicit_panics = "charge"` adds [`IMPLICIT_PANICS`] before its own
+    /// entries, so those replace them.
     pub fn add_section(&mut self, section: &toml::Value, origin: Origin) {
         let Some(section) = section.as_table() else {
             self.errors
@@ -122,15 +162,18 @@ impl Config {
         };
         for key in section
             .keys()
-            .filter(|key| ![CLAIMS, DEFAULT, SNAPSHOT].contains(&key.as_str()))
+            .filter(|key| ![CLAIMS, DEFAULT, IMPLICIT, SNAPSHOT].contains(&key.as_str()))
         {
             self.errors.push(format!(
                 "in {origin}, `[{SECTION}]` has an unknown key `{key}`; expected `{CLAIMS}`, \
-                 `{DEFAULT}` or `{SNAPSHOT}`"
+                 `{DEFAULT}`, `{IMPLICIT}` or `{SNAPSHOT}`"
             ));
         }
         if let Some(snapshot) = section.get(SNAPSHOT) {
             self.set_snapshot(snapshot, origin);
+        }
+        if let Some(implicit) = section.get(IMPLICIT) {
+            self.set_implicit_panics(implicit, origin);
         }
         if let Some(defaults) = section.get(DEFAULT) {
             self.add_defaults(defaults, origin);
@@ -201,6 +244,27 @@ impl Config {
                 ));
             }
         }
+    }
+
+    /// Reads `implicit_panics = "charge"` or `"ignore"`, and on `"charge"`
+    /// adds [`IMPLICIT_PANICS`] (once).
+    fn set_implicit_panics(&mut self, value: &toml::Value, origin: Origin) {
+        let problem = match value.as_str() {
+            _ if origin != Origin::DylintToml => "can only be set in `dylint.toml`",
+            Some(IGNORE) => return,
+            Some(CHARGE) => {
+                if !self.charges_implicit_panics {
+                    self.charges_implicit_panics = true;
+                    self.add_file(IMPLICIT_PANICS, Origin::ImplicitPanics);
+                }
+                return;
+            }
+            _ => "must be `\"charge\"` or `\"ignore\"` (the default)",
+        };
+        self.errors.push(format!(
+            "in {origin}, `{SECTION}.{IMPLICIT}` {problem}, e.g. `{IMPLICIT} = \"{CHARGE}\"`; \
+             found `{value}`"
+        ));
     }
 
     /// Reads `snapshot = "dir"`: a relative path, so the snapshot lands in
@@ -288,7 +352,7 @@ mod tests {
             config.errors,
             [
                 "in `dylint.toml`, `[warrant_lint]` has an unknown key `claim`; expected `claims`, \
-                 `default` or `snapshot`",
+                 `default`, `implicit_panics` or `snapshot`",
                 "in `dylint.toml`, `warrant_lint.snapshot` must be relative to the workspace \
                  root, not absolute, e.g. `snapshot = \"warrant\"`; found `\"/abs\"`",
                 "in `dylint.toml`, `[warrant_lint.claims]` entry `\"number\"` must be a string of \
@@ -342,6 +406,175 @@ mod tests {
             ]
         );
         assert_eq!(config.snapshot, None);
+    }
+
+    #[test]
+    fn implicit_panics_are_ignored_by_default_and_charged_when_set() {
+        let claims = |config: &Config, path: &str| {
+            let entry = config.table.lookup(path).unwrap();
+            (entry.to_string(), entry.source)
+        };
+        let mut config = Config::default();
+        config.add_builtin();
+        assert!(!config.charges_implicit_panics);
+        assert_eq!(
+            claims(&config, "i32::pow"),
+            (
+                "\"i32::*\" = \"pure, deterministic\"".to_owned(),
+                Origin::Builtin
+            )
+        );
+        // `"ignore"` is the default, written out.
+        config.add_section(
+            &section(
+                r#"
+                [warrant_lint]
+                implicit_panics = "ignore"
+                "#,
+            ),
+            Origin::DylintToml,
+        );
+        assert!(config.errors.is_empty(), "{:?}", config.errors);
+        assert!(!config.charges_implicit_panics);
+        assert_eq!(
+            config.table.lookup("i32::pow").unwrap().source,
+            Origin::Builtin
+        );
+
+        // `"charge"` layers the implicit table over the built-in one, and
+        // the section's own entries over both.
+        config.add_section(
+            &section(
+                r#"
+                [warrant_lint]
+                implicit_panics = "charge"
+
+                [warrant_lint.claims]
+                "std::vec::Vec::index" = "pure, deterministic"
+                "#,
+            ),
+            Origin::DylintToml,
+        );
+        assert!(config.errors.is_empty(), "{:?}", config.errors);
+        assert!(config.charges_implicit_panics);
+        assert_eq!(
+            claims(&config, "i32::pow"),
+            (
+                "\"i32::pow\" = \"deterministic, effects(may_panic)\"".to_owned(),
+                Origin::ImplicitPanics
+            )
+        );
+        assert_eq!(claims(&config, "slice::index").1, Origin::ImplicitPanics);
+        assert_eq!(
+            claims(&config, "std::vec::Vec::index"),
+            (
+                "\"std::vec::Vec::index\" = \"pure, deterministic\"".to_owned(),
+                Origin::DylintToml
+            )
+        );
+        // What can't panic keeps its built-in entry.
+        assert_eq!(claims(&config, "i32::checked_pow").1, Origin::Builtin);
+        assert_eq!(claims(&config, "u32::wrapping_add").1, Origin::Builtin);
+        assert_eq!(claims(&config, "u32::isqrt").1, Origin::Builtin);
+    }
+
+    /// The implicit table only trades `pure` for `may_panic`: every entry is
+    /// `deterministic, effects(may_panic)`, and where the built-in table
+    /// already answers for its key, it says `pure, deterministic` (a key with
+    /// no built-in entry is a type's method under a trait entry that says
+    /// so, `Instant + Duration`).
+    #[test]
+    fn implicit_panics_only_add_may_panic() {
+        let mut builtin = Config::default();
+        builtin.add_builtin();
+        let mut implicit = Config::default();
+        implicit.add_file(IMPLICIT_PANICS, Origin::ImplicitPanics);
+        assert_eq!(implicit.errors, Vec::<String>::new());
+        assert!(implicit.table.len() > 600, "{}", implicit.table.len());
+        let mut unlisted = Vec::new();
+        for entry in implicit.table.entries() {
+            let key = entry.pattern.as_str();
+            assert!(!entry.pattern.is_prefix(), "{entry}: exact keys only");
+            assert_eq!(entry.text, "deterministic, effects(may_panic)", "{entry}");
+            match builtin.table.lookup(key) {
+                Some(was) => assert_eq!(was.text, "pure, deterministic", "{entry} replaces {was}"),
+                None => unlisted.push(key.to_owned()),
+            }
+        }
+        unlisted.sort();
+        assert_eq!(
+            unlisted,
+            [
+                "std::ops::RangeFrom::next",
+                "std::ops::RangeFrom::nth",
+                "std::time::Instant::add",
+                "std::time::Instant::add_assign",
+                "std::time::Instant::sub",
+                "std::time::Instant::sub_assign",
+                "std::time::SystemTime::add",
+                "std::time::SystemTime::add_assign",
+                "std::time::SystemTime::sub",
+                "std::time::SystemTime::sub_assign",
+            ]
+        );
+        for ty in [
+            "std::ops::RangeFrom",
+            "std::time::Instant",
+            "std::time::SystemTime",
+        ] {
+            for (method, trait_method) in [
+                ("next", "std::iter::Iterator::next"),
+                ("nth", "std::iter::Iterator::nth"),
+                ("add", "std::ops::Add::add"),
+                ("add_assign", "std::ops::AddAssign::add_assign"),
+                ("sub", "std::ops::Sub::sub"),
+                ("sub_assign", "std::ops::SubAssign::sub_assign"),
+            ] {
+                let key = format!("{ty}::{method}");
+                if !unlisted.contains(&key) {
+                    continue;
+                }
+                let found = builtin
+                    .table
+                    .lookup_method(Some(&key), Some(trait_method))
+                    .unwrap();
+                assert_eq!(found.claims.to_string(), "deterministic, pure", "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn bad_implicit_panics_are_errors() {
+        for value in ["true", "\"Charge\"", "[\"charge\"]"] {
+            let mut config = Config::default();
+            config.add_section(
+                &section(&format!("[warrant_lint]\nimplicit_panics = {value}")),
+                Origin::DylintToml,
+            );
+            assert_eq!(
+                config.errors,
+                [format!(
+                    "in `dylint.toml`, `warrant_lint.implicit_panics` must be `\"charge\"` or \
+                     `\"ignore\"` (the default), e.g. `implicit_panics = \"charge\"`; found \
+                     `{value}`"
+                )]
+            );
+            assert!(!config.charges_implicit_panics);
+            assert!(config.table.is_empty());
+        }
+        let mut config = Config::default();
+        config.add_section(
+            &section("[warrant_lint]\nimplicit_panics = \"charge\""),
+            Origin::Builtin,
+        );
+        assert_eq!(
+            config.errors,
+            [
+                "in the built-in table, `warrant_lint.implicit_panics` can only be set in \
+                 `dylint.toml`, e.g. `implicit_panics = \"charge\"`; found `\"charge\"`"
+            ]
+        );
+        assert!(!config.charges_implicit_panics);
     }
 
     #[test]
