@@ -283,8 +283,13 @@ fn report(
         let Some(own) = step.own else {
             break;
         };
+        // In the lint's words for the impl's own warning (#54, #56).
+        let more = match &own.may {
+            Some(calls) => format!("calls {calls}, whose claims are unknown, so it may do more"),
+            None => "does more".to_owned(),
+        };
         notes.push(format!(
-            "in `{crate_name}`, `{path}` has no `#[warrant]` claim, and does more than the claims \
+            "in `{crate_name}`, `{path}` has no `#[warrant]` claim, and {more} than the claims \
              the table gives `{}`, `{}`",
             own.trait_fn, own.entry
         ));
@@ -294,8 +299,13 @@ fn report(
         }
         if own.does.len() > SHOWN {
             notes.push(format!(
-                "and {} more calls that do not keep to them",
-                own.does.len() - SHOWN
+                "and {} more calls {}",
+                own.does.len() - SHOWN,
+                if own.may.is_some() {
+                    "whose claims are unknown"
+                } else {
+                    "that do not keep to them"
+                }
             ));
         }
         notes.push(own.entry_note.clone());
@@ -540,6 +550,7 @@ mod tests {
             trait_fn: NEXT.to_owned(),
             entry: claims("pure, deterministic"),
             treated: treated.map(claims),
+            may: None,
             entry_note: NOTE.to_owned(),
             does: does.iter().map(|d| (*d).to_owned()).collect(),
         }
@@ -645,6 +656,93 @@ error: `wrapped` is declared `deterministic` but calls `<Wrap as std::iter::Iter
   = note: the claims on `std::iter::Iterator::next` come from the table
   = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
   = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+"
+        );
+    }
+
+    /// The note on an impl says "may do more", as the lint's warning on it
+    /// does, when all its findings are calls whose claims are unknown, and
+    /// "does more" otherwise (#56); either way calls to it are unknown.
+    #[test]
+    fn an_impl_that_may_do_more_and_one_that_does() {
+        let mut store = unit(
+            "store.lib",
+            &[
+                (1, "<ticks::Hook as std::ops::Drop>::drop"),
+                (2, "<ticks::Ticks as std::iter::Iterator>::next"),
+            ],
+        );
+        let unknown = |name: &str| format!("calls `{name}`, whose effects are unknown");
+        let hook_does = [
+            unknown("ext::a"),
+            unknown("ext::b"),
+            unknown("ext::c"),
+            unknown("ext::d"),
+        ];
+        store.exceeds.push(Exceeds {
+            trait_fn: "std::ops::Drop::drop".to_owned(),
+            may: Some("`ext::a`, `ext::b`, `ext::c` and others".to_owned()),
+            entry_note: "the claims on `std::ops::Drop::drop` come from the table".to_owned(),
+            ..exceeds(
+                1,
+                None,
+                &hook_does.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        });
+        let ticks_does = [
+            "calls `std::time::Instant::now`, which has effect `clock`".to_owned(),
+            unknown("ext::b"),
+            unknown("ext::c"),
+            unknown("ext::d"),
+        ];
+        store.exceeds.push(exceeds(
+            2,
+            None,
+            &ticks_does.iter().map(String::as_str).collect::<Vec<_>>(),
+        ));
+        let mut app = unit("app.bin", &[(10, "ring"), (11, "first")]);
+        app.vouched = vec![
+            vouched(
+                10,
+                Held::Declared,
+                "pure",
+                1,
+                "drops a value of type `store::ticks::Hook`, running \
+                 `<store::ticks::Hook as std::ops::Drop>::drop`",
+            ),
+            vouched(
+                11,
+                Held::Declared,
+                "pure",
+                2,
+                "calls `<store::ticks::Ticks as std::iter::Iterator>::next`",
+            ),
+        ];
+        let found: Vec<String> = vouched_beyond(&[store, app])
+            .iter()
+            .map(Diagnostic::to_string)
+            .collect();
+        assert_eq!(
+            found.concat(),
+            "\
+error: `first` is declared `pure` but calls `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
+  = note: it calls `std::time::Instant::now`, which has effect `clock`
+  = note: it calls `ext::b`, whose effects are unknown
+  = note: it calls `ext::c`, whose effects are unknown
+  = note: and 1 more calls that do not keep to them
+  = note: the claims on `std::iter::Iterator::next` come from the table
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+error: `ring` is declared `pure` but drops a value of type `store::ticks::Hook`, running `<store::ticks::Hook as std::ops::Drop>::drop`, whose claims are unknown
+  = note: in `store`, `<ticks::Hook as std::ops::Drop>::drop` has no `#[warrant]` claim, and calls `ext::a`, `ext::b`, `ext::c` and others, whose claims are unknown, so it may do more than the claims the table gives `std::ops::Drop::drop`, `deterministic, pure`
+  = note: it calls `ext::a`, whose effects are unknown
+  = note: it calls `ext::b`, whose effects are unknown
+  = note: it calls `ext::c`, whose effects are unknown
+  = note: and 1 more calls whose claims are unknown
+  = note: the claims on `std::ops::Drop::drop` come from the table
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Hook as std::ops::Drop>::drop` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 "
         );
     }

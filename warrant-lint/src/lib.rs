@@ -1622,7 +1622,9 @@ impl Warrant {
     /// entry for its trait method, if anything, including when all it
     /// misses is a property, which is not warned about here (see
     /// [`Self::check_table_default`]) but matters to a crate that claims
-    /// the property and uses the impl (M2c, #34).
+    /// the property and uses the impl (M2c, #34). Whether it only may do
+    /// more, and the calls whose claims are unknown, are what that warning's
+    /// headline says, so `cargo warrant check` says the same (#56).
     fn exceeds(
         &self,
         cx: &LateContext<'_>,
@@ -1641,6 +1643,9 @@ impl Warrant {
             trait_fn: name.clone(),
             entry: claims.without_assertions(),
             treated: default.claims(),
+            may: default
+                .may_keep()
+                .then(|| unknown_callees(&default.quiet.findings)),
             entry_note: table_note(name, entries),
             does: default
                 .quiet
@@ -1749,7 +1754,8 @@ impl Warrant {
             ClaimDiag {
                 message: if may {
                     // All it was found to do is call something whose claims
-                    // are unknown (#54).
+                    // are unknown (#54). `Self::exceeds` records the same
+                    // for `cargo warrant check` (#56).
                     format!(
                         "`{name}` has no `#[warrant]` claim, and calls {}, whose claims are \
                          unknown, so it may do more than the claims the table gives \

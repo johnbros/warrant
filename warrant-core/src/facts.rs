@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v3: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v4: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -42,14 +42,17 @@
 //!   `Deref`, a function passed as a value; and, where the lint computes
 //!   them for a function with claims, the destructors it runs and the impls
 //!   it reaches through generic code.
-//! - `exceeds <impl> <trait method> <entry> <treated> <entry note> <does>...`
-//!   (v2, M2c) for each impl method of the unit with no `#[warrant]` that
-//!   the lint checked quietly against a table entry for its trait method
-//!   and that does not keep to it: the trait method as the table names it,
-//!   the entry's claims, the claims calls to it in its own crate are
-//!   checked against (the entry's less the properties it misses, or
-//!   `(unknown)` when it has an effect the entry does not allow or an
-//!   unknown call), the note saying where the entry comes from, and what it
+//! - `exceeds <impl> <trait method> <entry> <treated> <more> <entry note>
+//!   <does>...` (v2, M2c) for each impl method of the unit with no
+//!   `#[warrant]` that the lint checked quietly against a table entry for
+//!   its trait method and that does not keep to it: the trait method as the
+//!   table names it, the entry's claims, the claims calls to it in its own
+//!   crate are checked against (the entry's less the properties it misses,
+//!   or `(unknown)` when it has an effect the entry does not allow or an
+//!   unknown call), whether it does more or only may (v4, #56: `does`, or
+//!   `may <calls>` when everything it does beyond the entry is a call whose
+//!   claims are unknown, followed by those calls as the lint's warning
+//!   names them), the note saying where the entry comes from, and what it
 //!   does beyond the entry, each completing "it ...", in the order found.
 //! - `vouched <caller> <held> <claims> <impl> <used> <via>` (v2, M2c) for
 //!   each place a function with claims took a table entry's word for an
@@ -75,8 +78,9 @@ use crate::{Claims, Marks};
 /// The version in a facts file's first line. A reader rejects any other,
 /// and `cargo-warrant` rechecks a unit whose facts carry another. `3` gave
 /// functions whose claims come from a claims-table entry their line (#52),
-/// so facts a v2 lint wrote, without them, are rechecked.
-pub const FACTS_VERSION: u32 = 3;
+/// so facts a v2 lint wrote, without them, are rechecked. `4` says in an
+/// `exceeds` record whether the impl does more or only may (#56).
+pub const FACTS_VERSION: u32 = 4;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -144,6 +148,12 @@ pub struct Exceeds {
     /// (unknown) if it has an effect the entry does not allow or calls
     /// something unknown.
     pub treated: Option<Claims>,
+    /// `Some` when everything the body does beyond the entry is a call
+    /// whose claims are unknown, so that it only may do more (#54, #56):
+    /// those calls, as the lint's warning names them ("a function value of
+    /// type `fn()` (through `fire`)"). `None` when it does more: it has an
+    /// effect the entry does not allow, or misses a property.
+    pub may: Option<String>,
     /// Where the entry comes from, as the lint's notes say it.
     pub entry_note: String,
     /// What the body does beyond the entry, each completing "it ...": "calls
@@ -321,7 +331,7 @@ impl Facts {
             .iter()
             .map(|exceeds| {
                 let mut record = format!(
-                    "exceeds\t{}\t{}\t{}\t{}\t{}",
+                    "exceeds\t{}\t{}\t{}\t{}\t{}\t{}",
                     exceeds.impl_fn,
                     exceeds.trait_fn,
                     claims_field(&exceeds.entry),
@@ -329,6 +339,10 @@ impl Facts {
                         .treated
                         .as_ref()
                         .map_or_else(|| UNKNOWN.to_owned(), claims_field),
+                    exceeds
+                        .may
+                        .as_ref()
+                        .map_or_else(|| DOES.to_owned(), |calls| format!("{MAY}{calls}")),
                     exceeds.entry_note
                 );
                 for does in &exceeds.does {
@@ -415,6 +429,7 @@ impl Facts {
                     trait_fn,
                     entry,
                     treated,
+                    more,
                     entry_note,
                     ref does @ ..,
                 ] if !trait_fn.is_empty() && !entry_note.is_empty() => {
@@ -425,6 +440,15 @@ impl Facts {
                         treated: match treated {
                             UNKNOWN => None,
                             claims => Some(parse_claims(claims).ok_or_else(bad)?),
+                        },
+                        may: match more {
+                            DOES => None,
+                            _ => Some(
+                                more.strip_prefix(MAY)
+                                    .filter(|calls| !calls.is_empty())
+                                    .ok_or_else(bad)?
+                                    .to_owned(),
+                            ),
                         },
                         entry_note: entry_note.to_owned(),
                         does: does.iter().map(|does| (*does).to_owned()).collect(),
@@ -458,6 +482,14 @@ impl Facts {
 /// How a field holds claims that may be unknown.
 const UNKNOWN: &str = "(unknown)";
 
+/// An `exceeds` record's `<more>` for an impl that does more than its
+/// entry.
+const DOES: &str = "does";
+
+/// What starts an `exceeds` record's `<more>` for an impl that may do
+/// more, before the calls whose claims are unknown.
+const MAY: &str = "may ";
+
 /// How a field holds empty claims, which `Claims::parse` does not read.
 const NO_CLAIMS: &str = "(none)";
 
@@ -479,7 +511,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v3: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v4: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -556,18 +588,35 @@ mod tests {
                 inherits: true,
             }],
             calls: vec![(h(2), h(1)), (h(1), h(2)), (h(2), h(1))],
-            exceeds: vec![Exceeds {
-                impl_fn: h(5),
-                trait_fn: "std::iter::Iterator::next".to_owned(),
-                entry: Claims::parse("pure, deterministic").unwrap(),
-                treated: None,
-                entry_note: "the claims on `std::iter::Iterator::next` come from the table"
-                    .to_owned(),
-                does: vec![
-                    "calls `std::time::Instant::now`, which has effect `clock`".to_owned(),
-                    "calls `f`, whose claims are unknown".to_owned(),
-                ],
-            }],
+            exceeds: vec![
+                Exceeds {
+                    impl_fn: h(5),
+                    trait_fn: "std::iter::Iterator::next".to_owned(),
+                    entry: Claims::parse("pure, deterministic").unwrap(),
+                    treated: None,
+                    may: None,
+                    entry_note: "the claims on `std::iter::Iterator::next` come from the table"
+                        .to_owned(),
+                    does: vec![
+                        "calls `std::time::Instant::now`, which has effect `clock`".to_owned(),
+                        "calls `f`, whose claims are unknown".to_owned(),
+                    ],
+                },
+                Exceeds {
+                    impl_fn: h(7),
+                    trait_fn: "std::ops::Drop::drop".to_owned(),
+                    entry: Claims::parse("pure, deterministic").unwrap(),
+                    treated: None,
+                    may: Some("a function value of type `fn()` (through `fire`)".to_owned()),
+                    entry_note: "the claims on `std::ops::Drop::drop` come from the table"
+                        .to_owned(),
+                    does: vec![
+                        "calls `fire`, which calls a function value of type `fn()`, whose \
+                         effects are unknown"
+                            .to_owned(),
+                    ],
+                },
+            ],
             vouched: vec![
                 Vouched {
                     caller: h(2),
@@ -597,7 +646,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v3: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v4: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -605,7 +654,8 @@ mod tests {
              impl\t00000000000000000000000000000004\t00000000000000000000000000000003\tinherits\n\
              call\t00000000000000000000000000000001\t00000000000000000000000000000002\n\
              call\t00000000000000000000000000000002\t00000000000000000000000000000001\n\
-             exceeds\t00000000000000000000000000000005\tstd::iter::Iterator::next\tdeterministic, pure\t(unknown)\tthe claims on `std::iter::Iterator::next` come from the table\tcalls `std::time::Instant::now`, which has effect `clock`\tcalls `f`, whose claims are unknown\n\
+             exceeds\t00000000000000000000000000000005\tstd::iter::Iterator::next\tdeterministic, pure\t(unknown)\tdoes\tthe claims on `std::iter::Iterator::next` come from the table\tcalls `std::time::Instant::now`, which has effect `clock`\tcalls `f`, whose claims are unknown\n\
+             exceeds\t00000000000000000000000000000007\tstd::ops::Drop::drop\tdeterministic, pure\t(unknown)\tmay a function value of type `fn()` (through `fire`)\tthe claims on `std::ops::Drop::drop` come from the table\tcalls `fire`, which calls a function value of type `fn()`, whose effects are unknown\n\
              vouched\t00000000000000000000000000000001\tdeclared\tpure\t00000000000000000000000000000005\tdeterministic, pure\tcalls `<T as std::iter::Iterator>::next`\n\
              vouched\t00000000000000000000000000000002\tquiet std::clone::Clone::clone\tdeterministic\t00000000000000000000000000000005\t(none)\tcalls `<T as std::iter::Iterator>::next`\n\
              snapshot\t# header\n\
@@ -633,7 +683,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v3: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v4: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -650,10 +700,10 @@ mod tests {
             Err(FactsError::Version(0))
         );
         assert_eq!(
-            Facts::parse("# warrant facts v2: anything\n"),
-            Err(FactsError::Version(2))
+            Facts::parse("# warrant facts v3: anything\n"),
+            Err(FactsError::Version(3))
         );
-        let header = "# warrant facts v3: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v4: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -661,8 +711,12 @@ mod tests {
             "fn\t00000000000000000000000000000001\tf\tpure\tnot marks",
             "impl\t00000000000000000000000000000001",
             "call\t00000000000000000000000000000001\tx",
-            "exceeds\t00000000000000000000000000000001\tT::m\tpure\tpure",
-            "exceeds\t00000000000000000000000000000001\tT::m\tnot claims\tpure\tnote",
+            "exceeds\t00000000000000000000000000000001\tT::m\tpure\tpure\tdoes",
+            "exceeds\t00000000000000000000000000000001\tT::m\tnot claims\tpure\tdoes\tnote",
+            // v3's record, without `<more>`.
+            "exceeds\t00000000000000000000000000000001\tT::m\tpure\t(unknown)\tnote\tcalls `f`",
+            "exceeds\t00000000000000000000000000000001\tT::m\tpure\t(unknown)\tmay \tnote",
+            "exceeds\t00000000000000000000000000000001\tT::m\tpure\t(unknown)\tmay\tnote",
             "vouched\t00000000000000000000000000000001\tdeclared\tpure\t\
              00000000000000000000000000000002\tpure",
             "vouched\t00000000000000000000000000000001\tquiet\tpure\t\
@@ -677,7 +731,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v3"
+            "line 1: the facts are format v1, and this reader reads v4"
         );
     }
 }

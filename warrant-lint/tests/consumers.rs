@@ -274,9 +274,10 @@ fn check_the_shop() {
 /// Added to a copy of the shop's `store`: impls with no `#[warrant]` that do
 /// more than the table's entries for their trait methods.
 const TICKS: &str = r#"//! A clock read one tick per step, a bell that rings when dropped, a chime
-//! that rings through a helper, and a weight cloned with `f64::max`, by
-//! impls with no `#[warrant]` of their own: each does more than the
-//! built-in table's claims for its trait method.
+//! that rings through a helper, a weight cloned with `f64::max`, and a hook
+//! run when dropped, by impls with no `#[warrant]` of their own: each does
+//! more than the built-in table's claims for its trait method, or, for the
+//! hook, may.
 
 use std::time::Instant;
 use warrant_macros::warrant;
@@ -340,6 +341,20 @@ impl Clone for Weight {
         Weight(self.0.max(0.0))
     }
 }
+
+/// Runs a function when dropped, through a helper. What the function does
+/// is unknown, so `drop` may do more than the table's claims (#54, #56).
+pub struct Hook(pub fn());
+
+fn fire(hook: &Hook) {
+    (hook.0)();
+}
+
+impl Drop for Hook {
+    fn drop(&mut self) {
+        fire(self);
+    }
+}
 "#;
 
 /// Added to a copy of the shop's `app`: functions with claims that use
@@ -351,7 +366,7 @@ const TICKING: &str = r#"//! Functions with claims that use `store::ticks`, whos
 
 #![allow(dead_code)]
 
-use store::ticks::{Bell, Chime, Ticks, Weight};
+use store::ticks::{Bell, Chime, Hook, Ticks, Weight};
 use warrant_macros::warrant;
 
 #[warrant(pure)]
@@ -440,12 +455,19 @@ pub fn chime_once(chime: Chime) -> u32 {
     let _chime = chime;
     1
 }
+
+/// `Hook`'s `drop` only may do more, and `check` says so (#56).
+#[warrant(pure)]
+pub fn hook_once(hook: Hook) -> u32 {
+    let _hook = hook;
+    1
+}
 "#;
 
 /// What `cargo warrant check` reports on the copy with `TICKS` and
 /// `TICKING`: the lint's errors (the shop's own), then each place in
 /// `ticking` that took a table entry's word for an impl in `store` that
-/// does more.
+/// does more, or may.
 const HOLE: &str = r##"error: `cargo dylint` reported 14 errors, printed above
 
 error: `ticking::any_tick` is declared `deterministic` and `pure` but calls `<ticking::Every as std::iter::Iterator>::next`, whose claims are unknown
@@ -485,6 +507,13 @@ error: `ticking::first_tick` is declared `pure` but calls `<store::ticks::Ticks 
   = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
   = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 
+error: `ticking::hook_once` is declared `pure` but drops a value of type `store::ticks::Hook`, running `<store::ticks::Hook as std::ops::Drop>::drop`, whose claims are unknown
+  = note: in `store`, `<ticks::Hook as std::ops::Drop>::drop` has no `#[warrant]` claim, and calls a function value of type `fn()` (through `ticks::fire`), whose claims are unknown, so it may do more than the claims the table gives `std::ops::Drop::drop`, `deterministic, pure`
+  = note: it calls `ticks::fire`, which calls a function value of type `fn()`, whose effects are unknown
+  = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
+  = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<ticks::Hook as std::ops::Drop>::drop` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
+
 error: `ticking::ring` is declared `pure` but drops a value of type `store::ticks::Bell`, running `<store::ticks::Bell as std::ops::Drop>::drop`, whose claims are unknown
   = note: in `store`, `<ticks::Bell as std::ops::Drop>::drop` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Drop::drop`, `deterministic, pure`
   = note: it calls `std::io::_print`, which has effect `console`
@@ -513,7 +542,7 @@ error: `ticking::weigh` is declared `deterministic` but calls `<store::ticks::We
   = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are checked as if it claimed `pure`
   = help: declare what `<ticks::Weight as std::clone::Clone>::clone` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 
-check failed: 10 errors
+check failed: 11 errors
 "##;
 
 /// What `check` reports on the copy, without `TICKS` and `TICKING`, once
@@ -561,14 +590,19 @@ fn check_a_copy_of_the_shop() {
 
     // The lint alone: `store` is warned that its impls do more than the
     // table's entries (all but `Weight`'s `clone`, which misses only a
-    // property), and nothing in `ticking` is reported.
+    // property, and `Hook`'s `drop`, which may), and nothing in `ticking`
+    // is reported.
     let output = warrant(&shop, &["facts"], &[]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "\n{stderr}");
     for warned in [
         "warning: `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim",
         "warning: `<ticks::Bell as std::ops::Drop>::drop` has no `#[warrant]` claim",
-        "warning: `<ticks::Chime as std::ops::Drop>::drop` has no `#[warrant]` claim",
+        "warning: `<ticks::Chime as std::ops::Drop>::drop` has no `#[warrant]` claim, and does \
+         more than",
+        "warning: `<ticks::Hook as std::ops::Drop>::drop` has no `#[warrant]` claim, and calls a \
+         function value of type `fn()` (through `ticks::fire`), whose claims are unknown, so it may do \
+         more than the claims the table gives `std::ops::Drop::drop`",
     ] {
         assert!(stderr.contains(warned), "not warned: {warned}\n{stderr}");
     }
