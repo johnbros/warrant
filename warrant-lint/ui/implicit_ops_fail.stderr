@@ -171,7 +171,9 @@ error: `closure` is declared `pure` but calls `u32::div`, which has effect `may_
 LL |         .chain(xs.iter().map(|x| x / d))
    |                                  ^^^^^
    |
+   = note: `u32::div` panics only if its divisor is zero, so a divisor that is a constant other than zero is accepted (a literal, a `const` item, or a local assigned once from them); this divisor was not recognised as constant
    = note: the claims on `u32::div` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u32::div" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero, use `checked_div`, which returns `None` instead of panicking, or make the divisor a `NonZero<u32>`: `u32 / NonZero<u32>` can't panic
 
 error: `closure` is declared `pure` but divides by a value not known to be non-zero, which has effect `may_panic`
   --> $DIR/implicit_ops_fail.rs:86:19

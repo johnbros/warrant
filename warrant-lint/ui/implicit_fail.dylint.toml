@@ -3,3 +3,7 @@
 [warrant_lint]
 # Charge the standard library's implicit panics (#57).
 implicit_panics = "charge"
+
+[warrant_lint.default]
+# The rewrite is the first help for a function a default covers too (#74).
+"implicit_fail::covered" = "pure, deterministic"

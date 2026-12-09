@@ -35,13 +35,17 @@
 //! overflow. One that always fails is a compile error already
 //! (`unconditional_panic`), and is charged.
 //!
+//! The same folding decides the divisor of a call whose only implicit
+//! panic is its divisor (#74; [`constant_divisor`]): `x.div_euclid(CELL)`
+//! can't panic for the reason `x / CELL` can't.
+//!
 //! Constants, statics, array lengths, repeat counts, const generic
 //! arguments, enum discriminants and inline `const { }` blocks are evaluated
 //! at compile time, where a failing check is a compile error, not a panic:
 //! they are not function bodies, and are never read here (#24).
 
 use rustc_hir::HirId;
-use rustc_hir::def_id::LocalDefId;
+use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_middle::mir::{
     self, AssertKind, BinOp, ClearCrossCrate, Local, Operand, ProjectionElem, Rvalue,
     StatementKind, TerminatorKind, UnOp,
@@ -94,20 +98,108 @@ pub fn asserts_in<'tcx>(
     def: LocalDefId,
     implicit: &ImplicitPanics,
 ) -> Vec<Assert<'tcx>> {
+    with_mir(tcx, def, |body| asserts_of(tcx, def, body, implicit)).unwrap_or_default()
+}
+
+/// Runs `f` on the MIR of `def` read here: the one built for borrow
+/// checking, before optimisation. `None` for anything but a function,
+/// closure or coroutine, or if it is gone.
+fn with_mir<'tcx, R>(
+    tcx: TyCtxt<'tcx>,
+    def: LocalDefId,
+    f: impl FnOnce(&mir::Body<'tcx>) -> R,
+) -> Option<R> {
     if !tcx.def_kind(def).is_fn_like() {
-        return Vec::new();
+        return None;
     }
     let (promoted, _) = tcx.mir_promoted(def);
     if !promoted.is_stolen() {
-        return asserts_of(tcx, def, &promoted.borrow(), implicit);
+        return Some(f(&promoted.borrow()));
     }
     // A `const fn`'s MIR was elaborated for const checking first; its
-    // asserts are still there.
+    // asserts and calls are still there.
     let elaborated = tcx.mir_drops_elaborated_and_const_checked(def);
     if elaborated.is_stolen() {
-        return Vec::new();
+        return None;
     }
-    asserts_of(tcx, def, &elaborated.borrow(), implicit)
+    Some(f(&elaborated.borrow()))
+}
+
+/// A divisor [`constant_divisor`] folded: its bits, truncated to its
+/// integer type, and that type's size in bits and signedness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConstDivisor {
+    bits: u128,
+    size: u64,
+    signed: bool,
+}
+
+impl ConstDivisor {
+    pub fn is_zero(self) -> bool {
+        self.bits == 0
+    }
+
+    /// Whether it is `-1` of a signed type.
+    pub fn is_minus_one(self) -> bool {
+        self.signed && sign_extend(self.bits, self.size) == -1
+    }
+
+    /// Its value, as written in Rust.
+    pub fn value(self) -> String {
+        if self.signed {
+            sign_extend(self.bits, self.size).to_string()
+        } else {
+            self.bits.to_string()
+        }
+    }
+}
+
+/// The divisor passed to the call of `callee` at `span` in the body of
+/// `def` (a function, closure or coroutine), the argument at `index`, if it
+/// folds to a constant with what [`Fold`] knows: a literal, a `const` item,
+/// a local assigned once from them, through the operators between them; a
+/// `#[repr(transparent)]` wrapper of one integer (`Wrapping(3)`,
+/// `Saturating(N)`) gives the integer. `None` if it does not, if no such
+/// call is in the MIR, or if more than one is and they differ (#74).
+pub fn constant_divisor(
+    tcx: TyCtxt<'_>,
+    def: LocalDefId,
+    span: Span,
+    callee: DefId,
+    index: usize,
+) -> Option<ConstDivisor> {
+    with_mir(tcx, def, |body| {
+        if body.tainted_by_errors.is_some() {
+            return None;
+        }
+        let fold = Fold::new(tcx, def, body);
+        let mut found = None;
+        for data in body.basic_blocks.iter() {
+            if data.is_cleanup {
+                continue;
+            }
+            let terminator = data.terminator();
+            let TerminatorKind::Call { func, args, .. } = &terminator.kind else {
+                continue;
+            };
+            if terminator.source_info.span != span {
+                continue;
+            }
+            let ty::FnDef(called, _) = *func.ty(&body.local_decls, tcx).kind() else {
+                continue;
+            };
+            if called != callee {
+                continue;
+            }
+            let divisor = fold.divisor(&args.get(index)?.node)?;
+            if found.is_some_and(|other| other != divisor) {
+                return None;
+            }
+            found = Some(divisor);
+        }
+        found
+    })
+    .flatten()
 }
 
 fn asserts_of<'tcx>(
@@ -277,6 +369,55 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
         }
         let (size, signed) = ty.int_size_and_signed(self.tcx);
         Some((size.bits(), signed))
+    }
+
+    /// `operand`, a divisor, if it folds to a constant integer, or to a
+    /// `#[repr(transparent)]` struct of one (`Wrapping(3)`), built here or
+    /// a constant.
+    fn divisor(&self, operand: &Operand<'tcx>) -> Option<ConstDivisor> {
+        let ty = operand.ty(&self.body.local_decls, self.tcx);
+        if let Some((size, signed)) = self.int(ty) {
+            let Val::Int(bits) = self.operand(operand, 0)? else {
+                return None;
+            };
+            return Some(ConstDivisor { bits, size, signed });
+        }
+        let inner = transparent_int(self.tcx, ty)?;
+        let (size, signed) = self.int(inner)?;
+        let bits = self.wrapped(operand, 0)?;
+        Some(ConstDivisor {
+            bits: truncate(bits, size),
+            size,
+            signed,
+        })
+    }
+
+    /// The integer inside `operand`, of a `#[repr(transparent)]` struct of
+    /// one integer: a constant (its one scalar), or a local assigned once
+    /// from one or from the struct built of a value that folds.
+    fn wrapped(&self, operand: &Operand<'tcx>, depth: usize) -> Option<u128> {
+        if depth > DEPTH {
+            return None;
+        }
+        match operand {
+            Operand::Constant(constant) => constant.const_.try_eval_bits(self.tcx, self.typing_env),
+            Operand::Copy(place) | Operand::Move(place) if place.projection.is_empty() => {
+                match self.defs[place.local.as_usize()]? {
+                    Rvalue::Use(operand, ..) => self.wrapped(operand, depth + 1),
+                    Rvalue::Aggregate(kind, fields)
+                        if matches!(**kind, mir::AggregateKind::Adt(..)) && fields.len() == 1 =>
+                    {
+                        let field = fields.iter().next()?;
+                        match self.operand(field, depth + 1)? {
+                            Val::Int(bits) => Some(bits),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn operand(&self, operand: &Operand<'tcx>, depth: usize) -> Option<Val> {
@@ -464,6 +605,24 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
         let overflowed = exact < min || exact > max;
         Some((truncate(exact as u128, bits), overflowed))
     }
+}
+
+/// The integer type `ty` wraps, if it is a `#[repr(transparent)]` struct
+/// whose one field is an integer (`Wrapping<u32>`, `Saturating<i64>`).
+pub fn transparent_int<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let ty::Adt(adt, args) = *ty.kind() else {
+        return None;
+    };
+    if !adt.is_struct() || !adt.repr().transparent() {
+        return None;
+    }
+    let mut fields = adt.all_fields();
+    let field = fields.next()?;
+    if fields.next().is_some() {
+        return None;
+    }
+    let inner = field.ty(tcx, args).skip_normalization();
+    inner.is_integral().then_some(inner)
 }
 
 /// `a op b` for integers of `bits` bits, if it is known.

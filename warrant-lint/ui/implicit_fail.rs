@@ -5,7 +5,7 @@
 // without the setting. With it, each breaks a claim without `may_panic`.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::num::Wrapping;
+use std::num::{Saturating, Wrapping};
 use std::ops::{Add, Shl};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,30 @@ fn overflows(x: i32, y: i64, n: u32) -> i64 {
 #[warrant(pure, deterministic)]
 fn divides(a: i64, b: i64) -> i64 {
     a.div_euclid(b) + a.rem_euclid(b) + a.wrapping_div(b) + a.saturating_div(b)
+}
+
+// A divisor that folds to a constant is accepted only if it can't make the
+// call panic (#74): `-1` overflows `div_euclid`, `rem_euclid` and
+// `Saturating`'s `%` on `MIN`, written as a literal, a local or a `const`
+// item. `next_multiple_of` is not in the family: it also overflows past the
+// type's maximum whatever the divisor. A divisor read from a parameter, or
+// passed by reference, is not folded.
+const MINUS_ONE: i64 = -1;
+
+#[warrant(pure, deterministic)]
+fn divisors(x: i64, m: u8, s: Saturating<i32>, d: u8) -> i64 {
+    let back = -1;
+    let a = x.div_euclid(-1) + x.rem_euclid(back) + x.div_euclid(MINUS_ONE);
+    let b = m.next_multiple_of(8) + m.div_euclid(d) + m / &4;
+    a + i64::from(b) + i64::from((s % Saturating(-1)).0)
+}
+
+// Under a default (`implicit_fail.dylint.toml`): the rewrite comes first,
+// then how to make an exception.
+mod covered {
+    pub fn cells(x: i64, n: i64) -> i64 {
+        x.div_euclid(n)
+    }
 }
 
 // Operators called as methods: a shift by the width or more, an overflow.
@@ -115,6 +139,8 @@ fn deterministic_power(x: u64) -> u64 {
 fn main() {
     let _ = overflows(1, 2, 3);
     let _ = divides(1, 2);
+    let _ = divisors(1, 2, Saturating(3), 4);
+    let _ = covered::cells(1, 2);
     let _ = shifts(1, 2);
     let _ = adds(1, 2);
     let _ = adds_generic(1, 2);
