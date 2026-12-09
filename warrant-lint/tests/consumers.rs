@@ -755,9 +755,13 @@ fn check_part_of_the_shop() {
 }
 
 /// Added to a copy of the shop: a crate like a game's client, which uses
-/// `sim` and has no claims, so nothing checks it unless it changes.
+/// `sim` and has no claims, so nothing checks it unless it changes. It
+/// silences `warrant_impl_exceeds_default` at its root as the README
+/// advises such a crate to, which does not select it (#67).
 const VIEWER: &str = "\
 //! Draws the game: no claims of its own, and nothing with claims uses it.
+
+#![allow(unknown_lints, warrant_impl_exceeds_default)]
 
 /// Where to draw a position, one frame on.
 pub fn frame(pos: sim::Pos) -> sim::Pos {
@@ -770,6 +774,8 @@ pub fn frame(pos: sim::Pos) -> sim::Pos {
 /// lint checks in a crate with no claims of its own.
 const VIEWER_RULE: &str = "\
 //! Draws the game: no claims of its own, and nothing with claims uses it.
+
+#![allow(unknown_lints, warrant_impl_exceeds_default)]
 
 /// Where to draw a position, one frame on.
 pub fn frame(pos: sim::Pos) -> sim::Pos {
@@ -840,7 +846,8 @@ fn check_since_a_revision() {
     };
 
     // Only `sim` changed (an uncommitted edit counts): `viewer` is skipped
-    // and listed, and cargo never checks it.
+    // and listed, and cargo never checks it, though its `allow` names a
+    // Warrant lint (#67).
     let sim = shop.join("sim/src/render.rs");
     edit(&sim, |text| format!("{text}\n// Changed.\n"));
     let (report, stderr) = since("only sim");
