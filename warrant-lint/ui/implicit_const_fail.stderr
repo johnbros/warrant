@@ -1,0 +1,118 @@
+error: `per_row` is declared `pure` but divides by a value not known to be non-zero, which has effect `may_panic`
+  --> $DIR/implicit_const_fail.rs:15:5
+   |
+LL |     width / n
+   |     ^^^^^^^^^
+   |
+   = note: rustc checks the divisor when this runs, and panics if it is zero, in every build
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: use `checked_div`, which returns `None` for a zero divisor instead of panicking, or make the divisor a `NonZero<u32>`: `u32 / NonZero<u32>` can't panic; `per_row` is a `const fn`, and `Option::unwrap_or` is not a stable `const fn`, so match on the result: `match a.checked_div(b) { Some(r) => r, None => .. }`
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `exported` is declared `pure` but takes a remainder by a value not known to be non-zero, which has effect `may_panic`
+  --> $DIR/implicit_const_fail.rs:23:5
+   |
+LL |     a % b
+   |     ^^^^^
+   |
+   = note: rustc checks the divisor when this runs, and panics if it is zero, in every build
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: use `checked_rem`, which returns `None` for a zero divisor instead of panicking, or make the divisor a `NonZero<u32>`: `u32 % NonZero<u32>` can't panic; `exported` is a `const fn`, and `Option::unwrap_or` is not a stable `const fn`, so match on the result: `match a.checked_rem(b) { Some(r) => r, None => .. }`
+
+error: `scaled` is declared `pure` but may overflow `u64` in `*`, which has effect `may_panic`
+  --> $DIR/implicit_const_fail.rs:30:5
+   |
+LL |     a * b
+   |     ^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_mul` returns `None`, `wrapping_mul` wraps, `saturating_mul` stops at the bound; `scaled` is a `const fn`, and `Option::unwrap_or` is not a stable `const fn`, so match on the result: `match a.checked_mul(b) { Some(r) => r, None => .. }`
+
+error: `halve` is declared `pure` but may negate `i32::MIN` (an overflow), which has effect `may_panic`
+  --> $DIR/implicit_const_fail.rs:40:5
+   |
+LL |     -(a / b)
+   |     ^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_neg` returns `None`, `wrapping_neg` wraps, `saturating_neg` stops at the bound; `halve` is a `const fn`, and `Option::unwrap_or` is not a stable `const fn`, so match on the result: `match a.checked_neg() { Some(r) => r, None => .. }`
+
+error: `halve` is declared `pure` but divides by a value not known to be non-zero (or `i32::MIN` by `-1`, an overflow), which has effect `may_panic`
+  --> $DIR/implicit_const_fail.rs:40:6
+   |
+LL |     -(a / b)
+   |      ^^^^^^^
+   |
+   = note: rustc checks the divisor when this runs, and panics if it is zero or the division is `i32::MIN / -1`, in every build
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: use `checked_div`, which returns `None` for a zero divisor and for `i32::MIN / -1` instead of panicking; `halve` is a `const fn`, and `Option::unwrap_or` is not a stable `const fn`, so match on the result: `match a.checked_div(b) { Some(r) => r, None => .. }`
+
+error: `at` is declared `pure` but indexes `xs` with an index not known to be in bounds, which has effect `may_panic`
+  --> $DIR/implicit_const_fail.rs:48:5
+   |
+LL |     xs[i]
+   |     ^^^^^
+   |
+   = note: rustc checks the index against the length when this runs, and panics if it is out of bounds; an index known to be in bounds (a constant below an array's length, or `i % N` or `i & M` that is) leaves no check to charge
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `bounds`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: if the index can be out of bounds, look it up with `get` (or `get_mut`), which returns `None` instead of panicking; `at` is a `const fn`, and `get` is not a stable `const fn`, so split at the index and match on the rest: `match xs.split_at_checked(i) { Some((_, [x, ..])) => *x, _ => .. }`
+
+error: `inner` is declared `pure` but calls `i64::div_euclid`, which has effect `may_panic`
+  --> $DIR/implicit_const_fail.rs:60:5
+   |
+LL |     a.div_euclid(b)
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `i64::div_euclid` panics only if its divisor is zero, or `-1` with `i64::MIN` (an overflow), so a divisor that is a constant other than those is accepted (a literal, a `const` item, or a local assigned once from them); this divisor was not recognised as constant
+   = note: the claims on `i64::div_euclid` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::div_euclid" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero or `-1`, use `checked_div_euclid`, which returns `None` instead of panicking; `inner` is a `const fn`, and `Option::unwrap_or` is not a stable `const fn`, so match on the result: `match a.checked_div_euclid(b) { Some(r) => r, None => .. }`
+
+error: `outer` is declared `pure` but may overflow `i64` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_const_fail.rs:65:5
+   |
+LL |     inner(a, b) + 1
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound; `outer` is a `const fn`, and `Option::unwrap_or` is not a stable `const fn`, so match on the result: `match a.checked_add(b) { Some(r) => r, None => .. }`
+
+error: `covered::shift` is held to `pure` by default but calls `u16::rem_euclid`, which has effect `may_panic`
+  --> $DIR/implicit_const_fail.rs:73:9
+   |
+LL |         a.rem_euclid(b) + a.next_power_of_two()
+   |         ^^^^^^^^^^^^^^^
+   |
+   = note: `covered::shift` has no `#[warrant]`, so it is checked against the default for `implicit_const_fail::covered` in `dylint.toml`: `pure, deterministic`
+   = note: `u16::rem_euclid` panics only if its divisor is zero, so a divisor that is a constant other than zero is accepted (a literal, a `const` item, or a local assigned once from them); this divisor was not recognised as constant
+   = note: the claims on `u16::rem_euclid` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u16::rem_euclid" = "deterministic, effects(may_panic)"`
+   = help: if the divisor can be zero, use `checked_rem_euclid`, which returns `None` instead of panicking; `covered::shift` is a `const fn`, and `Option::unwrap_or` is not a stable `const fn`, so match on the result: `match a.checked_rem_euclid(b) { Some(r) => r, None => .. }`
+   = help: to make an exception, give `covered::shift` its own `#[warrant(...)]`
+
+error: `covered::shift` is held to `pure` by default but calls `u16::next_power_of_two`, which has effect `may_panic`
+  --> $DIR/implicit_const_fail.rs:73:27
+   |
+LL |         a.rem_euclid(b) + a.next_power_of_two()
+   |                           ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `covered::shift` has no `#[warrant]`, so it is checked against the default for `implicit_const_fail::covered` in `dylint.toml`: `pure, deterministic`
+   = note: the claims on `u16::next_power_of_two` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u16::next_power_of_two" = "deterministic, effects(may_panic)"`
+   = help: use `checked_next_power_of_two`, which returns `None` instead of panicking; `covered::shift` is a `const fn`, and `Option::unwrap_or` is not a stable `const fn`, so match on the result: `match a.checked_next_power_of_two() { Some(r) => r, None => .. }`
+   = help: to make an exception, give `covered::shift` its own `#[warrant(...)]`
+
+error: `covered::shift` is held to `pure` by default but may overflow `u16` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_const_fail.rs:73:9
+   |
+LL |         a.rem_euclid(b) + a.next_power_of_two()
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `covered::shift` has no `#[warrant]`, so it is checked against the default for `implicit_const_fail::covered` in `dylint.toml`: `pure, deterministic`
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound; `covered::shift` is a `const fn`, and `Option::unwrap_or` is not a stable `const fn`, so match on the result: `match a.checked_add(b) { Some(r) => r, None => .. }`
+   = help: to make an exception, give `covered::shift` its own `#[warrant(...)]`
+
+error: aborting due to 11 previous errors
+
