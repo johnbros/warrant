@@ -209,6 +209,61 @@ async fn writer_awaits_a_generic<F: std::future::Future<Output = ()>>(future: F)
     future.await;
 }
 
+// A future of a named type made by a plain function: the function's claims
+// don't cover polling it, so that is looked up on the type, and the help
+// gives its table key (#65), awaited at once or from a local.
+#[warrant(effects(db_write))]
+async fn writer_awaits_a_named_future() {
+    std::future::ready(()).await;
+}
+
+#[warrant(effects(db_write))]
+async fn writer_awaits_a_bound_future() {
+    let ready = std::future::ready(());
+    ready.await;
+}
+
+// Built in place, the value is the future. The built-in table has decisions
+// under `std::panic` (#71), so the help offers only the type's own key, not
+// a line for the module.
+#[warrant(effects(db_write))]
+async fn writer_awaits_a_built_future() {
+    std::panic::AssertUnwindSafe(std::future::ready(())).await;
+}
+
+// A local future type with no claims on its `poll`.
+struct Later;
+
+impl std::future::Future for Later {
+    type Output = ();
+
+    fn poll(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        std::task::Poll::Ready(())
+    }
+}
+
+#[warrant(pure)]
+fn later() -> Later {
+    Later
+}
+
+#[warrant(effects(db_write))]
+async fn writer_awaits_a_local_future() {
+    later().await;
+}
+
+// A boxed future from a plain function: no type to look up, so the help is
+// to make the function `async`.
+#[warrant(effects(db_write))]
+fn boxed_saver(id: u32) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
+    Box::pin(save_later(id))
+}
+
+#[warrant(effects(db_write))]
+async fn writer_awaits_a_boxed_call() {
+    boxed_saver(1).await;
+}
+
 // --- Unknown calls in closures, macros and `async` bodies --------------------------
 
 // They count against the enclosing function's claim like any other call, so
@@ -269,6 +324,11 @@ fn main() {
     let _ = awaits_a_boxed(Box::pin(save_later(1)));
     writer_fires(&hooks, 1);
     let _ = writer_awaits_a_generic(save_later(1));
+    let _ = writer_awaits_a_named_future();
+    let _ = writer_awaits_a_bound_future();
+    let _ = writer_awaits_a_built_future();
+    let _ = writer_awaits_a_local_future();
+    let _ = writer_awaits_a_boxed_call();
     let _ = unknown_in_a_closure(&[1]);
     let _ = unknown_through_a_local_macro(1);
     let _ = unknown_inside_vec(1);

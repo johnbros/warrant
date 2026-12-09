@@ -373,6 +373,44 @@ impl Config {
         best.map(|(rank, reason)| (reason, rank == usize::MAX))
     }
 
+    /// The module of the type in `key`, a table key for a method on a type
+    /// (`tokio::io::util::write_all::WriteAll::poll`), if a `dylint.toml`
+    /// entry `"<module>::*"` would cover it without touching a decision of
+    /// the built-in table (#65, #71): the module is not the crate root,
+    /// `avoid` (the trait method's own key, `std::future::Future::poll`, an
+    /// entry for which would cover every future) is not under it, and no
+    /// built-in entry or `[warrant_lint.withheld]` pattern is under it or
+    /// covers it. `None` otherwise: then only the exact key is offered.
+    pub fn module_prefix(&self, key: &str, avoid: &str) -> Option<String> {
+        let (ty, _) = key.rsplit_once("::")?;
+        let (module, _) = ty.rsplit_once("::")?;
+        if !module.contains("::") {
+            return None;
+        }
+        let overlaps = |pattern: &str| {
+            let prefix = pattern.strip_suffix("::*");
+            let pattern = prefix.unwrap_or(pattern);
+            pattern == module
+                || pattern
+                    .strip_prefix(module)
+                    .is_some_and(|rest| rest.starts_with("::"))
+                || (prefix.is_some()
+                    && module
+                        .strip_prefix(pattern)
+                        .is_some_and(|rest| rest.starts_with("::")))
+        };
+        let builtin = self
+            .table
+            .entries()
+            .filter(|entry| entry.source != Origin::DylintToml)
+            .map(|entry| entry.pattern.as_str());
+        let withheld = self.withheld.iter().map(|(pattern, _)| pattern.as_str());
+        if overlaps(avoid) || builtin.chain(withheld).any(overlaps) {
+            return None;
+        }
+        Some(module.to_owned())
+    }
+
     /// Reads `snapshot = "dir"`: a relative path, so the snapshot lands in
     /// the same place on every machine.
     fn set_snapshot(&mut self, value: &toml::Value, origin: Origin) {
@@ -403,6 +441,32 @@ mod tests {
     fn section(text: &str) -> toml::Value {
         let file: toml::Table = text.parse().unwrap();
         file[SECTION].clone()
+    }
+
+    /// The module prefix the await help offers (#65): only where an entry
+    /// for it touches no decision of the built-in table, and not for
+    /// `std::future`, where it would cover every future.
+    #[test]
+    fn module_prefix_avoids_builtin_decisions() {
+        let mut config = Config::default();
+        config.add_builtin();
+        let poll = "std::future::Future::poll";
+        assert_eq!(
+            config.module_prefix("tokio::io::util::write_all::WriteAll::poll", poll),
+            Some("tokio::io::util::write_all".to_owned())
+        );
+        // It would cover `Future::poll` itself.
+        assert_eq!(config.module_prefix("std::future::Ready::poll", poll), None);
+        // Under a withheld prefix, `std::panic::*`.
+        assert_eq!(
+            config.module_prefix("std::panic::AssertUnwindSafe::poll", poll),
+            None
+        );
+        // Over built-in entries (`std::io::...`).
+        assert_eq!(config.module_prefix("std::io::Fut::poll", poll), None);
+        // A crate root is not a module prefix to offer.
+        assert_eq!(config.module_prefix("ext::Fut::poll", poll), None);
+        assert_eq!(config.module_prefix("poll", poll), None);
     }
 
     #[test]

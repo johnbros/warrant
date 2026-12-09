@@ -253,8 +253,99 @@ LL |     future.await;
    = note: a future returned by a named function, or an `async` block written in the same function, is checked where it is made; this one was made elsewhere, so what it does when polled is unknown
    = help: await the call that makes the future in this function, or, once you have checked every future this can be, allow `warrant_unknown_callee` here
 
+warning: `writer_awaits_a_named_future` awaits a future of type `std::future::Ready<()>`, whose effects are unknown, so the claim `effects(db_write)` on `writer_awaits_a_named_future` is not fully checked
+  --> $DIR/calls_fail.rs:217:28
+   |
+LL |     std::future::ready(()).await;
+   |                            ^^^^^
+   |
+   = note: this future is made by the call to `std::future::ready`; the claims of a function cover the future it returns only for an `async fn` or one that returns `impl Future`, so what polling a future of type `std::future::Ready<()>` does is looked up as `std::future::Future::poll` on that type
+   = help: if you know what polling it does, declare it in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::future::Ready::poll" = "..."
+
+warning: `writer_awaits_a_named_future` calls `std::future::ready`, which has no `#[warrant]` claim or table entry, so the claim `effects(db_write)` on `writer_awaits_a_named_future` is not fully checked
+  --> $DIR/calls_fail.rs:217:5
+   |
+LL |     std::future::ready(()).await;
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::future::ready" = "..."
+
+warning: `writer_awaits_a_bound_future` calls `std::future::ready`, which has no `#[warrant]` claim or table entry, so the claim `effects(db_write)` on `writer_awaits_a_bound_future` is not fully checked
+  --> $DIR/calls_fail.rs:222:17
+   |
+LL |     let ready = std::future::ready(());
+   |                 ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::future::ready" = "..."
+
+warning: `writer_awaits_a_bound_future` awaits a future of type `std::future::Ready<()>`, whose effects are unknown, so the claim `effects(db_write)` on `writer_awaits_a_bound_future` is not fully checked
+  --> $DIR/calls_fail.rs:223:11
+   |
+LL |     ready.await;
+   |           ^^^^^
+   |
+   = note: this future is made by the call to `std::future::ready`; the claims of a function cover the future it returns only for an `async fn` or one that returns `impl Future`, so what polling a future of type `std::future::Ready<()>` does is looked up as `std::future::Future::poll` on that type
+   = help: if you know what polling it does, declare it in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::future::Ready::poll" = "..."
+
+warning: `writer_awaits_a_built_future` awaits a future of type `std::panic::AssertUnwindSafe<std::future::Ready<()>>`, whose effects are unknown, so the claim `effects(db_write)` on `writer_awaits_a_built_future` is not fully checked
+  --> $DIR/calls_fail.rs:231:58
+   |
+LL |     std::panic::AssertUnwindSafe(std::future::ready(())).await;
+   |                                                          ^^^^^
+   |
+   = note: this future is built in this function, as a value of type `std::panic::AssertUnwindSafe<std::future::Ready<()>>`, so what polling it does is looked up as `std::future::Future::poll` on that type
+   = help: if you know what polling it does, declare it in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::panic::AssertUnwindSafe::poll" = "..."
+
+warning: `writer_awaits_a_built_future` calls `std::future::ready`, which has no `#[warrant]` claim or table entry, so the claim `effects(db_write)` on `writer_awaits_a_built_future` is not fully checked
+  --> $DIR/calls_fail.rs:231:34
+   |
+LL |     std::panic::AssertUnwindSafe(std::future::ready(())).await;
+   |                                  ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::future::ready" = "..."
+
+warning: `writer_awaits_a_local_future` awaits a future of type `Later`, whose effects are unknown, so the claim `effects(db_write)` on `writer_awaits_a_local_future` is not fully checked
+  --> $DIR/calls_fail.rs:252:13
+   |
+LL |     later().await;
+   |             ^^^^^
+   |
+   = note: this future is made by the call to `later`; the claims of a function cover the future it returns only for an `async fn` or one that returns `impl Future`, so what polling a future of type `Later` does is looked up as `std::future::Future::poll` on that type
+   = help: add a `#[warrant(...)]` claim to `<Later as std::future::Future>::poll` saying what polling it does
+
+warning: `boxed_saver` calls `std::boxed::Box::pin`, which has no `#[warrant]` claim or table entry, so the claim `effects(db_write)` on `boxed_saver` is not fully checked
+  --> $DIR/calls_fail.rs:259:5
+   |
+LL |     Box::pin(save_later(id))
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
+           [warrant_lint.claims]
+           "std::boxed::Box::pin" = "..."
+
+warning: `writer_awaits_a_boxed_call` awaits a future of type `std::pin::Pin<std::boxed::Box<dyn std::future::Future<Output = ()>>>`, whose effects are unknown, so the claim `effects(db_write)` on `writer_awaits_a_boxed_call` is not fully checked
+  --> $DIR/calls_fail.rs:264:20
+   |
+LL |     boxed_saver(1).await;
+   |                    ^^^^^
+   |
+   = note: this future is made by the call to `boxed_saver`; the claims of a function cover the future it returns only for an `async fn` or one that returns `impl Future`, so what polling a future of type `std::pin::Pin<std::boxed::Box<dyn std::future::Future<Output = ()>>>` does is looked up as `std::future::Future::poll` on that type
+   = help: if you can change it, make `boxed_saver` an `async fn` or have it return `impl Future`, so that its claims cover the future; otherwise, once you have checked every future this can be, allow `warrant_unknown_callee` here
+
 error: `unknown_in_a_closure` is declared `pure` but calls `unannotated`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:230:25
+  --> $DIR/calls_fail.rs:285:25
    |
 LL |     ids.iter().map(|id| unannotated(*id)).collect()
    |                         ^^^^^^^^^^^^^^^^
@@ -264,7 +355,7 @@ LL |     ids.iter().map(|id| unannotated(*id)).collect()
    = help: otherwise, if `unknown_in_a_closure` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `unknown_through_a_local_macro` is declared `pure` but calls `unannotated`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:224:9
+  --> $DIR/calls_fail.rs:279:9
    |
 LL | macro_rules! look_up {
 LL |     ($id:expr) => {
@@ -279,7 +370,7 @@ LL |     look_up!(id)
    = help: otherwise, if `unknown_through_a_local_macro` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `unknown_inside_vec` is declared `pure` but calls `unannotated`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:240:10
+  --> $DIR/calls_fail.rs:295:10
    |
 LL |     vec![unannotated(id)]
    |          ^^^^^^^^^^^^^^^
@@ -289,7 +380,7 @@ LL |     vec![unannotated(id)]
    = help: otherwise, if `unknown_inside_vec` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `unknown_in_async` is declared `pure` but calls `unannotated`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:245:13
+  --> $DIR/calls_fail.rs:300:13
    |
 LL |     async { unannotated(id) }.await
    |             ^^^^^^^^^^^^^^^
@@ -298,5 +389,5 @@ LL |     async { unannotated(id) }.await
    = help: add a `#[warrant(...)]` claim to `unannotated`
    = help: otherwise, if `unknown_in_async` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
-error: aborting due to 23 previous errors; 2 warnings emitted
+error: aborting due to 23 previous errors; 11 warnings emitted
 

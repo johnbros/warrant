@@ -2609,9 +2609,12 @@ impl Warrant {
     /// `impl Future`) was made by a call in this function body, which has
     /// been checked, and that function's claims cover what its future does.
     /// An `async` block written in this function has had its body checked
-    /// as part of it. Any other future was made elsewhere: what polling it
-    /// does is looked up as `Future::poll` for its type, and is unknown
-    /// unless that has claims.
+    /// as part of it. For any other future, what polling it does is looked
+    /// up as `Future::poll` for its type, and is unknown unless that has
+    /// claims. The diagnostic then says where the future comes from (the
+    /// call awaited, when it is one, #65) and, for a named type from another
+    /// crate, the table key to add, `"<type>::poll"`, as the help for an
+    /// unknown callee does (see [`Warrant::await_help`]).
     fn check_await<'tcx>(&self, cx: &LateContext<'tcx>, site: &Site<'_>, awaited: &Expr<'tcx>) {
         let tcx = cx.tcx;
         let ty = cx.typeck_results().expr_ty(awaited);
@@ -2641,6 +2644,33 @@ impl Warrant {
             return;
         }
         let lint = unknown_call_lint(site).name_lower();
+        let made = made_from(cx, awaited);
+        let made_by = made_by_call(cx, made);
+        let note = match &made_by {
+            // A constructor or struct literal: the value is the future.
+            _ if built_here(cx, made) => format!(
+                "this future is built in this function, as a value of type `{ty}`, so what \
+                 polling it does is looked up as `std::future::Future::poll` on that type"
+            ),
+            // The call is checked as any call is; its claims don't say what
+            // polling a future of a named type does.
+            Some(MadeBy::Call(name)) => format!(
+                "this future is made by the call to `{name}`; the claims of a function cover the \
+                 future it returns only for an `async fn` or one that returns `impl Future`, so \
+                 what polling a future of type `{ty}` does is looked up as \
+                 `std::future::Future::poll` on that type"
+            ),
+            Some(MadeBy::Value) => format!(
+                "this future is returned by a call through a function value, which could be any \
+                 function, so what polling a future of type `{ty}` does is looked up as \
+                 `std::future::Future::poll` on that type"
+            ),
+            None => "a future returned by a named function, or an `async` block written in the \
+                     same function, is checked where it is made; this one was made elsewhere, so \
+                     what it does when polled is unknown"
+                .into(),
+        };
+        let help = self.await_help(cx, &callee, ty, made_by.as_ref(), &lint);
         report_unknown_call(
             cx,
             site,
@@ -2648,20 +2678,73 @@ impl Warrant {
             inherited_context(cx, site),
             UnknownCall {
                 what: format!("awaits a future of type `{ty}`, whose effects are unknown"),
-                notes: vec![
-                    "a future returned by a named function, or an `async` block written in the \
-                     same function, is checked where it is made; this one was made elsewhere, so \
-                     what it does when polled is unknown"
-                        .into(),
-                ],
-                help: format!(
-                    "await the call that makes the future in this function, or, once you have \
-                     checked every future this can be, allow `{lint}` here"
-                ),
+                notes: vec![note],
+                help,
                 callee: format!("`std::future::Future::poll` on a future of type `{ty}`"),
             },
             None,
         );
+    }
+
+    /// The help for awaiting a future of type `ty` whose `poll` has no
+    /// claims (`callee`, `Future::poll` resolved for it): for a local impl,
+    /// to give it a claim; for a named type from another crate, the table
+    /// key to add, `"<type>::poll"`, and the prefix of the type's module
+    /// where one entry there is safe (see [`Config::module_prefix`]), unless
+    /// the built-in table leaves that key out on purpose (#71), when it
+    /// says why; otherwise, where the future is made by the call awaited,
+    /// to make that function `async`, and in any case to allow the lint
+    /// once every future it can be has been checked.
+    fn await_help<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        callee: &Callee<'_>,
+        ty: Ty<'tcx>,
+        made_by: Option<&MadeBy>,
+        lint: &str,
+    ) -> String {
+        let tcx = cx.tcx;
+        if let Some(impl_fn) = callee.impl_fn.filter(|impl_fn| impl_fn.is_local()) {
+            return format!(
+                "add a `#[warrant(...)]` claim to `{}` saying what polling it does",
+                fn_name(tcx, impl_fn)
+            );
+        }
+        if let Some(key) = named_future_key(tcx, ty) {
+            if let Some((reason, true)) = self.config.withheld(&key) {
+                return format!(
+                    "the built-in table leaves `{key}` out on purpose, so its claims stay \
+                     unknown: {reason}"
+                );
+            }
+            let mut help = String::from(
+                "if you know what polling it does, declare it in `dylint.toml`, written as in \
+                 `#[warrant(...)]`:\n[warrant_lint.claims]",
+            );
+            let module = self.config.module_prefix(&key, FUTURE_POLL);
+            if let Some(module) = &module {
+                help.push_str(&format!("\n\"{module}::*\" = \"...\""));
+            }
+            help.push_str(&format!("\n\"{key}\" = \"...\""));
+            if let Some(module) = &module {
+                help.push_str(&format!(
+                    "\n(the first line covers everything under `{module}`; the second only \
+                     polling this type)"
+                ));
+            }
+            return help;
+        }
+        match made_by {
+            Some(MadeBy::Call(name)) => format!(
+                "if you can change it, make `{name}` an `async fn` or have it return `impl \
+                 Future`, so that its claims cover the future; otherwise, once you have checked \
+                 every future this can be, allow `{lint}` here"
+            ),
+            Some(MadeBy::Value) | None => format!(
+                "await the call that makes the future in this function, or, once you have \
+                 checked every future this can be, allow `{lint}` here"
+            ),
+        }
     }
 
     /// Checks an argument passed to a function with claims, in case the
@@ -6816,6 +6899,84 @@ fn report_value_call(cx: &LateContext<'_>, site: &Site<'_>, ty: Ty<'_>) {
         },
         None,
     );
+}
+
+/// The trait method a future's `poll` is, as table keys name it.
+const FUTURE_POLL: &str = "std::future::Future::poll";
+
+/// The table key for polling a future of type `ty`, `"<type>::poll"`, if
+/// it is a named type from another crate that polls on its own: not a
+/// `Pin` or `Box`, which poll the future they hold.
+fn named_future_key(tcx: TyCtxt<'_>, ty: Ty<'_>) -> Option<String> {
+    let ty = ty.peel_refs();
+    let ty::Adt(adt, _) = ty.kind() else {
+        return None;
+    };
+    if adt.did().is_local() || adt.is_box() || adt.is_pin() {
+        return None;
+    }
+    Some(format!("{}::poll", paths::type_path(tcx, ty)?))
+}
+
+/// The expression that made the future `awaited`: `awaited` itself, or,
+/// for a local bound once by `let` to a value, that value (#65).
+fn made_from<'a, 'tcx>(cx: &LateContext<'tcx>, awaited: &'a Expr<'tcx>) -> &'a Expr<'tcx> {
+    if let ExprKind::Path(ref qpath) = awaited.kind
+        && let Res::Local(binding) = cx.qpath_res(qpath, awaited.hir_id)
+        && let Node::Pat(pat) = cx.tcx.hir_node(binding)
+        && let PatKind::Binding(BindingMode(_, Mutability::Not), _, _, None) = pat.kind
+        && let Node::LetStmt(local) = cx.tcx.parent_hir_node(binding)
+        && local.pat.hir_id == binding
+        && let Some(init) = local.init
+        && !init.span.from_expansion()
+    {
+        return init;
+    }
+    awaited
+}
+
+/// Whether `awaited` builds its value in place: a struct literal or a call
+/// to a tuple struct's constructor, not a function that returns a future.
+fn built_here(cx: &LateContext<'_>, awaited: &Expr<'_>) -> bool {
+    match awaited.kind {
+        ExprKind::Struct(..) => true,
+        ExprKind::Call(callee, _) => matches!(
+            *cx.typeck_results().expr_ty(callee).kind(),
+            ty::FnDef(def_id, _) if matches!(cx.tcx.def_kind(def_id), DefKind::Ctor(..))
+        ),
+        _ => false,
+    }
+}
+
+/// The call that made a future, when it is a call (#65).
+enum MadeBy {
+    /// A call to the named function.
+    Call(String),
+    /// A call through a function value.
+    Value,
+}
+
+/// The call `awaited` is, if it is one that returns the future rather than
+/// a constructor that builds it ([`built_here`]).
+fn made_by_call(cx: &LateContext<'_>, awaited: &Expr<'_>) -> Option<MadeBy> {
+    let tcx = cx.tcx;
+    if built_here(cx, awaited) {
+        return None;
+    }
+    let def_id = match awaited.kind {
+        ExprKind::MethodCall(..) => cx.typeck_results().type_dependent_def_id(awaited.hir_id),
+        ExprKind::Call(callee, _) => match *cx.typeck_results().expr_ty(callee).kind() {
+            ty::FnDef(def_id, _) => Some(def_id),
+            _ => return Some(MadeBy::Value),
+        },
+        _ => return None,
+    }?;
+    let name = if def_id.is_local() {
+        fn_name(tcx, def_id)
+    } else {
+        paths::function_path(tcx, def_id).unwrap_or_else(|| fn_name(tcx, def_id))
+    };
+    Some(MadeBy::Call(name))
 }
 
 /// A call whose effects are unknown, as a diagnostic describes it.
