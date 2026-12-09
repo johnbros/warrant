@@ -458,6 +458,54 @@ Run it anywhere in the workspace. It reads each revision's files with `git`, fro
 cargo warrant diff --fail-on weakened origin/main   # a gate for agent-written changes
 ```
 
+### As Markdown, for a pull request
+
+`--format markdown` (#77, provisional) prints the same report as Markdown, for a CI step to post on the pull request (see [the diff on a pull request](#the-diff-on-a-pull-request)), so a reviewer sees what a change does to its claims without running anything. `--format text` is the default, the output above. The classes are the same; only the rendering differs:
+
+- **A summary line first**, with the verdict: ``❌ **Warrant: 2 claims voided.**``, ``⚠️ **Warrant: no claims voided.** 1 warrant weakened, …``, ``✅ **Warrant: no claims changed.**``, then how many entries each class has and how many functions kept their claims. It follows `--fail-on` as the exit status does: with `--fail-on weakened`, a weakened warrant reads ``❌ **Warrant: no claims voided, but 1 warrant weakened, which fails `--fail-on weakened`.**``.
+- **Then a section per class**, in the text's order (voided, warrant weakened, strengthened, coverage), each grouped as the text is: `dylint.toml`'s entries first, then each crate file. A `dylint.toml` entry is under its class, so one that overrides the built-in table is under voided. Each changed line shows its path and its old → new claims and marks; under `--consumers`, a voided line lists its consumers grouped by kind (breaks, silenced, asserted, unclaimed, inherits, propagated, absorbed). The unchanged lines are counted, by crate, never listed.
+- **Paths, claims and marks are code spans**, and the rest of the text is escaped, so `<Vec<T> as Sink<'_>>::put_all` shows as written.
+- **A long report fits a comment.** A section of more than 10 entries is in a `<details>` block (open for voided). A GitHub comment holds 65,536 characters; the report stops at 60,000, leaving room for what a workflow adds: entries are added in order while they fit, and a last note counts the rest by class (`**Truncated** to fit a comment: 11 more entries not shown (9 voided, 2 coverage). …`).
+- The output depends only on the files compared: no timestamps, no host names. The exit status and `--fail-on` are unchanged, and errors are still text, on stderr.
+
+```markdown
+❌ **Warrant: 4 claims voided.** 1 warrant weakened, 1 function newly claimed, 3 functions kept their claims.
+
+### Voided (4)
+
+**`dylint.toml`**
+
+- added: `[warrant_lint.claims] "std::collections::HashMap::values" = "deterministic, pure"`
+  - overrides the built-in table's "std:\:collections:\:HashMap:\:values" = "pure"
+  - beyond the built-in entry: property added: deterministic
+
+**`store (lib)`**
+
+- `<Vec<T> as store::Sink<'_>>::put_all` = `effects(db_write)` → `effects(db_write, fs)`
+  - effect added: fs
+- `orders::Notifier::notify` = `effects(network)` → `effects(console, network)`, marked `trait`
+  - effect added: console (callers through the trait)
+- `pricing::quote` = `effects(db_read)` → `effects(db_read, network)`
+  - effect added: network
+
+### Warrant weakened (1)
+
+**`store (lib)`**
+
+- `db::set_price` = `idempotent, effects(db_write)` → `assert(idempotent), effects(db_write)`
+  - idempotent: checked -> asserted
+
+### Coverage (1)
+
+**`store (lib)`**
+
+- added: `cart::Cart::clear` = `pure`
+
+### Kept (3)
+
+Functions whose claims did not change, by crate: `sim (lib)` 2, `store (lib)` 1.
+```
+
 ### Who a voided claim affects
 
 `--consumers` (#49, provisional) also lists, under each voided line, the functions that call it at head and what each of them now relies on. On a copy of `fixtures/shop` with a few more callers of `pricing::quote`, after `quote` starts writing:
@@ -504,7 +552,7 @@ cargo install --locked --git https://github.com/johnbros/warrant cargo-warrant
 cargo warrant check                     # or: cargo warrant check -- <dylint args>
 ```
 
-On a pull request, also gate on [`cargo warrant diff`](#contract-diff) against the base branch; where agents write the code, with `--fail-on weakened`, so an assertion or a `dylint.toml` entry that makes the check pass is seen before it merges (`check` passes on both).
+On a pull request, also gate on [`cargo warrant diff`](#contract-diff) against the base branch; where agents write the code, with `--fail-on weakened`, so an assertion or a `dylint.toml` entry that makes the check pass is seen before it merges (`check` passes on both). [The diff on a pull request](#the-diff-on-a-pull-request), below, shows the report to the reviewer as well.
 
 It reports an error for each of these, in the lint's style, then `check failed: N errors`:
 
@@ -595,6 +643,63 @@ To make the check itself faster, cache what Dylint builds. Under cargo's target 
 ```
 
 A restored cache is safe to use: cargo rechecks a workspace crate whose sources are newer than its output (a fresh checkout's are), and the facts warrant-lint writes beside each crate's output are rewritten with it or rechecked when they come from another version of the lint.
+
+### The diff on a pull request
+
+[`--format markdown`](#as-markdown-for-a-pull-request) (#77) lets a pull request show its claim changes to the reviewer. The simplest way works everywhere, forks included: write the report to the job summary, which GitHub shows on the run's page. The diff builds nothing, so this job needs only stable Rust and runs on a GitHub-hosted runner (never use a self-hosted runner for a public repository's pull requests):
+
+```yaml
+name: claims
+on: pull_request
+
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the base branch, to compare with
+      - run: cargo install --locked --git https://github.com/johnbros/warrant cargo-warrant
+      - name: cargo warrant diff
+        run: |
+          status=0
+          cargo warrant diff --format markdown --fail-on weakened "origin/$GITHUB_BASE_REF" > diff.md || status=$?
+          cat diff.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+```
+
+The step fails as the diff does (1 when something is voided or weakened, 2 when the diff could not be made, with the error in the log), so it gates the merge, and the summary is written either way. If the workspace is in a subdirectory, give the step a `working-directory`.
+
+To post the report as a comment on the pull request, and update that one comment on each push, give the job `pull-requests: write` and add a step that finds its earlier comment by a hidden marker:
+
+```yaml
+    permissions:
+      contents: read
+      pull-requests: write   # to post the comment
+    steps:
+      # ... the steps above, then:
+      - name: Post or update the comment
+        # A fork's pull request gets a read-only token: its report is in the job summary only.
+        if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          [ -s diff.md ] || exit 0   # the diff could not be made: nothing to post
+          marker='<!-- cargo-warrant diff -->'
+          { echo "$marker"; cat diff.md; } | jq -Rs '{body: .}' > comment.json
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+            --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | tail -n 1)
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" --input comment.json > /dev/null
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --input comment.json > /dev/null
+          fi
+```
+
+The report stops at 60,000 characters, so it fits a comment (65,536) with the marker. **Forks:** a `pull_request` run from a fork gets a read-only token whatever `permissions` says, so it can't comment; the `if:` skips the step there, and the report is in the job summary. Don't switch to `pull_request_target` for a write token: it runs with the base repository's permissions, and checking out the fork's code under it is unsafe. To comment on forks' pull requests too, upload `diff.md` as an artifact and post it from a second workflow triggered by `workflow_run`, which runs in the base repository with a write token and does not check out the fork's code.
 
 ## Layout
 

@@ -73,6 +73,10 @@
 //!       overrides the built-in table's "std::collections::HashMap::values" = "pure"
 //!       beyond the built-in entry: property added: deterministic
 //! ```
+//!
+//! [`Report::markdown`] renders the same report as Markdown, for a pull
+//! request comment (#77): a summary line with the verdict, then a section
+//! per class (`diff/markdown.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -82,6 +86,9 @@ use crate::{
 };
 
 pub use crate::implicit::{ImplicitPanics, PanicKind};
+pub use markdown::{COLLAPSE_OVER, MARKDOWN_LIMIT};
+
+pub(crate) mod markdown;
 
 /// What one revision's `dylint.toml` says that the diff compares besides
 /// the snapshot files: settings that change what its lines were checked
@@ -248,6 +255,10 @@ pub struct Report {
     pub(crate) warnings: Vec<String>,
     /// Said after the warnings, each as `note: ...`.
     pub(crate) notes: Vec<String>,
+    /// For each crate file on both sides with lines that did not change,
+    /// its heading and how many: what the Markdown report counts as kept
+    /// (#77). In file-name order; the text report does not show it.
+    pub(crate) kept: Vec<(String, usize)>,
 }
 
 /// What changed in one crate file.
@@ -587,10 +598,15 @@ pub fn diff_with_settings(
     let base = read_all(base, Side::Base)?;
     let head = read_all(head, Side::Head)?;
     let names: BTreeSet<&String> = base.keys().chain(head.keys()).collect();
-    let files = names
-        .into_iter()
-        .filter_map(|name| diff_file(name, base.get(name), head.get(name)))
-        .collect();
+    let mut files = Vec::new();
+    let mut kept = Vec::new();
+    for name in names {
+        let (file, unchanged) = diff_file(name, base.get(name), head.get(name));
+        files.extend(file);
+        if let (Some(file), true) = (head.get(name), unchanged > 0) {
+            kept.push((format!("{} ({})", file.crate_name, file.kind), unchanged));
+        }
+    }
     let mut config: Vec<Entry> = implicit_panics_entry(&base, &head, base_settings, head_settings)
         .into_iter()
         .collect();
@@ -613,6 +629,7 @@ pub fn diff_with_settings(
         files,
         warnings: Vec::new(),
         notes: warn_bump_notes(&base, &head),
+        kept,
     })
 }
 
@@ -948,12 +965,14 @@ fn read_all(
         .collect()
 }
 
-/// What one crate file's changes are, or `None` if it has none.
+/// What one crate file's changes are, or `None` if it has none, and how
+/// many of its lines are the same on both sides (lines that share a path
+/// aside).
 fn diff_file(
     name: &str,
     base: Option<&SnapshotFile>,
     head: Option<&SnapshotFile>,
-) -> Option<FileReport> {
+) -> (Option<FileReport>, usize) {
     let lines = |file: Option<&SnapshotFile>| file.map(|f| f.lines.clone()).unwrap_or_default();
     let mut base_lines = lines(base);
     let mut head_lines = lines(head);
@@ -1075,6 +1094,7 @@ fn diff_file(
     }
     // The lines left out as exactly their default's change, by module.
     let mut folded: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut kept = 0;
     for (path, (old, new)) in paths {
         if old.len() > 1 || new.len() > 1 {
             entries.extend(duplicates_entry(path, old, new));
@@ -1082,6 +1102,7 @@ fn diff_file(
         }
         let (old, new) = (old.first().copied(), new.first().copied());
         if old == new {
+            kept += 1;
             continue;
         }
         if let Some(module) = only_the_defaults_change(old, new, &base_defaults, &head_defaults) {
@@ -1100,16 +1121,17 @@ fn diff_file(
     }
 
     if entries.is_empty() {
-        return None;
+        return (None, kept);
     }
     sort_entries(&mut entries);
     let file = head.or(base).expect("a file on at least one side");
-    Some(FileReport {
+    let report = FileReport {
         name: name.to_owned(),
         heading: format!("{} ({})", file.crate_name, file.kind),
         notes,
         entries,
-    })
+    };
+    (Some(report), kept)
 }
 
 /// Sorts entries by class, then key: the order the report lists them in.
