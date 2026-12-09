@@ -506,6 +506,23 @@ pub(crate) fn cargo() -> Command {
     Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
+/// The variable that turns on the backtraces `std::backtrace` and `anyhow`
+/// capture for errors, apart from panics.
+const LIB_BACKTRACE_VARIABLE: &str = "RUST_LIB_BACKTRACE";
+
+/// Keeps library backtraces out of `cargo dylint`'s errors unless the user
+/// asked for them with `RUST_LIB_BACKTRACE` (`user_set`). `cargo dylint`
+/// reports a failed build with an `anyhow` error, which carries a stack
+/// backtrace whenever `RUST_BACKTRACE` is set, as it often is in a
+/// developer's shell or CI: a page of `cargo dylint`'s own frames under the
+/// lint's diagnostics, about nothing the user can fix. A panic's backtrace
+/// still follows `RUST_BACKTRACE`.
+fn quiet_lib_backtraces(command: &mut Command, user_set: bool) {
+    if !user_set {
+        command.env(LIB_BACKTRACE_VARIABLE, "0");
+    }
+}
+
 /// What one run of `cargo dylint` gave: the units, each diagnostic as
 /// cargo renders it with whether it is an error, and whether it succeeded.
 type Run = (Vec<Unit>, Vec<(String, bool)>, bool);
@@ -536,6 +553,10 @@ fn run(
     if packages.add_workspace() {
         command.arg("--workspace");
     }
+    quiet_lib_backtraces(
+        &mut command,
+        std::env::var_os(LIB_BACKTRACE_VARIABLE).is_some(),
+    );
     command
         .args(["--", "--message-format=json", "--keep-going"])
         .args(check)
@@ -711,6 +732,33 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    /// The variables set on a command, by name.
+    fn envs(command: &Command) -> Vec<(String, Option<String>)> {
+        command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn library_backtraces_are_off_unless_asked_for() {
+        let mut command = Command::new("cargo");
+        quiet_lib_backtraces(&mut command, false);
+        assert_eq!(
+            envs(&command),
+            [("RUST_LIB_BACKTRACE".to_owned(), Some("0".to_owned()))]
+        );
+        // The user's own setting is inherited, whatever it is.
+        let mut command = Command::new("cargo");
+        quiet_lib_backtraces(&mut command, true);
+        assert_eq!(envs(&command), []);
     }
 
     #[test]

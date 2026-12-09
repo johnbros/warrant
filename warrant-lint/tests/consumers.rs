@@ -272,6 +272,12 @@ fn check_the_shop() {
         stderr.contains("error: `receipt::receipt_total` is declared `pure` but calls"),
         "the diagnostics are not printed:\n{stderr}"
     );
+    // `cargo dylint`'s error for the failed build is there, but not the
+    // backtrace `RUST_BACKTRACE` would add to it.
+    assert!(
+        stderr.contains("Compilation failed") && !stderr.contains("Stack backtrace"),
+        "`cargo dylint`'s error is missing or has a backtrace:\n{stderr}"
+    );
 }
 
 /// Added to a copy of the shop's `store`: impls with no `#[warrant]` that do
@@ -940,6 +946,11 @@ fn warrant(dir: &Path, args: &[&str], cargo_args: &[&str]) -> Output {
         .args(["--", "--locked"])
         .args(cargo_args);
     scrub_env(&mut command);
+    // As in a shell with backtraces on: `cargo dylint`'s failure must
+    // still come without one (`check_the_shop`).
+    command
+        .env("RUST_BACKTRACE", "1")
+        .env_remove("RUST_LIB_BACKTRACE");
     command.output().expect("failed to run cargo-warrant")
 }
 
