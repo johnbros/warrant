@@ -112,6 +112,33 @@ fn calls_a_mut_local(c: bool) {
     f(1);
 }
 
+// A function value read from a `const` or `static` table is unknown even when
+// every function in it has claims: the lint does not look into the table, and
+// says so (#73).
+#[warrant(pure)]
+fn linear(x: u32) -> u32 {
+    x
+}
+
+#[warrant(pure)]
+fn doubled(x: u32) -> u32 {
+    x * 2
+}
+
+const CURVES: [fn(u32) -> u32; 2] = [linear, doubled];
+static SHAPES: [fn(u32) -> u32; 2] = [linear, doubled];
+
+#[warrant(pure)]
+fn curve(kind: usize, x: u32) -> u32 {
+    CURVES[kind](x)
+}
+
+#[warrant(pure)]
+fn shape(kind: usize, x: u32) -> u32 {
+    let shaper = SHAPES[kind];
+    shaper(x)
+}
+
 // --- Closures passed as arguments -------------------------------------------------
 
 #[warrant(pure)]
@@ -312,6 +339,8 @@ fn main() {
     picks_a_saver(1);
     picks_a_pointer(true);
     calls_a_mut_local(true);
+    let _ = curve(0, 1);
+    let _ = shape(1, 1);
     saves_in_for_each(&[1]);
     let _ = saves_in_map(&[1]);
     saves_through_a_local_macro(1);

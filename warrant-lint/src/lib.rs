@@ -98,6 +98,7 @@ use rustc_middle::hir::nested_filter::OnlyBodies;
 use rustc_middle::mir::{self, ClearCrossCrate, TerminatorKind};
 use rustc_middle::traits::ImplSource;
 use rustc_middle::ty::adjustment::{Adjust, DerefAdjustKind, PointerCoercion};
+use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, GenericArgsRef, Ty, TyCtxt, TypeVisitableExt, Upcast};
 use rustc_mir_dataflow::impls::MaybeInitializedPlaces;
 use rustc_mir_dataflow::move_paths::{LookupResult, MoveData};
@@ -1021,7 +1022,7 @@ impl Warrant {
                         self.note_apart_from(site, &targets.params);
                         self.check_choice(cx, site, expr, &targets.named);
                     }
-                    None => report_value_call(cx, site, ty),
+                    None => report_value_call(cx, site, ty, callee),
                 }
                 return;
             }
@@ -6874,8 +6875,41 @@ fn bounded_by<'tcx>(
 /// Reports a call through a function value: a function pointer, a `dyn Fn`,
 /// a generic `F: Fn`, or a closure made somewhere else. Which function runs
 /// is decided at run time, so its effects are unknown.
-fn report_value_call(cx: &LateContext<'_>, site: &Site<'_>, ty: Ty<'_>) {
+fn report_value_call<'tcx>(
+    cx: &LateContext<'tcx>,
+    site: &Site<'_>,
+    ty: Ty<'tcx>,
+    callee: &'tcx Expr<'tcx>,
+) {
     let lint = unknown_call_lint(site).name_lower();
+    let mut notes = vec![
+        "only calls to a named function or method, to a closure written in the same function, or \
+         to one of the function's own parameters (a callback, which its callers answer for where \
+         they pass it) can be checked; a function value read from a field, returned by a call or \
+         bound by a pattern could be any function"
+            .to_owned(),
+    ];
+    let mut help = format!(
+        "call a function with a `#[warrant(...)]` claim by name instead, or take the function \
+         value as a parameter so that callers answer for it, or, once you have checked every \
+         function this can be, allow `{lint}` here"
+    );
+    // A table of functions in a `const` or `static` (#73): the lint does not
+    // look into it, whatever its entries claim (*Known limits: function
+    // values*), so say what to do instead.
+    if let Some((kind, table)) = table_item(cx, callee, site.caller) {
+        notes.push(format!(
+            "the function value is read from the {kind} `{table}`, a table the lint does not \
+             look into: a call through it is unknown even when every function in it has claims"
+        ));
+        help = format!(
+            "to have each function checked, call it by name in a `match` instead of through \
+             `{table}` (`match i {{ 0 => linear(x), _ => quadratic(x) }}`), or have a `match` \
+             pick the function (`let f = match i {{ 0 => linear, _ => quadratic }};`); \
+             otherwise give every function in `{table}` a `#[warrant(...)]` claim that keeps to \
+             this function's, and, once you have checked them, allow `{lint}` here"
+        );
+    }
     report_unknown_call(
         cx,
         site,
@@ -6883,22 +6917,49 @@ fn report_value_call(cx: &LateContext<'_>, site: &Site<'_>, ty: Ty<'_>) {
         inherited_context(cx, site),
         UnknownCall {
             what: format!("calls a function value of type `{ty}`, whose effects are unknown"),
-            notes: vec![
-                "only calls to a named function or method, to a closure written in the same \
-                 function, or to one of the function's own parameters (a callback, which its \
-                 callers answer for where they pass it) can be checked; a function value read \
-                 from a field, returned by a call or bound by a pattern could be any function"
-                    .into(),
-            ],
-            help: format!(
-                "call a function with a `#[warrant(...)]` claim by name instead, or take the \
-                 function value as a parameter so that callers answer for it, or, once you have \
-                 checked every function this can be, allow `{lint}` here"
-            ),
+            notes,
+            help,
             callee: format!("a function value of type `{ty}`"),
         },
         None,
     );
+}
+
+/// The `const` or `static` item a function value `expr`, in the body of
+/// `caller`, is read from, if it is plainly one (#73): followed back as
+/// [`value_origin`] does, then through indexing, fields, borrows and
+/// dereferences to a path to the item (`CURVES[i]`, `&TABLE.hooks[0]`).
+/// With the word for its kind, and its path.
+fn table_item<'tcx>(
+    cx: &LateContext<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    caller: DefId,
+) -> Option<(&'static str, String)> {
+    /// How many projections to follow, so a long chain can't loop.
+    const STEPS: usize = 16;
+    let ValueOrigin::Other(mut expr) = value_origin(cx, expr, caller)? else {
+        return None;
+    };
+    for _ in 0..STEPS {
+        match expr.kind {
+            ExprKind::Index(base, ..)
+            | ExprKind::Field(base, _)
+            | ExprKind::AddrOf(_, _, base)
+            | ExprKind::Unary(UnOp::Deref, base)
+            | ExprKind::DropTemps(base) => expr = base,
+            ExprKind::Path(ref qpath) => {
+                let kind = match cx.qpath_res(qpath, expr.hir_id) {
+                    Res::Def(DefKind::Const | DefKind::AssocConst, def_id) => ("`const`", def_id),
+                    Res::Def(DefKind::Static { .. }, def_id) => ("`static`", def_id),
+                    _ => return None,
+                };
+                let path = with_no_trimmed_paths!(cx.tcx.def_path_str(kind.1));
+                return Some((kind.0, path));
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// The trait method a future's `poll` is, as table keys name it.
