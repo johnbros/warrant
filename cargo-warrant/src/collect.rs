@@ -326,7 +326,7 @@ impl Workspace {
         if !output.status.success() {
             return Err(format!(
                 "`cargo metadata` failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
+                cargo_error(&output.stderr)
             ));
         }
         let metadata: Value = serde_json::from_slice(&output.stdout)
@@ -433,8 +433,8 @@ impl Workspace {
             .output()
             .map_err(|error| format!("could not run `cargo tree`: {error}"))?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stderr = stderr.trim();
+            let stderr = cargo_error(&output.stderr);
+            let stderr = stderr.as_str();
             return Err(format!(
                 "could not resolve the packages the arguments select: {}",
                 stderr.strip_prefix("error: ").unwrap_or(stderr)
@@ -874,5 +874,46 @@ mod tests {
         let (selected, dependencies) = workspace.tree_members(tree);
         assert_eq!(selected, BTreeSet::from(["a-id", "b-id"]));
         assert_eq!(dependencies, BTreeSet::from(["a-id", "b-id", "m-id"]));
+    }
+}
+
+/// What a failed `cargo` command printed to stderr, from its first `error`
+/// line on. Cargo also prints status lines there, such as `Blocking waiting
+/// for file lock on package cache` when another cargo holds the lock, which
+/// depend on what else runs at the time and must not reach the output
+/// (determinism). Without an `error` line, all of it, trimmed.
+pub(crate) fn cargo_error(stderr: &[u8]) -> String {
+    let stderr = String::from_utf8_lossy(stderr);
+    let start = stderr
+        .lines()
+        .position(|line| line.starts_with("error"))
+        .unwrap_or(0);
+    stderr
+        .lines()
+        .skip(start)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
+#[cfg(test)]
+mod cargo_error_tests {
+    use super::cargo_error;
+
+    #[test]
+    fn status_lines_before_the_error_are_dropped() {
+        assert_eq!(
+            cargo_error(
+                b"    Blocking waiting for file lock on package cache\n\
+                  error: package ID specification `nosuch` did not match any packages\n"
+            ),
+            "error: package ID specification `nosuch` did not match any packages"
+        );
+        assert_eq!(
+            cargo_error(b"error: a\n\nCaused by:\n  b\n"),
+            "error: a\n\nCaused by:\n  b"
+        );
+        assert_eq!(cargo_error(b"  something else \n"), "something else");
     }
 }

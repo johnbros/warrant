@@ -317,8 +317,8 @@ impl Graph {
             .output()
             .map_err(|error| format!("could not run `cargo tree`: {error}"))?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stderr = stderr.trim();
+            let stderr = crate::collect::cargo_error(&output.stderr);
+            let stderr = stderr.as_str();
             return Err(format!(
                 "could not read the workspace's dependencies: {}",
                 stderr.strip_prefix("error: ").unwrap_or(stderr)

@@ -540,7 +540,7 @@ fn workspace_root() -> Result<PathBuf, String> {
     if !output.status.success() {
         return Err(format!(
             "could not find the workspace root: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            collect::cargo_error(&output.stderr)
         ));
     }
     let manifest = String::from_utf8(output.stdout)
