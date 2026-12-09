@@ -26,8 +26,10 @@
 //! once, and the members left out are told apart from those cargo did not
 //! get to.
 
+mod stderr;
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -523,6 +525,42 @@ fn quiet_lib_backtraces(command: &mut Command, user_set: bool) {
     }
 }
 
+/// The variable cargo reads whether to colour its output from.
+const COLOR_VARIABLE: &str = "CARGO_TERM_COLOR";
+
+/// Keeps cargo's colours in `cargo dylint`'s output, now piped through
+/// `cargo-warrant` rather than written to the terminal: when this process's
+/// stderr is a terminal (`terminal`), cargo is told to colour as it would
+/// have, unless the user said whether to with `CARGO_TERM_COLOR`
+/// (`user_set`). A `--color` among `cargo check`'s arguments still wins.
+fn keep_colours(command: &mut Command, terminal: bool, user_set: bool) {
+    if terminal && !user_set {
+        command.env(COLOR_VARIABLE, "always");
+    }
+}
+
+/// Settles cargo-dylint's error block (#75; [`stderr`]): removes the command
+/// file it names, if it is plainly cargo-dylint's, in `temp_dir`, and
+/// prints the block to `out`, without the file's name if it is gone, unless
+/// it only says the build failed and the run printed error diagnostics
+/// (`errors`), which explain why and which `cargo warrant` counts in its
+/// summary.
+fn print_error_block(
+    block: &stderr::ErrorBlock,
+    errors: bool,
+    temp_dir: &Path,
+    mut out: impl Write,
+) {
+    let gone = block
+        .command_file()
+        .is_some_and(|file| stderr::remove_command_file(&file, temp_dir));
+    if errors && block.compilation_failed() {
+        return;
+    }
+    let _ = out.write_all(&block.printed(gone));
+    let _ = out.flush();
+}
+
 /// What one run of `cargo dylint` gave: the units, each diagnostic as
 /// cargo renders it with whether it is an error, and whether it succeeded.
 type Run = (Vec<Unit>, Vec<(String, bool)>, bool);
@@ -562,11 +600,19 @@ fn run(
         .args(check)
         .env(RUN_VARIABLE, run_dir)
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+        .stderr(Stdio::piped());
+    keep_colours(
+        &mut command,
+        std::io::stderr().is_terminal(),
+        std::env::var_os(COLOR_VARIABLE).is_some(),
+    );
     let mut child = command
         .spawn()
         .map_err(|error| format!("could not run `cargo dylint`: {error}"))?;
     let stdout = child.stdout.take().expect("stdout is piped");
+    let child_stderr = child.stderr.take().expect("stderr is piped");
+    // Forwarded as it comes, but for the error block it may end with.
+    let forwarding = std::thread::spawn(move || stderr::forward(child_stderr, std::io::stderr()));
     let mut units: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
     let mut diagnostics = Vec::new();
     for line in BufReader::new(stdout).lines() {
@@ -594,6 +640,16 @@ fn run(
     let status = child
         .wait()
         .map_err(|error| format!("could not run `cargo dylint`: {error}"))?;
+    let block = forwarding.join().ok().flatten();
+    if let Some(block) = block {
+        let errors = diagnostics.iter().any(|(_, error)| *error);
+        print_error_block(
+            &block,
+            errors,
+            &std::env::temp_dir(),
+            std::io::stderr().lock(),
+        );
+    }
     // The units the lint ran on in this run, failed ones included.
     let entries = std::fs::read_dir(run_dir)
         .map_err(|error| format!("could not read `{}`: {error}", run_dir.display()))?;
@@ -759,6 +815,68 @@ mod tests {
         let mut command = Command::new("cargo");
         quiet_lib_backtraces(&mut command, true);
         assert_eq!(envs(&command), []);
+    }
+
+    #[test]
+    fn colours_as_on_the_terminal() {
+        // Piped through `cargo-warrant` to a terminal: coloured, as cargo
+        // would have on its own.
+        let mut command = Command::new("cargo");
+        keep_colours(&mut command, true, false);
+        assert_eq!(
+            envs(&command),
+            [("CARGO_TERM_COLOR".to_owned(), Some("always".to_owned()))]
+        );
+        // Not to a terminal, or with the user's own setting: inherited.
+        for (terminal, user_set) in [(false, false), (true, true), (false, true)] {
+            let mut command = Command::new("cargo");
+            keep_colours(&mut command, terminal, user_set);
+            assert_eq!(envs(&command), []);
+        }
+    }
+
+    #[test]
+    fn the_error_block_is_settled() {
+        let dir = std::env::temp_dir().join(format!("warrant-block-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(".tmpXy12Z9");
+        let block = |file: &Path| {
+            let text = format!(
+                "Error: \rError: Compilation failed with toolchain `x`\n\nCaused by:\n    \
+                 `cargo` command failed; the full command can be found in `{}`\n",
+                file.display()
+            );
+            let mut out = Vec::new();
+            stderr::forward(text.as_bytes(), &mut out).unwrap()
+        };
+        let settled = |file: &Path, errors: bool| {
+            let mut out = Vec::new();
+            print_error_block(&block(file), errors, &dir, &mut out);
+            String::from_utf8(out).unwrap()
+        };
+        // With errors printed, the block is dropped; without, it is kept,
+        // but no longer names the file. The file is removed either way.
+        for (errors, printed) in [
+            (true, ""),
+            (
+                false,
+                "Error: \rError: Compilation failed with toolchain `x`\n\nCaused by:\n    \
+                 `cargo` command failed\n",
+            ),
+        ] {
+            std::fs::write(&file, "\"cargo\" \"check\"\n").unwrap();
+            assert_eq!(settled(&file, errors), printed);
+            assert!(!file.exists(), "{errors}");
+        }
+        // A file of another shape is left, and still named when the block
+        // is kept.
+        let other = dir.join("command.txt");
+        std::fs::write(&other, "").unwrap();
+        assert_eq!(settled(&other, true), "");
+        assert!(settled(&other, false).contains("the full command can be found in"));
+        assert!(other.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

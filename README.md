@@ -513,6 +513,21 @@ It reports an error for each of these, in the lint's style, then `check failed: 
 - a function with claims that relies on an impl with no `#[warrant]` in another crate of the workspace, which the lint takes the trait's table entry's word for, while that crate's own check found the impl does more than the entry: the hole that `cargo dylint` alone can't see, since only markers cross crates (#34);
 - a snapshot file that is not what the lint computed (a claim changed and the file was not committed, or the file was edited by hand), a missing one, and one that belongs to no crate (a crate removed or renamed). The files are compared as they were before the run, so a stale committed file fails even where the run rewrote it.
 
+On stderr come cargo's progress lines as the build goes (not its progress bar), then the diagnostics, then the report on stdout. When the lint fails a crate, that reads:
+
+```text
+    Checking engine v0.1.0 (/work/engine)
+error: could not compile `engine` (lib) due to 1 previous error
+error: `total` is held to `deterministic` by default but calls `std::collections::HashMap::values`, which is not
+   --> engine/src/lib.rs:4:5
+...
+error: `cargo dylint` reported 1 error, printed above
+
+check failed: 1 error
+```
+
+`cargo dylint`'s own `Error: Compilation failed with toolchain ...` block, which would come before the diagnostics and point to a file of the full command in the temporary directory, is left out when the run printed errors that explain the failure, and kept when it did not (a build script that fails, say), there without the file's name (#75). The file, which cargo-dylint leaves behind on every failed build, is removed either way.
+
 For example, with an iterator in `store` that reads the clock without saying so,
 
 ```rust
@@ -616,7 +631,7 @@ cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
 cd warrant-lint && cargo test
 ```
 
-`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status; it needs `git`. `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with the lint: it checks `cargo warrant facts` on `fixtures/shop/` against `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new one in place, to review with `git diff`), `cargo warrant diff --consumers` on a voiding change to a temporary copy of the shop, `cargo warrant check` on the shop and on a copy with impls in `store` that do more than their entries, used from `app`, and with stale snapshot files, and `cargo warrant check --since` on a copy in a git repository with a crate that has no claims.
+`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status; it needs `git`. `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with the lint: it checks `cargo warrant facts` on `fixtures/shop/` against `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new one in place, to review with `git diff`), `cargo warrant diff --consumers` on a voiding change to a temporary copy of the shop, `cargo warrant check` on the shop and on a copy with impls in `store` that do more than their entries, used from `app`, with stale snapshot files, and with a type error and then a failing build script in `app` (where `cargo dylint`'s error block is dropped, then kept, and its command file removed), and `cargo warrant check --since` on a copy in a git repository with a crate that has no claims.
 
 ## Roadmap
 
