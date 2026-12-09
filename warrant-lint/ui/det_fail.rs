@@ -16,8 +16,11 @@ fn halve(x: i64) -> i64 {
     x / 2
 }
 
-fn undeclared(x: i64) -> i64 {
-    x
+// Foreign, so unknown: a local function with no claims would be followed
+// into its body (#66).
+unsafe extern "C" {
+    #[link_name = "labs"]
+    safe fn undeclared(x: i64) -> i64;
 }
 
 #[warrant(effects(fs))]

@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v4: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v5: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -63,6 +63,13 @@
 //!   quietly against a table entry), `claims` are what its body is checked
 //!   against, `used` the claims the check took for the impl, and `via` what
 //!   the caller does, completing "`caller` ...".
+//! - `follows <caller> <helper> <lint>...` (v5, #66) for each function of
+//!   the unit with claims that the lint followed a call from into `helper`,
+//!   a function of the unit with no claims, checking the helper's body (and
+//!   those of the functions with none it calls) against the caller's claims
+//!   instead of reporting an unknown callee: followed by the lints of what
+//!   it found there beyond them, by name, sorted (none: the helper keeps to
+//!   them), whether reported or silenced at the call.
 //! - `snapshot <line>`, once per line of the unit's rendered claims
 //!   snapshot, in order; none when the unit has no snapshot file.
 //!
@@ -79,8 +86,10 @@ use crate::{Claims, Marks};
 /// and `cargo-warrant` rechecks a unit whose facts carry another. `3` gave
 /// functions whose claims come from a claims-table entry their line (#52),
 /// so facts a v2 lint wrote, without them, are rechecked. `4` says in an
-/// `exceeds` record whether the impl does more or only may (#56).
-pub const FACTS_VERSION: u32 = 4;
+/// `exceeds` record whether the impl does more or only may (#56). `5` adds
+/// `follows` records, and the `vouched` records found through the helpers
+/// they name (#66).
+pub const FACTS_VERSION: u32 = 5;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -221,6 +230,21 @@ pub struct Vouched {
     pub via: String,
 }
 
+/// A call from a function with claims into a local function with none that
+/// the lint followed into its body, checking it against the caller's claims
+/// (#66).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Follows {
+    /// The function with claims, in this unit.
+    pub caller: DefHash,
+    /// The function with none, in this unit.
+    pub helper: DefHash,
+    /// The lints of what the check found the helper does beyond the
+    /// caller's claims (`warrant_effects`), sorted; empty if it keeps to
+    /// them.
+    pub lints: Vec<String>,
+}
+
 /// What the lint knows about one compiled unit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -242,6 +266,9 @@ pub struct Facts {
     /// Each place a function with claims took a table entry's word for an
     /// impl method with no `#[warrant]` in the workspace.
     pub vouched: Vec<Vouched>,
+    /// Each call from a function with claims into a local function with
+    /// none that the lint followed into its body.
+    pub follows: Vec<Follows>,
     /// The unit's rendered claims snapshot, `None` if it has none (its file
     /// would be removed).
     pub snapshot: Option<String>,
@@ -371,7 +398,21 @@ impl Facts {
             .collect();
         vouched.sort();
         vouched.dedup();
-        for record in records.into_iter().chain(vouched) {
+        let mut follows: Vec<String> = self
+            .follows
+            .iter()
+            .map(|follows| {
+                let mut record = format!("follows\t{}\t{}", follows.caller, follows.helper);
+                for lint in &follows.lints {
+                    record.push('\t');
+                    record.push_str(lint);
+                }
+                record
+            })
+            .collect();
+        follows.sort();
+        follows.dedup();
+        for record in records.into_iter().chain(vouched).chain(follows) {
             text.push_str(&record);
             text.push('\n');
         }
@@ -464,6 +505,15 @@ impl Facts {
                         via: via.to_owned(),
                     })
                 }
+                ["follows", caller, helper, ref lints @ ..]
+                    if lints.iter().all(|lint| !lint.is_empty()) =>
+                {
+                    facts.follows.push(Follows {
+                        caller: hash(caller)?,
+                        helper: hash(helper)?,
+                        lints: lints.iter().map(|lint| (*lint).to_owned()).collect(),
+                    })
+                }
                 _ => match line.strip_prefix("snapshot\t") {
                     Some(rest) => {
                         let text = snapshot.get_or_insert_with(String::new);
@@ -511,7 +561,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v4: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v5: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -635,6 +685,21 @@ mod tests {
                     via: "calls `<T as std::iter::Iterator>::next`".to_owned(),
                 },
             ],
+            follows: vec![
+                Follows {
+                    caller: h(3),
+                    helper: h(2),
+                    lints: vec![
+                        "warrant_effects".to_owned(),
+                        "warrant_unverified".to_owned(),
+                    ],
+                },
+                Follows {
+                    caller: h(1),
+                    helper: h(2),
+                    lints: Vec::new(),
+                },
+            ],
             snapshot: Some(
                 "# header\norders::Notifier::notify = effects(network)  # trait\n".into(),
             ),
@@ -646,7 +711,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v4: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v5: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -658,6 +723,8 @@ mod tests {
              exceeds\t00000000000000000000000000000007\tstd::ops::Drop::drop\tdeterministic, pure\t(unknown)\tmay a function value of type `fn()` (through `fire`)\tthe claims on `std::ops::Drop::drop` come from the table\tcalls `fire`, which calls a function value of type `fn()`, whose effects are unknown\n\
              vouched\t00000000000000000000000000000001\tdeclared\tpure\t00000000000000000000000000000005\tdeterministic, pure\tcalls `<T as std::iter::Iterator>::next`\n\
              vouched\t00000000000000000000000000000002\tquiet std::clone::Clone::clone\tdeterministic\t00000000000000000000000000000005\t(none)\tcalls `<T as std::iter::Iterator>::next`\n\
+             follows\t00000000000000000000000000000001\t00000000000000000000000000000002\n\
+             follows\t00000000000000000000000000000003\t00000000000000000000000000000002\twarrant_effects\twarrant_unverified\n\
              snapshot\t# header\n\
              snapshot\torders::Notifier::notify = effects(network)  # trait\n"
         );
@@ -668,6 +735,9 @@ mod tests {
         assert_eq!(read.exceeds, sample().exceeds);
         assert_eq!(read.vouched.len(), 2);
         assert!(read.vouched.contains(&sample().vouched[0]));
+        let mut follows = sample().follows;
+        follows.sort();
+        assert_eq!(read.follows, follows);
         assert_eq!(read.snapshot_file(), "store.lib.claims");
         assert_eq!(read.snapshot, sample().snapshot);
     }
@@ -683,7 +753,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v4: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v5: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -703,7 +773,7 @@ mod tests {
             Facts::parse("# warrant facts v3: anything\n"),
             Err(FactsError::Version(3))
         );
-        let header = "# warrant facts v4: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v5: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -721,6 +791,9 @@ mod tests {
              00000000000000000000000000000002\tpure",
             "vouched\t00000000000000000000000000000001\tquiet\tpure\t\
              00000000000000000000000000000002\tpure\tcalls `x`",
+            "follows\t00000000000000000000000000000001",
+            "follows\t00000000000000000000000000000001\tx",
+            "follows\t00000000000000000000000000000001\t00000000000000000000000000000002\t",
             "other",
         ] {
             assert_eq!(
@@ -731,7 +804,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v4"
+            "line 1: the facts are format v1, and this reader reads v5"
         );
     }
 }

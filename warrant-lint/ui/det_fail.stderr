@@ -1,5 +1,5 @@
 error: `sum_scores` is declared `deterministic` but calls `std::collections::HashMap::into_iter`, which is not
-  --> $DIR/det_fail.rs:39:23
+  --> $DIR/det_fail.rs:42:23
    |
 LL |     for (_, score) in scores {
    |                       ^^^^^^
@@ -14,7 +14,7 @@ LL |     for (_, score) in scores {
    = note: `#[deny(warrant_deterministic)]` on by default
 
 error: `first_score` is declared `deterministic` but calls `std::collections::HashMap::values`, which is not
-  --> $DIR/det_fail.rs:47:5
+  --> $DIR/det_fail.rs:50:5
    |
 LL |     scores.values().next().copied()
    |     ^^^^^^^^^^^^^^^
@@ -28,7 +28,7 @@ LL |     scores.values().next().copied()
    = help: if `first_score` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `read_tick` is declared `deterministic` but calls `std::sync::atomic::Atomic::load`, which is not
-  --> $DIR/det_fail.rs:53:5
+  --> $DIR/det_fail.rs:56:5
    |
 LL |     tick.load(Ordering::Relaxed)
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -42,7 +42,7 @@ LL |     tick.load(Ordering::Relaxed)
    = help: if `read_tick` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `step` is declared `deterministic` but calls `halve`, which is not
-  --> $DIR/det_fail.rs:59:5
+  --> $DIR/det_fail.rs:62:5
    |
 LL |     halve(x) + 1
    |     ^^^^^^^^
@@ -58,7 +58,7 @@ LL | fn halve(x: i64) -> i64 {
    = help: if `step` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `step_all` is declared `deterministic` but calls `halve`, which is not
-  --> $DIR/det_fail.rs:65:47
+  --> $DIR/det_fail.rs:68:47
    |
 LL |     let doubled: Vec<i64> = xs.iter().map(|x| halve(*x)).collect();
    |                                               ^^^^^^^^^
@@ -74,7 +74,7 @@ LL | fn halve(x: i64) -> i64 {
    = help: if `step_all` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `step_all` is declared `deterministic` but calls `halve`, which is not
-  --> $DIR/det_fail.rs:66:29
+  --> $DIR/det_fail.rs:69:29
    |
 LL |     doubled.into_iter().map(halve).collect()
    |                             ^^^^^
@@ -91,7 +91,7 @@ LL | fn halve(x: i64) -> i64 {
    = help: if `step_all` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `step_unknown` is declared `deterministic` but calls `undeclared`, which has no `#[warrant]` claim
-  --> $DIR/det_fail.rs:72:5
+  --> $DIR/det_fail.rs:75:5
    |
 LL |     undeclared(x)
    |     ^^^^^^^^^^^^^
@@ -102,7 +102,7 @@ LL |     undeclared(x)
    = note: `#[deny(warrant_unverified)]` on by default
 
 error: `step_unknown_twice` is declared `deterministic` and `pure` but calls `undeclared`, which has no `#[warrant]` claim
-  --> $DIR/det_fail.rs:78:5
+  --> $DIR/det_fail.rs:81:5
    |
 LL |     undeclared(x)
    |     ^^^^^^^^^^^^^
@@ -112,7 +112,7 @@ LL |     undeclared(x)
    = help: otherwise, if `step_unknown_twice` can't keep these claims, weaken them: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
 
 error: `apply` is declared `deterministic` and `pure` but calls a function value of type `fn(i64) -> i64`, whose effects are unknown
-  --> $DIR/det_fail.rs:89:5
+  --> $DIR/det_fail.rs:92:5
    |
 LL |     (step.f)(x)
    |     ^^^^^^^^^^^
@@ -123,13 +123,13 @@ LL |     (step.f)(x)
    = help: otherwise, if `apply` can't keep these claims, weaken them: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
 
 error: `level_size` is declared `deterministic` but calls `load_level`, which has effect `fs`
-  --> $DIR/det_fail.rs:96:5
+  --> $DIR/det_fail.rs:99:5
    |
 LL |     load_level(name).len()
    |     ^^^^^^^^^^^^^^^^
    |
 note: `load_level` is declared here
-  --> $DIR/det_fail.rs:24:1
+  --> $DIR/det_fail.rs:27:1
    |
 LL | fn load_level(name: &str) -> Vec<u8> {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -137,25 +137,25 @@ LL | fn load_level(name: &str) -> Vec<u8> {
    = note: `#[deny(warrant_effects)]` on by default
 
 error: `halve_strictly` calls `checked_halve`, which has effect `may_panic` that `halve_strictly` does not declare
-  --> $DIR/det_fail.rs:103:5
+  --> $DIR/det_fail.rs:106:5
    |
 LL |     checked_halve(x)
    |     ^^^^^^^^^^^^^^^^
    |
 note: `checked_halve` is declared here
-  --> $DIR/det_fail.rs:29:1
+  --> $DIR/det_fail.rs:32:1
    |
 LL | fn checked_halve(x: i64) -> i64 {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `halve_strictly` is declared `deterministic` but calls `checked_halve`, which is not
-  --> $DIR/det_fail.rs:103:5
+  --> $DIR/det_fail.rs:106:5
    |
 LL |     checked_halve(x)
    |     ^^^^^^^^^^^^^^^^
    |
 note: `checked_halve` is declared here
-  --> $DIR/det_fail.rs:29:1
+  --> $DIR/det_fail.rs:32:1
    |
 LL | fn checked_halve(x: i64) -> i64 {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -164,7 +164,7 @@ LL | fn checked_halve(x: i64) -> i64 {
    = help: if `halve_strictly` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `parse_strictly` calls `std::result::Result::unwrap`, which has effect `may_panic` that `parse_strictly` does not declare
-  --> $DIR/det_fail.rs:109:5
+  --> $DIR/det_fail.rs:112:5
    |
 LL |     text.parse().unwrap()
    |     ^^^^^^^^^^^^^^^^^^^^^
@@ -172,7 +172,7 @@ LL |     text.parse().unwrap()
    = note: the claims on `std::result::Result::unwrap` come from the built-in table: `"std::result::Result::unwrap" = "deterministic, effects(may_panic)"`
 
 error: `wobble` is declared `deterministic` but calls `f64::sin`, which is not
-  --> $DIR/det_fail.rs:118:5
+  --> $DIR/det_fail.rs:121:5
    |
 LL |     (x * 2.0).sin()
    |     ^^^^^^^^^^^^^^^
@@ -186,7 +186,7 @@ LL |     (x * 2.0).sin()
    = help: if `wobble` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `float_family` is declared `deterministic` but calls `f64::max`, which is not
-  --> $DIR/det_fail.rs:125:5
+  --> $DIR/det_fail.rs:128:5
    |
 LL |     x.powi(2).to_degrees().max(0.0)
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -200,7 +200,7 @@ LL |     x.powi(2).to_degrees().max(0.0)
    = help: if `float_family` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `float_family` is declared `deterministic` but calls `f64::to_degrees`, which is not
-  --> $DIR/det_fail.rs:125:5
+  --> $DIR/det_fail.rs:128:5
    |
 LL |     x.powi(2).to_degrees().max(0.0)
    |     ^^^^^^^^^^^^^^^^^^^^^^
@@ -214,7 +214,7 @@ LL |     x.powi(2).to_degrees().max(0.0)
    = help: if `float_family` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `float_family` is declared `deterministic` but calls `f64::powi`, which is not
-  --> $DIR/det_fail.rs:125:5
+  --> $DIR/det_fail.rs:128:5
    |
 LL |     x.powi(2).to_degrees().max(0.0)
    |     ^^^^^^^^^
@@ -228,7 +228,7 @@ LL |     x.powi(2).to_degrees().max(0.0)
    = help: if `float_family` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `float_to_owned` is declared `deterministic` but calls `f64::to_owned`, which is not
-  --> $DIR/det_fail.rs:134:5
+  --> $DIR/det_fail.rs:137:5
    |
 LL |     x.to_owned()
    |     ^^^^^^^^^^^^
@@ -242,7 +242,7 @@ LL |     x.to_owned()
    = help: if `float_to_owned` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `prune` is declared `deterministic` but calls `std::collections::HashMap::retain`, which is not
-  --> $DIR/det_fail.rs:142:5
+  --> $DIR/det_fail.rs:145:5
    |
 LL |     scores.retain(|_, score| *score > 0);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -256,7 +256,7 @@ LL |     scores.retain(|_, score| *score > 0);
    = help: if `prune` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `prune` is declared `deterministic` but calls `std::collections::HashMap::drain`, which is not
-  --> $DIR/det_fail.rs:143:19
+  --> $DIR/det_fail.rs:146:19
    |
 LL |     let drained = scores.drain().count();
    |                   ^^^^^^^^^^^^^^
@@ -270,7 +270,7 @@ LL |     let drained = scores.drain().count();
    = help: if `prune` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `prune` is declared `deterministic` but calls `std::collections::HashSet::union`, which is not
-  --> $DIR/det_fail.rs:144:15
+  --> $DIR/det_fail.rs:147:15
    |
 LL |     drained + a.union(b).count()
    |               ^^^^^^^^^^
@@ -284,7 +284,7 @@ LL |     drained + a.union(b).count()
    = help: if `prune` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `sharing` is declared `deterministic` but calls `std::sync::Arc::strong_count`, which is not
-  --> $DIR/det_fail.rs:150:5
+  --> $DIR/det_fail.rs:153:5
    |
 LL |     Arc::strong_count(shared) + cell.as_ptr() as usize
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -298,7 +298,7 @@ LL |     Arc::strong_count(shared) + cell.as_ptr() as usize
    = help: if `sharing` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `sharing` is declared `deterministic` but calls `std::cell::Cell::as_ptr`, which is not
-  --> $DIR/det_fail.rs:150:33
+  --> $DIR/det_fail.rs:153:33
    |
 LL |     Arc::strong_count(shared) + cell.as_ptr() as usize
    |                                 ^^^^^^^^^^^^^
@@ -312,7 +312,7 @@ LL |     Arc::strong_count(shared) + cell.as_ptr() as usize
    = help: if `sharing` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `core::fmt::rt::Argument::new_pointer`, which is not
-  --> $DIR/det_fail.rs:160:16
+  --> $DIR/det_fail.rs:163:16
    |
 LL |     let name = format!("{id} {:p} {:p} {:?}", dir, &id, dir);
    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -327,7 +327,7 @@ LL |     let name = format!("{id} {:p} {:p} {:?}", dir, &id, dir);
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::path::Path as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/det_fail.rs:160:16
+  --> $DIR/det_fail.rs:163:16
    |
 LL |     let name = format!("{id} {:p} {:p} {:?}", dir, &id, dir);
    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -341,7 +341,7 @@ LL |     let name = format!("{id} {:p} {:p} {:?}", dir, &id, dir);
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `std::path::Path::join`, which is not
-  --> $DIR/det_fail.rs:161:16
+  --> $DIR/det_fail.rs:164:16
    |
 LL |     let full = dir.join(&name);
    |                ^^^^^^^^^^^^^^^
@@ -355,7 +355,7 @@ LL |     let full = dir.join(&name);
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `std::path::Path::components`, which is not
-  --> $DIR/det_fail.rs:164:9
+  --> $DIR/det_fail.rs:167:9
    |
 LL |         full.components().count() + std::mem::size_of::<usize>(),
    |         ^^^^^^^^^^^^^^^^^
@@ -369,7 +369,7 @@ LL |         full.components().count() + std::mem::size_of::<usize>(),
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `describe` is declared `deterministic` but calls `std::mem::size_of`, which is not
-  --> $DIR/det_fail.rs:164:37
+  --> $DIR/det_fail.rs:167:37
    |
 LL |         full.components().count() + std::mem::size_of::<usize>(),
    |                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -383,7 +383,7 @@ LL |         full.components().count() + std::mem::size_of::<usize>(),
    = help: if `describe` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 warning: `sorted_scores` calls `undeclared`, which has no `#[warrant]` claim, so the claim `assert(deterministic)` on `sorted_scores` is not fully checked
-  --> $DIR/det_fail.rs:174:13
+  --> $DIR/det_fail.rs:177:13
    |
 LL |     let _ = undeclared(values[0]);
    |             ^^^^^^^^^^^^^^^^^^^^^
@@ -392,7 +392,7 @@ LL |     let _ = undeclared(values[0]);
    = note: `#[warn(warrant_unknown_callee)]` on by default
 
 error: `sorted_scores` calls `std::option::Option::unwrap`, which has effect `may_panic` that `sorted_scores` does not declare
-  --> $DIR/det_fail.rs:175:5
+  --> $DIR/det_fail.rs:178:5
    |
 LL |     values.first().copied().unwrap();
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -400,7 +400,7 @@ LL |     values.first().copied().unwrap();
    = note: the claims on `std::option::Option::unwrap` come from the built-in table: `"std::option::Option::unwrap" = "deterministic, effects(may_panic)"`
 
 error: `sorted_unknown` is declared `pure` but calls `undeclared`, which has no `#[warrant]` claim
-  --> $DIR/det_fail.rs:182:5
+  --> $DIR/det_fail.rs:185:5
    |
 LL |     undeclared(x)
    |     ^^^^^^^^^^^^^
@@ -410,13 +410,13 @@ LL |     undeclared(x)
    = help: otherwise, if `sorted_unknown` can't keep the claim, weaken it: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `assert(deterministic)` and `pure` and declare the `effects(...)` it has
 
 error: `<Halve as Rule>::apply` implements `Rule::apply`, which is `deterministic`, but is not declared `deterministic` itself
-  --> $DIR/det_fail.rs:197:5
+  --> $DIR/det_fail.rs:200:5
    |
 LL |     fn apply(&self, x: i64) -> i64 {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `Rule::apply` is declared here
-  --> $DIR/det_fail.rs:187:5
+  --> $DIR/det_fail.rs:190:5
    |
 LL |     fn apply(&self, x: i64) -> i64;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -426,13 +426,13 @@ LL |     fn apply(&self, x: i64) -> i64;
    = help: if `<Halve as Rule>::apply` always gives the same result for the same arguments, declare it `deterministic` (or `assert(deterministic)` if what it calls can't show it); otherwise it breaks the promise callers of `Rule::apply` rely on
 
 error: `<Unannotated as Rule>::apply` implements `Rule::apply`, which is `deterministic`, but calls `halve`, which is not
-  --> $DIR/det_fail.rs:205:9
+  --> $DIR/det_fail.rs:208:9
    |
 LL |         halve(x)
    |         ^^^^^^^^
    |
 note: `<Unannotated as Rule>::apply` has no `#[warrant]` of its own, so it is held to the claims on `Rule::apply`, the trait method it implements: calls through the trait were checked against them
-  --> $DIR/det_fail.rs:187:5
+  --> $DIR/det_fail.rs:190:5
    |
 LL |     fn apply(&self, x: i64) -> i64;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -447,13 +447,13 @@ LL | fn halve(x: i64) -> i64 {
    = help: if `<Unannotated as Rule>::apply` really is deterministic, give it its own `#[warrant(assert(deterministic), ...)]`; nothing will check it
 
 error: `<Loader as Rule>::apply` declares effect `fs`, but implements `Rule::apply`, which is `deterministic`
-  --> $DIR/det_fail.rs:212:5
+  --> $DIR/det_fail.rs:215:5
    |
 LL |     fn apply(&self, x: i64) -> i64 {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `Rule::apply` is declared here
-  --> $DIR/det_fail.rs:187:5
+  --> $DIR/det_fail.rs:190:5
    |
 LL |     fn apply(&self, x: i64) -> i64;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -462,7 +462,7 @@ LL |     fn apply(&self, x: i64) -> i64;
    = help: move the effect out of this implementation (an inherent method can have a claim of its own), or widen the claim on `Rule::apply`; every caller through the trait must then declare it
 
 error: `rescore` is declared `deterministic` but calls `<Score as std::clone::Clone>::clone`, which is not
-  --> $DIR/det_fail.rs:264:6
+  --> $DIR/det_fail.rs:267:6
    |
 LL |     (score.clone(), a + b, config.clone())
    |      ^^^^^^^^^^^^^
@@ -475,7 +475,7 @@ LL |     (score.clone(), a + b, config.clone())
    = help: if `rescore` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `rescore` is declared `deterministic` but calls `<Meters as std::ops::Add>::add`, which is not
-  --> $DIR/det_fail.rs:264:21
+  --> $DIR/det_fail.rs:267:21
    |
 LL |     (score.clone(), a + b, config.clone())
    |                     ^^^^^
@@ -488,7 +488,7 @@ LL |     (score.clone(), a + b, config.clone())
    = help: if `rescore` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `rescore` is declared `deterministic` but calls `<Config as std::clone::Clone>::clone`, which is not
-  --> $DIR/det_fail.rs:264:28
+  --> $DIR/det_fail.rs:267:28
    |
 LL |     (score.clone(), a + b, config.clone())
    |                            ^^^^^^^^^^^^^^
@@ -501,7 +501,7 @@ LL |     (score.clone(), a + b, config.clone())
    = help: if `rescore` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `fresh_config` is declared `deterministic` but calls `<Config as std::default::Default>::default`, which is not
-  --> $DIR/det_fail.rs:269:5
+  --> $DIR/det_fail.rs:272:5
    |
 LL |     Config::default()
    |     ^^^^^^^^^^^^^^^^^
@@ -514,7 +514,7 @@ LL |     Config::default()
    = help: if `fresh_config` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `skips_a_byte` calls `slice::consume`, which has effect `may_panic` that `skips_a_byte` does not declare
-  --> $DIR/det_fail.rs:276:5
+  --> $DIR/det_fail.rs:279:5
    |
 LL |     reader.consume(1);
    |     ^^^^^^^^^^^^^^^^^
@@ -522,13 +522,13 @@ LL |     reader.consume(1);
    = note: the claims on `slice::consume` come from the built-in table: `"slice::consume" = "deterministic, effects(may_panic)"`
 
 error: `clocked_digest` is declared `deterministic` but calls `u32::hash`, which may call `<Clocked as std::hash::Hasher>::write`, which has effect `clock`
-  --> $DIR/det_fail.rs:324:5
+  --> $DIR/det_fail.rs:327:5
    |
 LL |     value.hash(&mut hasher);
    |     ^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `<Clocked as std::hash::Hasher>::write` is declared here
-  --> $DIR/det_fail.rs:314:5
+  --> $DIR/det_fail.rs:317:5
    |
 LL |     fn write(&mut self, bytes: &[u8]) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -537,26 +537,26 @@ LL |     fn write(&mut self, bytes: &[u8]) {
    = note: `deterministic` allows no effect except `may_panic`: whatever else a function does can give a different result on another run or machine
 
 error: `clocked_digest` is declared `deterministic` but calls `<Clocked as std::hash::Hasher>::write`, which has effect `clock`
-  --> $DIR/det_fail.rs:325:5
+  --> $DIR/det_fail.rs:328:5
    |
 LL |     hasher.write(b"x");
    |     ^^^^^^^^^^^^^^^^^^
    |
 note: `<Clocked as std::hash::Hasher>::write` is declared here
-  --> $DIR/det_fail.rs:314:5
+  --> $DIR/det_fail.rs:317:5
    |
 LL |     fn write(&mut self, bytes: &[u8]) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: `deterministic` allows no effect except `may_panic`: whatever else a function does can give a different result on another run or machine
 
 error: `clocked_digest` is declared `deterministic` but calls `digest`, which may call `<Clocked as std::hash::Hasher>::write`, which has effect `clock`
-  --> $DIR/det_fail.rs:326:5
+  --> $DIR/det_fail.rs:329:5
    |
 LL |     digest(&value, &mut hasher)
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `<Clocked as std::hash::Hasher>::write` is declared here
-  --> $DIR/det_fail.rs:314:5
+  --> $DIR/det_fail.rs:317:5
    |
 LL |     fn write(&mut self, bytes: &[u8]) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -565,18 +565,18 @@ LL |     fn write(&mut self, bytes: &[u8]) {
    = note: `deterministic` allows no effect except `may_panic`: whatever else a function does can give a different result on another run or machine
 
 warning: `<Unclaimed as std::hash::Hasher>::write` has no `#[warrant]` claim, and does more than the claims the table gives `std::hash::Hasher::write`
-  --> $DIR/det_fail.rs:338:5
+  --> $DIR/det_fail.rs:341:5
    |
 LL |     fn write(&mut self, bytes: &[u8]) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `std::time::Instant::elapsed`, which has effect `clock`
-  --> $DIR/det_fail.rs:339:40
+  --> $DIR/det_fail.rs:342:40
    |
 LL |         self.0 ^= bytes.len() as u64 ^ std::time::Instant::now().elapsed().as_nanos() as u64;
    |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note: here it calls `std::time::Instant::now`, which has effect `clock`
-  --> $DIR/det_fail.rs:339:40
+  --> $DIR/det_fail.rs:342:40
    |
 LL |         self.0 ^= bytes.len() as u64 ^ std::time::Instant::now().elapsed().as_nanos() as u64;
    |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -586,7 +586,7 @@ LL |         self.0 ^= bytes.len() as u64 ^ std::time::Instant::now().elapsed().
    = note: `#[warn(warrant_impl_exceeds_default)]` on by default
 
 error: `unclaimed_digest` is declared `deterministic` but calls `digest`, which may call `<Unclaimed as std::hash::Hasher>::write`, which has no `#[warrant]` claim and does more than the claims the table gives `std::hash::Hasher::write`
-  --> $DIR/det_fail.rs:345:5
+  --> $DIR/det_fail.rs:348:5
    |
 LL |     digest(&value, &mut Unclaimed(0))
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -598,13 +598,13 @@ LL |     digest(&value, &mut Unclaimed(0))
    = help: otherwise, if `unclaimed_digest` can't keep the claim, weaken it: write `assert(deterministic)` instead of `deterministic` if it is deterministic all the same (nothing will check it), or drop `deterministic`
 
 error: `stamps` is declared `deterministic` but calls `digest`, which may call `<Stamp as std::hash::Hash>::hash`, which is not
-  --> $DIR/det_fail.rs:363:13
+  --> $DIR/det_fail.rs:366:13
    |
 LL |     let _ = digest(&stamp, &mut Fnv::default());
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `<Stamp as std::hash::Hash>::hash` is declared here
-  --> $DIR/det_fail.rs:355:5
+  --> $DIR/det_fail.rs:358:5
    |
 LL |     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -615,13 +615,13 @@ LL |     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
    = help: if `stamps` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `stamps` is declared `deterministic` but calls `std::collections::HashMap::insert`, which may call `<Stamp as std::hash::Hash>::hash`, which is not
-  --> $DIR/det_fail.rs:364:5
+  --> $DIR/det_fail.rs:367:5
    |
 LL |     map.insert(stamp, 1);
    |     ^^^^^^^^^^^^^^^^^^^^
    |
 note: `<Stamp as std::hash::Hash>::hash` is declared here
-  --> $DIR/det_fail.rs:355:5
+  --> $DIR/det_fail.rs:358:5
    |
 LL |     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -632,7 +632,7 @@ LL |     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
    = help: if `stamps` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `seeded` is declared `deterministic` but calls `std::hash::RandomState::build_hasher`, which is not
-  --> $DIR/det_fail.rs:373:18
+  --> $DIR/det_fail.rs:376:18
    |
 LL |     let hasher = std::hash::RandomState::new().build_hasher();
    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -646,7 +646,7 @@ LL |     let hasher = std::hash::RandomState::new().build_hasher();
    = help: if `seeded` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `seeded` is declared `deterministic` and `pure` but calls `std::hash::RandomState::new`, which has no `#[warrant]` claim or table entry
-  --> $DIR/det_fail.rs:373:18
+  --> $DIR/det_fail.rs:376:18
    |
 LL |     let hasher = std::hash::RandomState::new().build_hasher();
    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -658,7 +658,7 @@ LL |     let hasher = std::hash::RandomState::new().build_hasher();
    = help: otherwise, if `seeded` can't keep these claims, weaken them: if it is deterministic all the same (so it has no effect but `may_panic`), write `#[warrant(assert(deterministic))]` instead (nothing will check it); otherwise drop `deterministic` and `pure` and declare the `effects(...)` it has
 
 error: `seeded` is declared `deterministic` but calls `std::hash::DefaultHasher::finish`, which is not
-  --> $DIR/det_fail.rs:374:5
+  --> $DIR/det_fail.rs:377:5
    |
 LL |     hasher.finish() ^ std::hash::RandomState::default().hash_one(value)
    |     ^^^^^^^^^^^^^^^
@@ -672,7 +672,7 @@ LL |     hasher.finish() ^ std::hash::RandomState::default().hash_one(value)
    = help: if `seeded` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `seeded` is declared `deterministic` but calls `std::hash::RandomState::hash_one`, which is not
-  --> $DIR/det_fail.rs:374:23
+  --> $DIR/det_fail.rs:377:23
    |
 LL |     hasher.finish() ^ std::hash::RandomState::default().hash_one(value)
    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -686,7 +686,7 @@ LL |     hasher.finish() ^ std::hash::RandomState::default().hash_one(value)
    = help: if `seeded` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `default_hasher` is declared `deterministic` but calls `std::hash::DefaultHasher::write_u64`, which may call `<std::hash::DefaultHasher as std::hash::Hasher>::finish`, which is not
-  --> $DIR/det_fail.rs:385:5
+  --> $DIR/det_fail.rs:388:5
    |
 LL |     hasher.write_u64(value);
    |     ^^^^^^^^^^^^^^^^^^^^^^^
@@ -700,7 +700,7 @@ LL |     hasher.write_u64(value);
    = help: if `default_hasher` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `default_hasher` is declared `deterministic` but calls `std::hash::DefaultHasher::finish`, which is not
-  --> $DIR/det_fail.rs:386:5
+  --> $DIR/det_fail.rs:389:5
    |
 LL |     hasher.finish()
    |     ^^^^^^^^^^^^^^^
@@ -714,7 +714,7 @@ LL |     hasher.finish()
    = help: if `default_hasher` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `unit_interval` is declared `deterministic` but calls `f64::clamp`, which is not
-  --> $DIR/det_fail.rs:393:5
+  --> $DIR/det_fail.rs:396:5
    |
 LL |     x.clamp(0.0, 1.0)
    |     ^^^^^^^^^^^^^^^^^
@@ -729,7 +729,7 @@ LL |     x.clamp(0.0, 1.0)
    = help: if `unit_interval` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `pointer::hash`, which is not
-  --> $DIR/det_fail.rs:408:5
+  --> $DIR/det_fail.rs:411:5
    |
 LL |     (value as *const u32).hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -743,7 +743,7 @@ LL |     (value as *const u32).hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::ptr::NonNull::hash`, which is not
-  --> $DIR/det_fail.rs:409:5
+  --> $DIR/det_fail.rs:412:5
    |
 LL |     std::ptr::NonNull::from(value).hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -757,7 +757,7 @@ LL |     std::ptr::NonNull::from(value).hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `fn::hash`, which is not
-  --> $DIR/det_fail.rs:410:5
+  --> $DIR/det_fail.rs:413:5
    |
 LL |     f.hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^
@@ -771,7 +771,7 @@ LL |     f.hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::ptr::hash`, which is not
-  --> $DIR/det_fail.rs:411:5
+  --> $DIR/det_fail.rs:414:5
    |
 LL |     std::ptr::hash(value, &mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -785,7 +785,7 @@ LL |     std::ptr::hash(value, &mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::any::TypeId::hash`, which is not
-  --> $DIR/det_fail.rs:412:5
+  --> $DIR/det_fail.rs:415:5
    |
 LL |     ty.hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^
@@ -799,7 +799,7 @@ LL |     ty.hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::thread::ThreadId::hash`, which is not
-  --> $DIR/det_fail.rs:413:5
+  --> $DIR/det_fail.rs:416:5
    |
 LL |     thread.hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^^^
@@ -813,7 +813,7 @@ LL |     thread.hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `std::path::Path::hash`, which is not
-  --> $DIR/det_fail.rs:414:5
+  --> $DIR/det_fail.rs:417:5
    |
 LL |     path.hash(&mut fnv);
    |     ^^^^^^^^^^^^^^^^^^^
@@ -827,7 +827,7 @@ LL |     path.hash(&mut fnv);
    = help: if `hashes_addresses` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `hashes_addresses` is declared `deterministic` but calls `digest`, which may call `<*const u32 as std::hash::Hash>::hash`, which is not
-  --> $DIR/det_fail.rs:415:5
+  --> $DIR/det_fail.rs:418:5
    |
 LL |     digest(&(value as *const u32), &mut Fnv::default())
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

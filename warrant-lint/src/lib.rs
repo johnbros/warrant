@@ -464,6 +464,12 @@ struct Warrant {
     /// trait impl method with no `#[warrant]` in the workspace, for the
     /// facts file (see [`facts`]): sorted when written.
     vouched: RefCell<Vec<VouchedAt>>,
+    /// `(caller, helper, lints)` for every call from a function with claims
+    /// into a local function with none that the check followed into its
+    /// body (#66), with the lints (by name, sorted) of what it found there
+    /// beyond the caller's claims, for the facts file (see [`facts`]):
+    /// sorted when written.
+    follows: RefCell<Vec<(DefId, DefId, Vec<String>)>>,
 }
 
 /// A place where the check of a function with claims took a table entry's
@@ -572,6 +578,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             edges: RefCell::default(),
             workspace: OnceCell::new(),
             vouched: RefCell::default(),
+            follows: RefCell::default(),
         })
     }));
 }
@@ -637,12 +644,14 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             .collect();
         let edges = self.edges.take();
         let vouched = self.vouched.take();
+        let follows = self.follows.take();
         facts::write(
             cx,
             &collected,
             &edges,
             exceeds,
             &vouched,
+            &follows,
             self.workspace(),
             |impl_fn| {
                 self.governing(cx, impl_fn)
@@ -848,9 +857,9 @@ impl Warrant {
 
     /// Runs every check on one call ([`check_call`]), noting for the facts
     /// file a callee taken at a table entry's word (see
-    /// [`Self::vouched_callee`]). In a quiet check, a call to a local
-    /// function with no claims is followed into its body instead (see
-    /// [`Self::follow`]), and this returns `true`.
+    /// [`Self::vouched_callee`]). A call to a local function with no claims
+    /// is followed into its body instead (see [`Self::follow`]), and this
+    /// returns `true`.
     fn check_callee(
         &self,
         cx: &LateContext<'_>,
@@ -858,7 +867,7 @@ impl Warrant {
         callee: &Callee<'_>,
         why: Option<&str>,
     ) -> bool {
-        if self.follow(cx, site, callee) {
+        if self.follow(cx, site, callee, why) {
             return true;
         }
         if let Some((impl_fn, used)) = self.vouched_callee(cx, callee) {
@@ -1014,9 +1023,9 @@ impl Warrant {
         let mut callee = self.resolve(cx, call.def_id, Some(call.args), call.self_type(cx));
         let precondition = precondition_holds(cx, &call, &mut callee);
         let followed = self.check_callee(cx, site, &callee, precondition.as_deref());
-        // A helper a quiet check followed was walked against the claims of
-        // the body that calls it, and is treated here as claiming them, as
-        // a local function with that claim would be (#54).
+        // A helper followed was walked against the claims of the body that
+        // calls it, and is treated here as claiming them, as a local
+        // function with that claim would be (#54, #66).
         let claims = match &callee.claims {
             Some((claims, source)) => Some((claims.as_ref(), matches!(source, Source::Table(_)))),
             None if followed => Some((site.caller_claims, false)),
@@ -1542,28 +1551,37 @@ impl Warrant {
         Some(target)
     }
 
-    /// In a quiet check, follows a call to `callee`, a local function with
-    /// no claims of its own (see [`Self::followable`]), into its body (#54):
-    /// the body is walked against the same claims as the one being checked,
-    /// once per claims, and what it does beyond them counts as done here,
-    /// with the chain that leads to it ("calls `halt`, which calls
-    /// `std::net::TcpStream::shutdown`, which has effect `network`"). A
-    /// helper that keeps to them adds nothing. Of what a helper does, the
-    /// first finding of each kind (its lint, and the effects or property it
-    /// misses) is kept, so a chain of helpers does not multiply findings.
-    /// Returns whether the call was followed: never outside a quiet check,
-    /// where a callee with no claims stays unknown.
-    fn follow(&self, cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>) -> bool {
-        let Sink::Collect(collected) = site.sink else {
-            return false;
-        };
+    /// Follows a call to `callee`, a local function with no claims of its
+    /// own (see [`Self::followable`]), into its body: from a quiet check
+    /// (#54), and from a function with claims (#66). The body is walked
+    /// quietly against the claims of the one that calls it, once per claims,
+    /// and what it does beyond them counts as done here, with the chain that
+    /// leads to it ("calls `halt`, which calls
+    /// `std::net::TcpStream::shutdown`, which has effect `network`"): a quiet
+    /// check collects it, and a function with claims is told it at the call
+    /// (see [`report_through`]). A helper that keeps to them adds nothing.
+    /// Of what a helper does, the first finding of each kind (its lint, and
+    /// the effects or property it misses) is kept, so a chain of helpers
+    /// does not multiply findings. `why` says why the callee counts as
+    /// called here, if it is not called by name. Returns whether the call
+    /// was followed.
+    fn follow(
+        &self,
+        cx: &LateContext<'_>,
+        site: &Site<'_>,
+        callee: &Callee<'_>,
+        why: Option<&str>,
+    ) -> bool {
         let Some(target) = self.followable(cx, callee) else {
             return false;
         };
+        // The helper's walk says nothing about the function it is walked
+        // for, so that one walk serves every function with the same claims:
+        // what is said about the caller is said where it is reported.
         let governing = Governing {
             claims: site.caller_claims.clone(),
-            inherited: site.inherited.cloned(),
-            default: site.default,
+            inherited: None,
+            default: None,
         };
         let key = QuietKey::Helper(target, site.caller_claims.to_string());
         let quiet = self.quietly(key, || {
@@ -1587,7 +1605,38 @@ impl Warrant {
         });
         let name = fn_name(cx.tcx, target);
         let held = held_at(site);
+        let vouched = quiet.vouched.iter().map(|vouch| VouchedAt {
+            caller: site.caller,
+            held: held.clone(),
+            claims: site.caller_claims.clone(),
+            via: format!("{} `{name}`, which {}", site.calls, vouch.via),
+            ..vouch.clone()
+        });
+        let collected = match site.sink {
+            Sink::Collect(collected) => collected,
+            Sink::Emit(_) => {
+                let notes: Vec<String> = why
+                    .map(str::to_owned)
+                    .into_iter()
+                    .chain(hand_written_note(callee))
+                    .collect();
+                for finding in &quiet.findings {
+                    report_through(cx, site, &name, finding, &notes);
+                }
+                self.vouched.borrow_mut().extend(vouched);
+                let mut lints: Vec<String> = quiet
+                    .findings
+                    .iter()
+                    .map(|finding| finding.lint.name_lower())
+                    .collect();
+                lints.sort();
+                lints.dedup();
+                self.follows.borrow_mut().push((site.caller, target, lints));
+                return true;
+            }
+        };
         let mut collected = collected.borrow_mut();
+        collected.vouched.extend(vouched);
         for finding in &quiet.findings {
             // An `allow` at the call accepts what the helper does, as it
             // would a finding made here.
@@ -1603,15 +1652,6 @@ impl Warrant {
                 short: format!("{} `{name}`, which {}", site.calls, finding.short),
                 through: Some(name.clone()),
                 ..finding.clone()
-            });
-        }
-        for vouch in &quiet.vouched {
-            collected.vouched.push(VouchedAt {
-                caller: site.caller,
-                held: held.clone(),
-                claims: site.caller_claims.clone(),
-                via: format!("{} `{name}`, which {}", site.calls, vouch.via),
-                ..vouch.clone()
             });
         }
         true
@@ -4021,6 +4061,85 @@ struct Finding {
     /// missing or unsafe to repeat. Findings followed from a helper are kept
     /// one per kind (see [`Warrant::follow`]).
     class: String,
+    /// The effects it says are missing or unsafe to repeat, as the
+    /// diagnostic lists them, if any (see [`Grouping::problem`]).
+    problem: Option<String>,
+    /// How the diagnostic's message is built from what the function does,
+    /// so that a function with claims that calls the helper it was found in
+    /// is told it in the same words (#66).
+    headline: Headline,
+    /// The rest of the diagnostic, as it would be reported where it was
+    /// found: what it says about the callee. What it would say about the
+    /// function whose body is checked (the way to assert or weaken its
+    /// claims, the default it has) is added where it is reported.
+    detail: ClaimDiag,
+    /// For a call to a named callee with unknown claims, the callee and the
+    /// `dylint.toml` key the diagnostic suggests, if any (see [`Repeat`]).
+    named: Option<(String, Option<String>)>,
+    /// Where it happens, however many helpers deep, and what the function
+    /// there does, completing "here ...": "`write_frame` calls
+    /// `std::net::TcpStream::shutdown`, which has effect `network`".
+    origin: (Span, String),
+}
+
+/// How a diagnostic's message says what is wrong with what the function at
+/// a [`Site`] does (see [`headline`]).
+#[derive(Clone, Copy)]
+enum Headline {
+    /// It breaks this property of its claims: "`f` is declared `pure` but
+    /// ...".
+    Breaks(Property),
+    /// It has effects its claims do not include: "`f` ... that `f` does not
+    /// declare".
+    Lacks,
+    /// It makes a call whose claims are unknown: "`f` ..., so the claim
+    /// `effects(fs)` on `f` is not fully checked", or under a checked
+    /// property "`f` is declared `pure` but ...".
+    Unknown,
+}
+
+/// The message of a diagnostic about the function at `site`, which `does`
+/// something (completing "`f` ...") that `headline` says is wrong.
+fn headline(site: &Site<'_>, headline: Headline, does: &str) -> String {
+    let caller = site.caller_name;
+    match headline {
+        Headline::Breaks(property) => {
+            format!("`{caller}` {} but {does}", caller_is(site, property.name()))
+        }
+        Headline::Lacks => match site.inherited {
+            None => format!("`{caller}` {does} that {}", caller_lacks(site)),
+            Some(trait_fn) => format!(
+                "`{caller}` {does} that `{}`, the trait method it implements, does not declare",
+                trait_fn.name
+            ),
+        },
+        Headline::Unknown => {
+            let checked = site.caller_claims.checked_properties();
+            if !checked.is_empty() {
+                let names = checked
+                    .iter()
+                    .map(|property| format!("`{property}`"))
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                return format!("`{caller}` {} but {does}", caller_is_all(site, &names));
+            }
+            match site.inherited {
+                None if site.default.is_some() => format!(
+                    "`{caller}` {does}, so the claim `{}` it has by default is not fully checked",
+                    site.caller_claims
+                ),
+                None => format!(
+                    "`{caller}` {does}, so the claim `{}` on `{caller}` is not fully checked",
+                    site.caller_claims
+                ),
+                Some(trait_fn) => format!(
+                    "`{caller}` {does}, so the claim `{}` it inherits from `{}` is not fully \
+                     checked",
+                    site.caller_claims, trait_fn.name
+                ),
+            }
+        }
+    }
 }
 
 /// A diagnostic about a call, waiting for the end of the calling function's
@@ -4091,6 +4210,13 @@ struct Repeat {
 /// unless the lint is allowed where the expression is: an `allow` in an
 /// impl's body accepts what it covers, as it would if the body were checked
 /// aloud.
+///
+/// `diag` says what is wrong (`headline`) and about the callee; what is
+/// said about the function at `site` (how to assert a property it can't
+/// show, or weaken a claim a call leaves unverified, and the default it has)
+/// is added here, only when the diagnostic is reported, since a quiet check
+/// of a helper is reported, if at all, at the calls into it (#66).
+#[allow(clippy::too_many_arguments)]
 fn emit(
     cx: &LateContext<'_>,
     site: &Site<'_>,
@@ -4099,25 +4225,40 @@ fn emit(
     mut diag: ClaimDiag,
     short: String,
     grouping: Grouping,
+    headline: Headline,
 ) {
-    // A caller whose claims come from a default says so, first, and how to
-    // make it an exception, last.
-    diag.helps.extend(site.help.map(str::to_owned));
-    if let Some((note, help)) = default_context(site) {
-        diag.notes.insert(0, note);
-        diag.helps.push(help);
-    }
     match site.sink {
-        Sink::Emit(pending) => pending.borrow_mut().push(Pending {
-            caller: site.caller,
-            lint,
-            hir_id: site.hir_id,
-            span,
-            diag,
-            grouping,
-            secondary: site.secondary,
-        }),
+        Sink::Emit(pending) => {
+            // Idempotency or determinism has to be asserted somewhere, and an
+            // unknown call that leaves a property unverified has a way out
+            // besides giving the callee claims; say which.
+            if lint.name == WARRANT_IDEMPOTENT.name {
+                diag.helps.push(assert_help(site, Property::Idempotent));
+            } else if lint.name == WARRANT_DETERMINISTIC.name {
+                diag.helps.push(assert_help(site, Property::Deterministic));
+            } else if lint.name == WARRANT_UNVERIFIED.name {
+                let checked = site.caller_claims.checked_properties();
+                diag.helps.push(weaken_help(site, &checked));
+            }
+            diag.helps.extend(site.help.map(str::to_owned));
+            // A caller whose claims come from a default says so, first, and
+            // how to make it an exception, last.
+            if let Some((note, help)) = default_context(site) {
+                diag.notes.insert(0, note);
+                diag.helps.push(help);
+            }
+            pending.borrow_mut().push(Pending {
+                caller: site.caller,
+                lint,
+                hir_id: site.hir_id,
+                span,
+                diag,
+                grouping,
+                secondary: site.secondary,
+            });
+        }
         Sink::Collect(quiet) => {
+            diag.helps.extend(site.help.map(str::to_owned));
             if cx.tcx.lint_level_spec_at_node(lint, site.hir_id).is_allow() {
                 return;
             }
@@ -4133,6 +4274,7 @@ fn emit(
                 lint.name,
                 grouping.problem.as_deref().unwrap_or_default()
             );
+            let origin = (span, format!("`{}` {short}", site.caller_name));
             quiet.borrow_mut().findings.push(Finding {
                 span,
                 short,
@@ -4141,9 +4283,79 @@ fn emit(
                 unknown: grouping.unknown,
                 through: None,
                 class,
+                problem: grouping.problem,
+                headline,
+                detail: diag,
+                named: grouping.repeat.map(|repeat| (repeat.callee, repeat.key)),
+                origin,
             });
         }
     }
+}
+
+/// Reports at `site`, a call from a function with claims to `helper`, a
+/// local function with none that was followed into its body (#66),
+/// `finding`, something the helper (or one it calls in turn) does beyond
+/// the caller's claims: under the lint it was found under, in the words a
+/// call made here would get, with the chain ("`connect` calls
+/// `write_frame`, which calls `std::time::Instant::now`, which has effect
+/// `clock` that `connect` does not declare"), a note at the place it
+/// happens, what the diagnostic there would say about the callee, and what
+/// it says about the caller. `notes` are about the call (why the helper
+/// counts as called here, if it is not called by name).
+fn report_through(
+    cx: &LateContext<'_>,
+    site: &Site<'_>,
+    helper: &str,
+    finding: &Finding,
+    notes: &[String],
+) {
+    let does = format!("{} `{helper}`, which {}", site.calls, finding.short);
+    let message = headline(site, finding.headline, &does);
+    let mut context = inherited_context(cx, site);
+    context.notes.extend(notes.iter().cloned());
+    let (origin, there) = &finding.origin;
+    context.span_notes.push((*origin, format!("here {there}")));
+    context
+        .span_notes
+        .extend(finding.detail.span_notes.iter().cloned());
+    context.notes.push(format!(
+        "`{helper}` is a function of this crate with no claims of its own, so its body, and \
+         those of the functions with none it calls, are checked against the claims of \
+         `{}`, which calls it",
+        site.caller_name
+    ));
+    context.notes.extend(finding.detail.notes.iter().cloned());
+    let repeat = finding.named.as_ref().map(|(callee, key)| Repeat {
+        callee: callee.clone(),
+        brief: ClaimDiag {
+            message: message.clone(),
+            span_notes: Vec::new(),
+            notes: notes.to_vec(),
+            helps: Vec::new(),
+        },
+        key: key.clone(),
+    });
+    emit(
+        cx,
+        site,
+        finding.lint,
+        site.span,
+        ClaimDiag {
+            message,
+            span_notes: context.span_notes,
+            notes: context.notes,
+            helps: finding.detail.helps.clone(),
+        },
+        does,
+        Grouping {
+            merge: None,
+            repeat,
+            problem: finding.problem.clone(),
+            unknown: finding.unknown.clone(),
+        },
+        finding.headline,
+    );
 }
 
 /// How the function at `site` holds its claims, for a `vouched` record in
@@ -4781,37 +4993,25 @@ fn check_reached(
         if strict == Some(Property::Deterministic) {
             notes.push(DETERMINISTIC_ALLOWS_NO_EFFECTS.into());
         }
-        let message = match (strict, site.inherited) {
-            (Some(property), _) => format!(
-                "`{caller}` {} but {phrase}, which {has} {list}",
-                caller_is(site, property.name())
-            ),
-            (None, None) => format!(
-                "`{caller}` {phrase}, which {has} {list} that {}",
-                caller_lacks(site)
-            ),
-            (None, Some(trait_fn)) => format!(
-                "`{caller}` {phrase}, which {has} {list} that `{}`, the trait method it \
-                 implements, does not declare",
-                trait_fn.name
-            ),
-        };
+        let kind = strict.map_or(Headline::Lacks, Headline::Breaks);
+        let does = format!("{phrase}, which {has} {list}");
         emit(
             cx,
             site,
             WARRANT_EFFECTS,
             site.span,
             ClaimDiag {
-                message,
+                message: headline(site, kind, &does),
                 span_notes: context.span_notes,
                 notes,
                 helps: Vec::new(),
             },
-            format!("{phrase}, which {has} {list}"),
+            does,
             Grouping {
                 problem: Some(list.clone()),
                 ..Grouping::default()
             },
+            kind,
         );
     }
     if !hazards.is_empty() {
@@ -4848,13 +5048,14 @@ fn check_reached(
                 ),
                 span_notes: context.span_notes,
                 notes,
-                helps: vec![assert_help(site, Property::Idempotent)],
+                helps: Vec::new(),
             },
             format!("{phrase}, which {is} not `idempotent`"),
             Grouping {
                 problem: Some(list_effects(&hazards)),
                 ..Grouping::default()
             },
+            Headline::Breaks(Property::Idempotent),
         );
     }
     if nondeterministic {
@@ -4874,7 +5075,7 @@ fn check_reached(
                 reached.name
             ));
         }
-        let mut helps: Vec<String> = by
+        let helps: Vec<String> = by
             .iter()
             .map(|reached| {
                 let name = &reached.name;
@@ -4910,7 +5111,6 @@ fn check_reached(
                 }
             })
             .collect();
-        helps.push(assert_help(site, Property::Deterministic));
         emit(
             cx,
             site,
@@ -4927,6 +5127,7 @@ fn check_reached(
             },
             format!("{phrase}, which {is} not `deterministic`"),
             Grouping::default(),
+            Headline::Breaks(Property::Deterministic),
         );
     }
 
@@ -5247,7 +5448,6 @@ fn check_deterministic(
              `deterministic` (or `assert(deterministic)` if what it calls can't show it)"
         )),
     }
-    helps.push(assert_help(site, Property::Deterministic));
     emit(
         cx,
         site,
@@ -5273,6 +5473,7 @@ fn check_deterministic(
                 "are not `deterministic` either".into(),
             ],
         ),
+        Headline::Breaks(Property::Deterministic),
     );
 }
 
@@ -5381,7 +5582,6 @@ fn check_effects(
     if undeclared.is_empty() {
         return;
     }
-    let caller = site.caller_name;
     let callee = &callee.name;
     let effects = list_effects(undeclared);
     let strict = strict_property(site.caller_claims, undeclared);
@@ -5389,41 +5589,27 @@ fn check_effects(
     if strict == Some(Property::Deterministic) {
         notes.push(DETERMINISTIC_ALLOWS_NO_EFFECTS.into());
     }
-    let message = match (strict, site.inherited) {
-        (Some(property), _) => format!(
-            "`{caller}` {} but {} `{callee}`, which has {effects}",
-            caller_is(site, property.name()),
-            site.calls
-        ),
-        (None, None) => format!(
-            "`{caller}` {} `{callee}`, which has {effects} that {}",
-            site.calls,
-            caller_lacks(site)
-        ),
-        (None, Some(trait_fn)) => format!(
-            "`{caller}` {} `{callee}`, which has {effects} that `{}`, the trait method it \
-             implements, does not declare",
-            site.calls, trait_fn.name
-        ),
-    };
+    let kind = strict.map_or(Headline::Lacks, Headline::Breaks);
+    let does = format!("{} `{callee}`, which has {effects}", site.calls);
     emit(
         cx,
         site,
         WARRANT_EFFECTS,
         site.span,
         ClaimDiag {
-            message,
+            message: headline(site, kind, &does),
             span_notes: context.span_notes.clone(),
             notes,
             helps: Vec::new(),
         },
-        format!("{} `{callee}`, which has {effects}", site.calls),
+        does,
         merge(
             site,
             effects.clone(),
             callee,
             [format!("has {effects} too"), format!("have {effects} too")],
         ),
+        kind,
     );
 }
 
@@ -5447,8 +5633,6 @@ fn check_idempotent(
         list_effects(hazards),
         pronoun(hazards)
     ));
-    // Idempotency has to be asserted somewhere; say how.
-    let help = assert_help(site, Property::Idempotent);
     emit(
         cx,
         site,
@@ -5462,7 +5646,8 @@ fn check_idempotent(
             ),
             span_notes: context.span_notes.clone(),
             notes,
-            helps: vec![help],
+            // How to assert it is added where it is reported (see `emit`).
+            helps: Vec::new(),
         },
         format!("{} `{callee}`, which is not `idempotent`", site.calls),
         merge(
@@ -5474,6 +5659,7 @@ fn check_idempotent(
                 "are not `idempotent` either".into(),
             ],
         ),
+        Headline::Breaks(Property::Idempotent),
     );
 }
 
@@ -5583,14 +5769,7 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
         );
         return;
     }
-    if let Some(entry) = callee.hand_written_entry {
-        context.notes.push(format!(
-            "the entry `{entry}` in {} matches `{name}`, but table entries don't apply to \
-             functions written in the crate being checked: they are for code you can't annotate \
-             (other crates, and functions a macro from another crate generates here)",
-            entry.source
-        ));
-    }
+    context.notes.extend(hand_written_note(callee));
     let generated = callee.def_id.is_local() && generated_elsewhere(cx.tcx, callee.def_id);
     let (what, help, named) = if callee.def_id.is_local() && !generated {
         let help = match local_impl {
@@ -5667,6 +5846,18 @@ fn report_unknown(cx: &LateContext<'_>, site: &Site<'_>, callee: &Callee<'_>, wh
         },
         named,
     );
+}
+
+/// For a hand-written local `callee` that a table entry matches, the note
+/// saying the entry does not apply to it.
+fn hand_written_note(callee: &Callee<'_>) -> Option<String> {
+    let entry = callee.hand_written_entry?;
+    Some(format!(
+        "the entry `{entry}` in {} matches `{}`, but table entries don't apply to functions \
+         written in the crate being checked: they are for code you can't annotate (other \
+         crates, and functions a macro from another crate generates here)",
+        entry.source, callee.name
+    ))
 }
 
 /// A named callee with unknown claims, for [`report_unknown_call`].
@@ -6181,54 +6372,35 @@ fn report_unknown_call(
     call: UnknownCall,
     named: Option<Named>,
 ) {
-    let caller = site.caller_name;
     let what = call.what;
     let mut notes = context.notes;
     notes.extend(call.notes);
-    let mut helps = vec![call.help];
     let checked = site.caller_claims.checked_properties();
-    let message = match checked.as_slice() {
-        [] => match site.inherited {
-            None if site.default.is_some() => format!(
-                "`{caller}` {what}, so the claim `{}` it has by default is not fully checked",
-                site.caller_claims
-            ),
-            None => format!(
-                "`{caller}` {what}, so the claim `{}` on `{caller}` is not fully checked",
-                site.caller_claims
-            ),
-            Some(trait_fn) => format!(
-                "`{caller}` {what}, so the claim `{}` it inherits from `{}` is not fully checked",
-                site.caller_claims, trait_fn.name
-            ),
-        },
-        properties => {
-            // One diagnostic per call, naming every claim it leaves
-            // unverified, with one way to weaken them all, offered only as
-            // the alternative to giving the call claims.
-            let names = properties
-                .iter()
-                .map(|property| format!("`{property}`"))
-                .collect::<Vec<_>>()
-                .join(" and ");
-            let (verb, pronoun) = if properties.len() == 1 {
-                ("is", "it")
-            } else {
-                ("are", "them")
-            };
-            let unknown = if properties.contains(&Property::Deterministic) {
-                "claims"
-            } else {
-                "effects"
-            };
-            notes.push(format!(
-                "{names} {verb} checked against every call in the body, so a call with unknown \
-                 {unknown} leaves {pronoun} unverified"
-            ));
-            helps.push(weaken_help(site, properties));
-            format!("`{caller}` {} but {what}", caller_is_all(site, &names))
-        }
-    };
+    if !checked.is_empty() {
+        // One diagnostic per call, naming every claim it leaves unverified,
+        // with one way to weaken them all (added in `emit`), offered only as
+        // the alternative to giving the call claims.
+        let names = checked
+            .iter()
+            .map(|property| format!("`{property}`"))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        let (verb, pronoun) = if checked.len() == 1 {
+            ("is", "it")
+        } else {
+            ("are", "them")
+        };
+        let unknown = if checked.contains(&Property::Deterministic) {
+            "claims"
+        } else {
+            "effects"
+        };
+        notes.push(format!(
+            "{names} {verb} checked against every call in the body, so a call with unknown \
+             {unknown} leaves {pronoun} unverified"
+        ));
+    }
+    let message = headline(site, Headline::Unknown, &what);
     let repeat = named.map(|named| Repeat {
         callee: named.callee,
         brief: ClaimDiag {
@@ -6248,7 +6420,7 @@ fn report_unknown_call(
             message,
             span_notes: context.span_notes,
             notes,
-            helps,
+            helps: vec![call.help],
         },
         what,
         Grouping {
@@ -6257,6 +6429,7 @@ fn report_unknown_call(
             problem: None,
             unknown: Some(call.callee),
         },
+        Headline::Unknown,
     );
 }
 
@@ -6748,6 +6921,10 @@ mod tests {
             "fmt_fail",
             "drop_pass",
             "drop_fail",
+            // Local helpers with no claims, followed from functions with
+            // claims (#66).
+            "helpers_pass",
+            "helpers_fail",
         ] {
             Test::example(NAME, example).run();
         }

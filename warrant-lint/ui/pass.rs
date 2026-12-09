@@ -120,8 +120,10 @@ fn ensure_users(ids: [u32; 2]) {
 // accept one deliberately, on one function, as with any lint. `expect`
 // rather than `allow`, so this fixture fails if the error goes away; behind
 // the `cfg` Dylint sets, so a plain build does not warn about an unknown lint.
-fn unannotated(id: u32) -> u32 {
-    id
+// (A foreign function, whose body the lint can't follow, #66.)
+unsafe extern "C" {
+    #[link_name = "htonl"]
+    safe fn unannotated(id: u32) -> u32;
 }
 
 #[warrant(pure)]

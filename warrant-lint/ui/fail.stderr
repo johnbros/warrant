@@ -1,5 +1,5 @@
 error: `pure_but_writes` is declared `pure` but calls `save_user`, which has effect `db_write`
-  --> $DIR/fail.rs:22:5
+  --> $DIR/fail.rs:25:5
    |
 LL |     save_user(id);
    |     ^^^^^^^^^^^^^
@@ -12,7 +12,7 @@ LL | fn save_user(id: u32) {
    = note: `#[deny(warrant_effects)]` on by default
 
 error: `writes_and_notifies` calls `notify`, which has effect `network` that `writes_and_notifies` does not declare
-  --> $DIR/fail.rs:29:5
+  --> $DIR/fail.rs:32:5
    |
 LL |     notify(id);
    |     ^^^^^^^^^^
@@ -24,19 +24,19 @@ LL | fn notify(id: u32) {
    | ^^^^^^^^^^^^^^^^^^
 
 error: `pure_two_calls_deep` is declared `pure` but calls `writes_and_notifies`, which has effect `db_write`
-  --> $DIR/fail.rs:37:5
+  --> $DIR/fail.rs:40:5
    |
 LL |     writes_and_notifies(id);
    |     ^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `writes_and_notifies` is declared here
-  --> $DIR/fail.rs:27:1
+  --> $DIR/fail.rs:30:1
    |
 LL | fn writes_and_notifies(id: u32) {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `pure_but_writes_in_closure` is declared `pure` but calls `save_user`, which has effect `db_write`
-  --> $DIR/fail.rs:43:19
+  --> $DIR/fail.rs:46:19
    |
 LL |     let save = || save_user(id);
    |                   ^^^^^^^^^^^^^
@@ -48,19 +48,19 @@ LL | fn save_user(id: u32) {
    | ^^^^^^^^^^^^^^^^^^^^^
 
 error: `pure_but_calls_method` is declared `pure` but calls `Repo::put`, which has effect `db_write`
-  --> $DIR/fail.rs:59:5
+  --> $DIR/fail.rs:62:5
    |
 LL |     repo.put(1);
    |     ^^^^^^^^^^^
    |
 note: `Repo::put` is declared here
-  --> $DIR/fail.rs:51:5
+  --> $DIR/fail.rs:54:5
    |
 LL |     fn put(&self, id: u32) {
    |     ^^^^^^^^^^^^^^^^^^^^^^
 
 error: `calls_undeclared` is declared `pure` but calls `undeclared`, which has no `#[warrant]` claim
-  --> $DIR/fail.rs:66:5
+  --> $DIR/fail.rs:69:5
    |
 LL |     undeclared(id)
    |     ^^^^^^^^^^^^^^
@@ -71,7 +71,7 @@ LL |     undeclared(id)
    = note: `#[deny(warrant_unverified)]` on by default
 
 error: `calls_undeclared_twice` is declared `pure` but calls `undeclared`, which has no `#[warrant]` claim
-  --> $DIR/fail.rs:74:5
+  --> $DIR/fail.rs:77:5
    |
 LL |     undeclared(id) + undeclared(id + 1)
    |     ^^^^^^^^^^^^^^
@@ -81,7 +81,7 @@ LL |     undeclared(id) + undeclared(id + 1)
    = help: otherwise, if `calls_undeclared_twice` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `calls_undeclared_twice` is declared `pure` but calls `undeclared`, which has no `#[warrant]` claim
-  --> $DIR/fail.rs:74:22
+  --> $DIR/fail.rs:77:22
    |
 LL |     undeclared(id) + undeclared(id + 1)
    |                      ^^^^^^^^^^^^^^^^^^
@@ -89,7 +89,7 @@ LL |     undeclared(id) + undeclared(id + 1)
    = note: see the first report of `undeclared` in `calls_undeclared_twice` for how to declare it
 
 error: `allows_the_first_undeclared` is declared `pure` but calls `undeclared`, which has no `#[warrant]` claim
-  --> $DIR/fail.rs:83:13
+  --> $DIR/fail.rs:86:13
    |
 LL |     first + undeclared(id + 1)
    |             ^^^^^^^^^^^^^^^^^^
@@ -99,7 +99,7 @@ LL |     first + undeclared(id + 1)
    = help: otherwise, if `allows_the_first_undeclared` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `idempotent_calls_undeclared` is declared `idempotent` but calls `undeclared`, which has no `#[warrant]` claim
-  --> $DIR/fail.rs:90:5
+  --> $DIR/fail.rs:93:5
    |
 LL |     undeclared(id)
    |     ^^^^^^^^^^^^^^
@@ -109,7 +109,7 @@ LL |     undeclared(id)
    = help: otherwise, if `idempotent_calls_undeclared` can't keep the claim, weaken it: write `assert(idempotent)` instead of `idempotent` if it is safe to retry all the same (nothing will check it), or drop `idempotent`
 
 warning: `reader_calls_undeclared` calls `undeclared`, which has no `#[warrant]` claim, so the claim `effects(db_read)` on `reader_calls_undeclared` is not fully checked
-  --> $DIR/fail.rs:97:5
+  --> $DIR/fail.rs:100:5
    |
 LL |     undeclared(id)
    |     ^^^^^^^^^^^^^^
@@ -118,7 +118,7 @@ LL |     undeclared(id)
    = note: `#[warn(warrant_unknown_callee)]` on by default
 
 warning: `asserted_calls_undeclared` calls `undeclared`, which has no `#[warrant]` claim, so the claim `assert(idempotent), effects(fs)` on `asserted_calls_undeclared` is not fully checked
-  --> $DIR/fail.rs:104:5
+  --> $DIR/fail.rs:107:5
    |
 LL |     undeclared(id)
    |     ^^^^^^^^^^^^^^
@@ -126,7 +126,7 @@ LL |     undeclared(id)
    = help: add a `#[warrant(...)]` claim to `undeclared`
 
 warning: `asserted_without_effects_calls_undeclared` calls `undeclared`, which has no `#[warrant]` claim, so the claim `assert(idempotent)` on `asserted_without_effects_calls_undeclared` is not fully checked
-  --> $DIR/fail.rs:109:5
+  --> $DIR/fail.rs:112:5
    |
 LL |     undeclared(id)
    |     ^^^^^^^^^^^^^^
@@ -134,13 +134,13 @@ LL |     undeclared(id)
    = help: add a `#[warrant(...)]` claim to `undeclared`
 
 error: `retry_charge` is declared `idempotent` but calls `charge_card`, which is not
-  --> $DIR/fail.rs:129:5
+  --> $DIR/fail.rs:132:5
    |
 LL |     charge_card(id);
    |     ^^^^^^^^^^^^^^^
    |
 note: `charge_card` is declared here
-  --> $DIR/fail.rs:116:1
+  --> $DIR/fail.rs:119:1
    |
 LL | fn charge_card(id: u32) {
    | ^^^^^^^^^^^^^^^^^^^^^^^
@@ -149,7 +149,7 @@ LL | fn charge_card(id: u32) {
    = note: `#[deny(warrant_idempotent)]` on by default
 
 error: `idempotent_but_writes` is declared `idempotent` but calls `save_user`, which is not
-  --> $DIR/fail.rs:135:5
+  --> $DIR/fail.rs:138:5
    |
 LL |     save_user(id);
    |     ^^^^^^^^^^^^^
@@ -163,7 +163,7 @@ LL | fn save_user(id: u32) {
    = help: if `idempotent_but_writes` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
 error: `idempotent_reader_notifies` calls `notify`, which has effect `network` that `idempotent_reader_notifies` does not declare
-  --> $DIR/fail.rs:141:5
+  --> $DIR/fail.rs:144:5
    |
 LL |     notify(id);
    |     ^^^^^^^^^^
@@ -175,7 +175,7 @@ LL | fn notify(id: u32) {
    | ^^^^^^^^^^^^^^^^^^
 
 error: `idempotent_reader_notifies` is declared `idempotent` but calls `notify`, which is not
-  --> $DIR/fail.rs:141:5
+  --> $DIR/fail.rs:144:5
    |
 LL |     notify(id);
    |     ^^^^^^^^^^
@@ -189,13 +189,13 @@ LL | fn notify(id: u32) {
    = help: if `idempotent_reader_notifies` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
 error: `idempotent_but_syncs` is declared `idempotent` but calls `sync_everything`, which is not
-  --> $DIR/fail.rs:147:5
+  --> $DIR/fail.rs:150:5
    |
 LL |     sync_everything(id);
    |     ^^^^^^^^^^^^^^^^^^^
    |
 note: `sync_everything` is declared here
-  --> $DIR/fail.rs:121:1
+  --> $DIR/fail.rs:124:1
    |
 LL | fn sync_everything(id: u32) {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -203,7 +203,7 @@ LL | fn sync_everything(id: u32) {
    = help: if `idempotent_but_syncs` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
 error: `idempotent_but_writes_in_closure` is declared `idempotent` but calls `save_user`, which is not
-  --> $DIR/fail.rs:153:19
+  --> $DIR/fail.rs:156:19
    |
 LL |     let save = || save_user(id);
    |                   ^^^^^^^^^^^^^
@@ -217,13 +217,13 @@ LL | fn save_user(id: u32) {
    = help: if `idempotent_but_writes_in_closure` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
 error: `idempotent_but_calls_method` is declared `idempotent` but calls `Repo::put`, which is not
-  --> $DIR/fail.rs:160:5
+  --> $DIR/fail.rs:163:5
    |
 LL |     repo.put(1);
    |     ^^^^^^^^^^^
    |
 note: `Repo::put` is declared here
-  --> $DIR/fail.rs:51:5
+  --> $DIR/fail.rs:54:5
    |
 LL |     fn put(&self, id: u32) {
    |     ^^^^^^^^^^^^^^^^^^^^^^
@@ -231,7 +231,7 @@ LL |     fn put(&self, id: u32) {
    = help: if `idempotent_but_calls_method` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
 error: `asserted_but_notifies` calls `notify`, which has effect `network` that `asserted_but_notifies` does not declare
-  --> $DIR/fail.rs:168:5
+  --> $DIR/fail.rs:171:5
    |
 LL |     notify(id);
    |     ^^^^^^^^^^
@@ -242,25 +242,33 @@ note: `notify` is declared here
 LL | fn notify(id: u32) {
    | ^^^^^^^^^^^^^^^^^^
 
-error: `pure_calls_look_alikes` is declared `pure` but calls `hand_written_pure`, which has no `#[warrant]` claim
-  --> $DIR/fail.rs:186:5
+error: `pure_calls_look_alikes` is declared `pure` but calls `hand_written_pure`, which calls `std::io::_print`, which has effect `console`
+  --> $DIR/fail.rs:192:5
    |
 LL |     hand_written_pure() + old_marker()
    |     ^^^^^^^^^^^^^^^^^^^
    |
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: add a `#[warrant(...)]` claim to `hand_written_pure`
-   = help: otherwise, if `pure_calls_look_alikes` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+note: here `hand_written_pure` calls `std::io::_print`, which has effect `console`
+  --> $DIR/fail.rs:180:5
+   |
+LL |     println!("one");
+   |     ^^^^^^^^^^^^^^^
+   = note: `hand_written_pure` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `pure_calls_look_alikes`, which calls it
+   = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
 
-error: `pure_calls_look_alikes` is declared `pure` but calls `old_marker`, which has no `#[warrant]` claim
-  --> $DIR/fail.rs:186:27
+error: `pure_calls_look_alikes` is declared `pure` but calls `old_marker`, which calls `std::io::_print`, which has effect `console`
+  --> $DIR/fail.rs:192:27
    |
 LL |     hand_written_pure() + old_marker()
    |                           ^^^^^^^^^^^^
    |
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: add a `#[warrant(...)]` claim to `old_marker`
-   = help: otherwise, if `pure_calls_look_alikes` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+note: here `old_marker` calls `std::io::_print`, which has effect `console`
+  --> $DIR/fail.rs:186:5
+   |
+LL |     println!("two");
+   |     ^^^^^^^^^^^^^^^
+   = note: `old_marker` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `pure_calls_look_alikes`, which calls it
+   = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
 
 error: aborting due to 20 previous errors; 3 warnings emitted
 

@@ -503,16 +503,6 @@ LL |     shown.to_string()
    = help: add a `#[warrant(...)]` claim to `<Shown as std::fmt::Display>::fmt` saying what it does
    = help: otherwise, if `shown_text` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
-error: `bracketed` is declared `pure` but calls `brackets`, which has no `#[warrant]` claim
-  --> $DIR/traits_table_fail.rs:513:5
-   |
-LL |     brackets(text)
-   |     ^^^^^^^^^^^^^^
-   |
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: add a `#[warrant(...)]` claim to `brackets`
-   = help: otherwise, if `bracketed` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
-
 warning: `<Polled as std::iter::Iterator>::next` has no `#[warrant]` claim, and calls a function value of type `fn() -> u32`, whose claims are unknown, so it may do more than the claims the table gives `std::iter::Iterator::next`
   --> $DIR/traits_table_fail.rs:524:5
    |
@@ -552,5 +542,5 @@ LL |     polled.count()
    = help: add a `#[warrant(...)]` claim to `<Polled as std::iter::Iterator>::next` saying what it does
    = help: otherwise, if `poll_all` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
-error: aborting due to 35 previous errors; 6 warnings emitted
+error: aborting due to 34 previous errors; 6 warnings emitted
 

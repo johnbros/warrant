@@ -45,9 +45,10 @@ Don't start later milestones without being asked.
   (`traits_*`; traits whose claims come from the table in
   `traits_table_*`), indirect calls, closures, macros, FFI and `async`
   (`calls_*`), callbacks: functions passed to and called by functions with
-  claims (`callbacks_*`), the `deterministic` claim (`det_*`), I/O streams
-  (`io_*`), formatting (`fmt_*`), destructors run where values are dropped
-  (`drop_*`), default claims for a crate or module from
+  claims (`callbacks_*`), local functions with no claims followed from
+  functions with claims (`helpers_*`, #66), the `deterministic` claim
+  (`det_*`), I/O streams (`io_*`), formatting (`fmt_*`), destructors run
+  where values are dropped (`drop_*`), default claims for a crate or module from
   `[warrant_lint.default]` (`default_*`; the fixture's crate is named after
   the file, e.g. `default_fail`), std's implicit panics charged under
   `implicit_panics = "charge"` (`implicit_*`, #57), and anonymous constants

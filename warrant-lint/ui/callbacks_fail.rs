@@ -17,6 +17,7 @@ fn write_row(x: u32) -> u32 {
 }
 
 fn undeclared(x: u32) -> u32 {
+    println!("{x}");
     x
 }
 
@@ -84,7 +85,8 @@ fn passes_a_writer(x: u32) -> u32 {
     call_pointer(write_row, x) + call_impl(write_row, x) + call_dyn(&write_row, x)
 }
 
-// A named function with no claims: unknown where it is passed.
+// A named function with no claims: followed into its body where it is
+// passed (#66), and what it does is charged there.
 #[warrant(pure)]
 fn passes_undeclared(x: u32) -> u32 {
     call_pointer(undeclared, x)

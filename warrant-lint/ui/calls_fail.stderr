@@ -10,16 +10,6 @@ LL |         (self.on_save)(id);
    = help: otherwise, if `Hooks::fire` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
    = note: `#[deny(warrant_unverified)]` on by default
 
-error: `calls_a_returned_closure` is declared `pure` but calls `make_saver`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:34:13
-   |
-LL |     let f = make_saver();
-   |             ^^^^^^^^^^^^
-   |
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: add a `#[warrant(...)]` claim to `make_saver`
-   = help: otherwise, if `calls_a_returned_closure` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
-
 error: `calls_a_returned_closure` is declared `pure` but calls a function value of type `impl Fn(u32)`, whose effects are unknown
   --> $DIR/calls_fail.rs:35:5
    |
@@ -85,16 +75,20 @@ LL | fn save(id: u32) {
    | ^^^^^^^^^^^^^^^^
    = note: the function called here is chosen when it runs, from `save` and `unannotated_saver`; each is checked as if it were called here
 
-error: `picks_a_saver` is declared `pure` but calls `unannotated_saver`, which has no `#[warrant]` claim
+error: `picks_a_saver` is declared `pure` but calls `unannotated_saver`, which calls `std::io::_print`, which has effect `console`
   --> $DIR/calls_fail.rs:92:5
    |
 LL |     saver(id);
    |     ^^^^^^^^^
    |
+note: here `unannotated_saver` calls `std::io::_print`, which has effect `console`
+  --> $DIR/calls_fail.rs:83:5
+   |
+LL |     println!("{id}");
+   |     ^^^^^^^^^^^^^^^^
    = note: the function called here is chosen when it runs, from `save` and `unannotated_saver`; each is checked as if it were called here
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: add a `#[warrant(...)]` claim to `unannotated_saver`
-   = help: otherwise, if `picks_a_saver` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = note: `unannotated_saver` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `picks_a_saver`, which calls it
+   = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
 
 error: `picks_a_pointer` is declared `pure` but calls a function value of type `fn(u32)`, whose effects are unknown
   --> $DIR/calls_fail.rs:103:5
@@ -106,26 +100,6 @@ LL |     (if c { save as fn(u32) } else { make_pointer() })(1);
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
    = help: call a function with a `#[warrant(...)]` claim by name instead, or take the function value as a parameter so that callers answer for it, or, once you have checked every function this can be, allow `warrant_unverified` here
    = help: otherwise, if `picks_a_pointer` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
-
-error: `picks_a_pointer` is declared `pure` but calls `make_pointer`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:103:38
-   |
-LL |     (if c { save as fn(u32) } else { make_pointer() })(1);
-   |                                      ^^^^^^^^^^^^^^
-   |
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: add a `#[warrant(...)]` claim to `make_pointer`
-   = help: otherwise, if `picks_a_pointer` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
-
-error: `calls_a_mut_local` is declared `pure` but calls `make_pointer`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:110:13
-   |
-LL |         f = make_pointer();
-   |             ^^^^^^^^^^^^^^
-   |
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: add a `#[warrant(...)]` claim to `make_pointer`
-   = help: otherwise, if `calls_a_mut_local` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `calls_a_mut_local` is declared `pure` but calls a function value of type `fn(u32)`, whose effects are unknown
   --> $DIR/calls_fail.rs:112:5
@@ -280,7 +254,7 @@ LL |     future.await;
    = help: await the call that makes the future in this function, or, once you have checked every future this can be, allow `warrant_unknown_callee` here
 
 error: `unknown_in_a_closure` is declared `pure` but calls `unannotated`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:228:25
+  --> $DIR/calls_fail.rs:230:25
    |
 LL |     ids.iter().map(|id| unannotated(*id)).collect()
    |                         ^^^^^^^^^^^^^^^^
@@ -290,7 +264,7 @@ LL |     ids.iter().map(|id| unannotated(*id)).collect()
    = help: otherwise, if `unknown_in_a_closure` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `unknown_through_a_local_macro` is declared `pure` but calls `unannotated`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:222:9
+  --> $DIR/calls_fail.rs:224:9
    |
 LL | macro_rules! look_up {
 LL |     ($id:expr) => {
@@ -305,7 +279,7 @@ LL |     look_up!(id)
    = help: otherwise, if `unknown_through_a_local_macro` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `unknown_inside_vec` is declared `pure` but calls `unannotated`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:238:10
+  --> $DIR/calls_fail.rs:240:10
    |
 LL |     vec![unannotated(id)]
    |          ^^^^^^^^^^^^^^^
@@ -315,7 +289,7 @@ LL |     vec![unannotated(id)]
    = help: otherwise, if `unknown_inside_vec` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `unknown_in_async` is declared `pure` but calls `unannotated`, which has no `#[warrant]` claim
-  --> $DIR/calls_fail.rs:243:13
+  --> $DIR/calls_fail.rs:245:13
    |
 LL |     async { unannotated(id) }.await
    |             ^^^^^^^^^^^^^^^
@@ -324,5 +298,5 @@ LL |     async { unannotated(id) }.await
    = help: add a `#[warrant(...)]` claim to `unannotated`
    = help: otherwise, if `unknown_in_async` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
-error: aborting due to 26 previous errors; 2 warnings emitted
+error: aborting due to 23 previous errors; 2 warnings emitted
 

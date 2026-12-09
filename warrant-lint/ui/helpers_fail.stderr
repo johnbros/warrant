@@ -1,0 +1,201 @@
+error: `connect` calls `stamp`, which calls `std::time::Instant::now`, which has effect `clock` that `connect` does not declare
+  --> $DIR/helpers_fail.rs:30:20
+   |
+LL |     let _started = stamp();
+   |                    ^^^^^^^
+   |
+note: here `stamp` calls `std::time::Instant::now`, which has effect `clock`
+  --> $DIR/helpers_fail.rs:25:5
+   |
+LL |     Instant::now()
+   |     ^^^^^^^^^^^^^^
+   = note: `stamp` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `connect`, which calls it
+   = note: the claims on `std::time::Instant::now` come from the built-in table: `"std::time::Instant::now" = "effects(clock)"`
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `started` is declared `pure` but calls `stamp`, which calls `std::time::Instant::now`, which has effect `clock`
+  --> $DIR/helpers_fail.rs:37:5
+   |
+LL |     stamp()
+   |     ^^^^^^^
+   |
+note: here `stamp` calls `std::time::Instant::now`, which has effect `clock`
+  --> $DIR/helpers_fail.rs:25:5
+   |
+LL |     Instant::now()
+   |     ^^^^^^^^^^^^^^
+   = note: `stamp` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `started`, which calls it
+   = note: the claims on `std::time::Instant::now` come from the built-in table: `"std::time::Instant::now" = "effects(clock)"`
+
+error: `render` is declared `pure` but calls `persist`, which calls `write_log`, which calls `std::fs::write`, which has effect `fs`
+  --> $DIR/helpers_fail.rs:51:5
+   |
+LL |     persist(text);
+   |     ^^^^^^^^^^^^^
+   |
+note: here `write_log` calls `std::fs::write`, which has effect `fs`
+  --> $DIR/helpers_fail.rs:46:13
+   |
+LL |     let _ = std::fs::write("log", text);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `persist` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `render`, which calls it
+   = note: the claims on `std::fs::write` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+
+error: `launch` is declared `pure` but calls `countdown`, which calls `std::io::_print`, which has effect `console`
+  --> $DIR/helpers_fail.rs:74:5
+   |
+LL |     countdown(n);
+   |     ^^^^^^^^^^^^
+   |
+note: here `countdown` calls `std::io::_print`, which has effect `console`
+  --> $DIR/helpers_fail.rs:58:9
+   |
+LL |         println!("{n}");
+   |         ^^^^^^^^^^^^^^^
+   = note: `countdown` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `launch`, which calls it
+   = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
+
+error: `launch` is declared `pure` but calls `ping`, which calls `pong`, which calls `std::io::_eprint`, which has effect `console`
+  --> $DIR/helpers_fail.rs:75:5
+   |
+LL |     ping(n)
+   |     ^^^^^^^
+   |
+note: here `pong` calls `std::io::_eprint`, which has effect `console`
+  --> $DIR/helpers_fail.rs:68:5
+   |
+LL |     eprintln!("pong");
+   |     ^^^^^^^^^^^^^^^^^
+   = note: `ping` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `launch`, which calls it
+   = note: the claims on `std::io::_eprint` come from the built-in table: `"std::io::_eprint" = "effects(console)"`
+
+error: `send_frame` is declared `pure` but calls `write_frame`, which may call `<std::net::TcpStream as std::io::Write>::write`, which has effect `network`
+  --> $DIR/helpers_fail.rs:86:5
+   |
+LL |     write_frame(stream, b"frame")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `std::net::TcpStream` is passed to `write_frame`, whose claims hold for implementations of `std::io::Write::write` that keep to the table's; `<std::net::TcpStream as std::io::Write>::write` has `effects(network)` from the table, under `std::net::TcpStream::write`
+   = note: the claims on `std::net::TcpStream::write` combine two entries in the built-in table, `"std::net::*" = "effects(network)"` for its type and `"std::io::Write::write" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `save_frame` calls `write_frame`, which may call `<std::fs::File as std::io::Write>::write`, which has effect `fs` that `save_frame` does not declare
+  --> $DIR/helpers_fail.rs:91:5
+   |
+LL |     write_frame(file, b"frame")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `std::fs::File` is passed to `write_frame`, whose claims hold for implementations of `std::io::Write::write` that keep to the table's; `<std::fs::File as std::io::Write>::write` has `effects(fs)` from the table, under `std::fs::File::write`
+   = note: the claims on `std::fs::File::write` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Write::write" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+
+error: `total` is declared `deterministic` but calls `sum_values`, which calls `std::collections::HashMap::values`, which is not `deterministic`
+  --> $DIR/helpers_fail.rs:105:5
+   |
+LL |     sum_values(counts)
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+note: here `sum_values` calls `std::collections::HashMap::values`, which is not `deterministic`
+  --> $DIR/helpers_fail.rs:97:18
+   |
+LL |     for value in counts.values() {
+   |                  ^^^^^^^^^^^^^^^
+   = note: `sum_values` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `total`, which calls it
+   = note: the claims on `std::collections::HashMap::values` come from the built-in table: `"std::collections::HashMap::values" = "pure"`
+   = note: `std::collections::HashMap::values` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: if `std::collections::HashMap::values` really is deterministic, say so in `dylint.toml`:
+           [warrant_lint.claims]
+           "std::collections::HashMap::values" = "deterministic, pure"
+   = help: if `total` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = note: `#[deny(warrant_deterministic)]` on by default
+
+error: `retry_record` is declared `idempotent` but calls `record`, which calls `save`, which is not `idempotent`
+  --> $DIR/helpers_fail.rs:115:5
+   |
+LL |     record(id);
+   |     ^^^^^^^^^^
+   |
+note: here `record` calls `save`, which is not `idempotent`
+  --> $DIR/helpers_fail.rs:110:5
+   |
+LL |     save(id);
+   |     ^^^^^^^^
+note: `save` is declared here
+  --> $DIR/helpers_fail.rs:13:1
+   |
+LL | fn save(id: u32) {
+   | ^^^^^^^^^^^^^^^^
+   = note: `record` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `retry_record`, which calls it
+   = note: `save` has effect `db_write` and is not declared `idempotent`, so a retry may repeat it
+   = help: if `retry_record` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
+   = note: `#[deny(warrant_idempotent)]` on by default
+
+warning: `store_digest` calls `digest`, which calls `checksum`, which has no `#[warrant]` claim, so the claim `effects(db_write)` on `store_digest` is not fully checked
+  --> $DIR/helpers_fail.rs:127:10
+   |
+LL |     save(digest(x));
+   |          ^^^^^^^^^
+   |
+note: here `digest` calls `checksum`, which has no `#[warrant]` claim
+  --> $DIR/helpers_fail.rs:122:5
+   |
+LL |     checksum(x)
+   |     ^^^^^^^^^^^
+   = note: `digest` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `store_digest`, which calls it
+   = help: add a `#[warrant(...)]` claim to `checksum`
+   = note: `#[warn(warrant_unknown_callee)]` on by default
+
+warning: `store_digest` calls `digest`, which calls `checksum`, which has no `#[warrant]` claim, so the claim `effects(db_write)` on `store_digest` is not fully checked
+  --> $DIR/helpers_fail.rs:128:10
+   |
+LL |     save(digest(x + 1));
+   |          ^^^^^^^^^^^^^
+   |
+   = note: see the first report of `checksum` in `store_digest` for how to declare it
+
+error: `pure_digest` is declared `pure` but calls `digest`, which calls `checksum`, which has no `#[warrant]` claim
+  --> $DIR/helpers_fail.rs:133:5
+   |
+LL |     digest(x)
+   |     ^^^^^^^^^
+   |
+note: here `digest` calls `checksum`, which has no `#[warrant]` claim
+  --> $DIR/helpers_fail.rs:122:5
+   |
+LL |     checksum(x)
+   |     ^^^^^^^^^^^
+   = note: `digest` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `pure_digest`, which calls it
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `checksum`
+   = help: otherwise, if `pure_digest` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = note: `#[deny(warrant_unverified)]` on by default
+
+error: `store_noisy` calls `noisy_digest`, which calls `std::io::_print`, which has effect `console` that `store_noisy` does not declare
+  --> $DIR/helpers_fail.rs:145:10
+   |
+LL |     save(noisy_digest(x));
+   |          ^^^^^^^^^^^^^^^
+   |
+note: here `noisy_digest` calls `std::io::_print`, which has effect `console`
+  --> $DIR/helpers_fail.rs:138:5
+   |
+LL |     println!("{x}");
+   |     ^^^^^^^^^^^^^^^
+   = note: `noisy_digest` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `store_noisy`, which calls it
+   = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
+
+warning: `store_noisy` calls `noisy_digest`, which calls `checksum`, which has no `#[warrant]` claim, so the claim `effects(db_write)` on `store_noisy` is not fully checked
+  --> $DIR/helpers_fail.rs:145:10
+   |
+LL |     save(noisy_digest(x));
+   |          ^^^^^^^^^^^^^^^
+   |
+note: here `noisy_digest` calls `checksum`, which has no `#[warrant]` claim
+  --> $DIR/helpers_fail.rs:140:5
+   |
+LL |     checksum(x)
+   |     ^^^^^^^^^^^
+   = note: `noisy_digest` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `store_noisy`, which calls it
+   = help: add a `#[warrant(...)]` claim to `checksum`
+
+error: aborting due to 11 previous errors; 3 warnings emitted
+

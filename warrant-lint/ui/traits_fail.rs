@@ -17,8 +17,11 @@ fn send(id: u32) {
     let _ = id;
 }
 
-fn undeclared(id: u32) -> u32 {
-    id
+// Foreign, so unknown: a local function with no claims would be followed
+// into its body (#66).
+unsafe extern "C" {
+    #[link_name = "htonl"]
+    safe fn undeclared(id: u32) -> u32;
 }
 
 trait Store {
@@ -156,7 +159,8 @@ impl Add for Money {
 
 // Indexing calls `Index::index`. The table lists std's impls type by type,
 // not the trait, so a project's impl may panic on a missing key if it says so,
-// and is unknown if it says nothing.
+// and if it says nothing, its body is checked against the caller's claims
+// like any function of the crate with none (#66): `Plain`'s keeps to `pure`.
 struct Registry(Vec<u32>);
 
 impl Index<u32> for Registry {
@@ -226,14 +230,16 @@ fn through_known_impl(db: &Db) {
     Store::put(db, 2);
 }
 
-// A trait method with no claim is unknown to its callers, even when the impl
-// is known; either can be given a claim.
+// A trait method with no claim, called on a type whose impl is known and has
+// none either, is followed into the impl's body (#66); either can be given a
+// claim instead.
 trait Named {
     fn label(&self) -> String;
 }
 
 impl Named for Db {
     fn label(&self) -> String {
+        println!("labelling");
         String::from("db")
     }
 }
