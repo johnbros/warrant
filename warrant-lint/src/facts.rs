@@ -17,14 +17,15 @@
 //! variable, so setting it rechecks nothing; a unit cargo does not recheck
 //! is found through its artifact message instead.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::{DefId, LOCAL_CRATE};
 use rustc_lint::LateContext;
 use rustc_middle::ty::TyCtxt;
+use rustc_span::{FileName, Span};
 use warrant_core::facts::{
-    DefHash, Exceeds, FACTS_EXTENSION, Facts, Follows, Function, ImplOf, Vouched,
+    DefHash, Exceeds, FACTS_EXTENSION, Facts, Follows, Function, ImplOf, Location, Vouched,
 };
 
 use crate::VouchedAt;
@@ -105,6 +106,7 @@ pub fn write(
             claims: vouched.claims.clone(),
             impl_fn: hash(tcx, vouched.impl_fn),
             used: vouched.used.clone(),
+            at: vouched.at.clone(),
             via: vouched.via.clone(),
         })
         .collect();
@@ -138,6 +140,45 @@ pub fn write(
             ));
         }
     }
+}
+
+/// Where `span` starts, as rustc's `-->` line says it, with the file
+/// relative to the workspace's root (#73): `app/src/main.rs:12:5`. `None` for
+/// a file outside the workspace (a dependency's, or std's) or with no path
+/// on disk, so the facts never hold an absolute path. rustc reads a
+/// workspace member's files by paths relative to the directory cargo runs
+/// it in; those are made absolute against it first.
+pub fn location(tcx: TyCtxt<'_>, span: Span, workspace: &Workspace) -> Option<Location> {
+    let loc = tcx.sess.source_map().lookup_char_pos(span.lo());
+    let FileName::Real(name) = &loc.file.name else {
+        return None;
+    };
+    let path = std::path::absolute(name.local_path()?).ok()?;
+    let relative = match path.strip_prefix(&workspace.root) {
+        Ok(relative) => relative.to_path_buf(),
+        // A root reached through a symbolic link.
+        Err(_) => {
+            let root = workspace.root.canonicalize().ok()?;
+            path.canonicalize()
+                .ok()?
+                .strip_prefix(root)
+                .ok()?
+                .to_path_buf()
+        }
+    };
+    let parts: Vec<&str> = relative
+        .components()
+        .map(|part| match part {
+            Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    Location::parse(&format!(
+        "{}:{}:{}",
+        parts.join("/"),
+        loc.line,
+        loc.col.0 + 1
+    ))
 }
 
 /// `def_id`'s `DefPathHash`.

@@ -502,6 +502,7 @@ pub fn hook_once(hook: Hook) -> u32 {
 const HOLE: &str = r##"error: `cargo dylint` reported 14 errors, printed above
 
 error: `ticking::any_tick` is declared `deterministic` and `pure` but calls `<ticking::Every as std::iter::Iterator>::next`, whose claims are unknown
+  --> app/src/ticking.rs:67:5
   = note: in `app`, `<ticking::Every as std::iter::Iterator>::next` has no `#[warrant]` claim, and was checked against the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`, taking the table's word for what it calls: it calls `<store::ticks::Ticks as std::iter::Iterator>::next`
   = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
   = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
@@ -510,6 +511,7 @@ error: `ticking::any_tick` is declared `deterministic` and `pure` but calls `<ti
   = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 
 error: `ticking::boxed` is declared `pure` but converts `store::ticks::Ticks` to `dyn std::iter::Iterator<Item = u128>`, so calls through it may run `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  --> app/src/ticking.rs:32:5
   = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
   = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
@@ -517,6 +519,7 @@ error: `ticking::boxed` is declared `pure` but converts `store::ticks::Ticks` to
   = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 
 error: `ticking::chime_once` is declared `pure` but drops a value of type `store::ticks::Chime`, running `<store::ticks::Chime as std::ops::Drop>::drop`, whose claims are unknown
+  --> app/src/ticking.rs:94:9
   = note: in `store`, `<ticks::Chime as std::ops::Drop>::drop` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Drop::drop`, `deterministic, pure`
   = note: it calls `ticks::chime`, which calls `std::io::_print`, which has effect `console`
   = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
@@ -524,6 +527,7 @@ error: `ticking::chime_once` is declared `pure` but drops a value of type `store
   = help: declare what `<ticks::Chime as std::ops::Drop>::drop` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 
 error: `ticking::each_tick` is declared `deterministic` and `pure` but calls `<ticking::Each as std::iter::Iterator>::next`, whose claims are unknown
+  --> app/src/ticking.rs:89:5
   = note: in `app`, `<ticking::Each as std::iter::Iterator>::next` has no `#[warrant]` claim, and was checked against the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`, taking the table's word for what it calls: it calls `ticking::advance`, which calls `<store::ticks::Ticks as std::iter::Iterator>::next`
   = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
   = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
@@ -532,6 +536,7 @@ error: `ticking::each_tick` is declared `deterministic` and `pure` but calls `<t
   = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 
 error: `ticking::first_tick` is declared `pure` but calls `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  --> app/src/ticking.rs:13:5
   = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
   = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
@@ -539,6 +544,7 @@ error: `ticking::first_tick` is declared `pure` but calls `<store::ticks::Ticks 
   = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 
 error: `ticking::hook_once` is declared `pure` but drops a value of type `store::ticks::Hook`, running `<store::ticks::Hook as std::ops::Drop>::drop`, whose claims are unknown
+  --> app/src/ticking.rs:101:9
   = note: in `store`, `<ticks::Hook as std::ops::Drop>::drop` has no `#[warrant]` claim, and calls a function value of type `fn()` (through `ticks::fire`), whose claims are unknown, so it may do more than the claims the table gives `std::ops::Drop::drop`, `deterministic, pure`
   = note: it calls `ticks::fire`, which calls a function value of type `fn()`, whose effects are unknown
   = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
@@ -546,6 +552,7 @@ error: `ticking::hook_once` is declared `pure` but drops a value of type `store:
   = help: declare what `<ticks::Hook as std::ops::Drop>::drop` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 
 error: `ticking::ring` is declared `pure` but drops a value of type `store::ticks::Bell`, running `<store::ticks::Bell as std::ops::Drop>::drop`, whose claims are unknown
+  --> app/src/ticking.rs:37:9
   = note: in `store`, `<ticks::Bell as std::ops::Drop>::drop` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Drop::drop`, `deterministic, pure`
   = note: it calls `std::io::_print`, which has effect `console`
   = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
@@ -553,6 +560,7 @@ error: `ticking::ring` is declared `pure` but drops a value of type `store::tick
   = help: declare what `<ticks::Bell as std::ops::Drop>::drop` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 
 error: `ticking::tick_count` is declared `pure` but calls `std::iter::Iterator::count`, which may call `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  --> app/src/ticking.rs:27:5
   = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
   = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
@@ -560,6 +568,7 @@ error: `ticking::tick_count` is declared `pure` but calls `std::iter::Iterator::
   = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 
 error: `ticking::total` is declared `deterministic` and `pure` but calls `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  --> app/src/ticking.rs:19:17
   = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
   = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`
@@ -567,6 +576,7 @@ error: `ticking::total` is declared `deterministic` and `pure` but calls `<store
   = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
 
 error: `ticking::weigh` is declared `deterministic` but calls `<store::ticks::Weight as std::clone::Clone>::clone`, which is not
+  --> app/src/ticking.rs:43:5
   = note: in `store`, `<ticks::Weight as std::clone::Clone>::clone` has no `#[warrant]` claim, and does more than the claims the table gives `std::clone::Clone::clone`, `deterministic, pure`
   = note: it calls `f64::max`, which is not `deterministic`
   = note: the claims on `std::clone::Clone::clone` come from the built-in table: `"std::clone::Clone::clone" = "pure, deterministic"`

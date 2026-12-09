@@ -27,15 +27,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::facts::{DefHash, Exceeds, Facts, Held, Vouched};
+use crate::facts::{DefHash, Exceeds, Facts, Held, Location, Vouched};
 use crate::{Claims, Effect, Excess, Property};
 
 /// One error `check` reports, rendered like the lint's diagnostics, with no
-/// span: `error: <message>`, then `  = note: ...` and `  = help: ...` lines.
+/// source snippet: `error: <message>`, then `  --> <file>:<line>:<column>`
+/// where it has a place, then `  = note: ...` and `  = help: ...` lines.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Diagnostic {
     /// What is wrong, after `error: `.
     pub message: String,
+    /// Where, relative to the workspace root (#73), if it is about a place
+    /// in the source.
+    pub at: Option<Location>,
     /// Each `  = note: ` line.
     pub notes: Vec<String>,
     /// Each `  = help: ` line.
@@ -45,6 +49,9 @@ pub struct Diagnostic {
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "error: {}", self.message)?;
+        if let Some(at) = &self.at {
+            writeln!(f, "  --> {at}")?;
+        }
         for note in &self.notes {
             writeln!(f, "  = note: {note}")?;
         }
@@ -78,8 +85,9 @@ struct Effective<'a> {
 /// The places where a function with claims took a table entry's word for
 /// an impl method with no `#[warrant]` that, by its own crate's check (or,
 /// through the impls it relies on, other crates'), does more than the
-/// caller's claims allow. Sorted by the caller's unit, the caller and the
-/// impl; one diagnostic per place.
+/// caller's claims allow. Sorted by the caller's unit, the caller, the
+/// place in its body and what it does there; one diagnostic per place,
+/// pointing at it where the facts say where it is (#73).
 pub fn vouched_beyond(units: &[Facts]) -> Vec<Diagnostic> {
     let mut nodes: BTreeMap<DefHash, Node<'_>> = BTreeMap::new();
     let mut effective: BTreeMap<DefHash, Effective<'_>> = BTreeMap::new();
@@ -142,7 +150,8 @@ pub fn vouched_beyond(units: &[Facts]) -> Vec<Diagnostic> {
         }
     }
 
-    let mut found: Vec<(String, String, String, Diagnostic)> = Vec::new();
+    type Key = (String, String, Option<Location>, String);
+    let mut found: Vec<(Key, Diagnostic)> = Vec::new();
     for unit in units {
         let heading = format!("{} ({})", unit.crate_name, unit.kind);
         for vouched in &unit.vouched {
@@ -170,19 +179,20 @@ pub fn vouched_beyond(units: &[Facts]) -> Vec<Diagnostic> {
                 .get(&vouched.caller)
                 .map_or("(a function in no unit)", |node| node.path);
             let diagnostic = report(&nodes, &effective, &heading, caller, vouched, excess);
-            found.push((
+            let key = (
                 heading.clone(),
                 caller.to_owned(),
+                vouched.at.clone(),
                 vouched.via.clone(),
-                diagnostic,
-            ));
+            );
+            found.push((key, diagnostic));
         }
     }
     found.sort();
     found.dedup();
     found
         .into_iter()
-        .map(|(_, _, _, diagnostic)| diagnostic)
+        .map(|(_, diagnostic)| diagnostic)
         .collect()
 }
 
@@ -330,6 +340,7 @@ fn report(
     }
     Diagnostic {
         message,
+        at: vouched.at.clone(),
         notes,
         helps,
     }
@@ -424,6 +435,7 @@ pub fn freshness(
             }
             found.push(Diagnostic {
                 message: format!("`{path}` belongs to no crate checked in this run"),
+                at: None,
                 notes: vec![
                     "a crate or binary removed from the workspace, or renamed, leaves its file \
                      behind; warrant-lint never removes it"
@@ -477,6 +489,7 @@ pub fn freshness(
         };
         found.push(Diagnostic {
             message,
+            at: None,
             notes,
             helps: vec![help],
         });
@@ -563,8 +576,13 @@ mod tests {
             claims: claims(by),
             impl_fn: DefHash(impl_fn),
             used: claims("pure, deterministic"),
+            at: None,
             via: via.to_owned(),
         }
+    }
+
+    fn at(text: &str) -> Option<Location> {
+        Some(Location::parse(text).unwrap())
     }
 
     /// `store`'s `Ticks` reads the clock; `app` iterates it from functions
@@ -594,15 +612,22 @@ mod tests {
         );
         let ticks = "calls `<store::ticks::Ticks as std::iter::Iterator>::next`";
         app.vouched = vec![
-            vouched(10, Held::Declared, "pure", 1, ticks),
-            vouched(
-                10,
-                Held::Declared,
-                "pure",
-                1,
-                "calls `std::iter::Iterator::count`, which may call \
-                 `<store::ticks::Ticks as std::iter::Iterator>::next`",
-            ),
+            Vouched {
+                at: at("app/src/total.rs:12:5"),
+                ..vouched(10, Held::Declared, "pure", 1, ticks)
+            },
+            // Before the other place in `total`, by line.
+            Vouched {
+                at: at("app/src/total.rs:9:13"),
+                ..vouched(
+                    10,
+                    Held::Declared,
+                    "pure",
+                    1,
+                    "calls `std::iter::Iterator::count`, which may call \
+                     `<store::ticks::Ticks as std::iter::Iterator>::next`",
+                )
+            },
             vouched(11, Held::Default, "effects(clock)", 1, ticks),
             vouched(
                 13,
@@ -637,13 +662,15 @@ error: `timed` calls `<store::ticks::Ticks as std::iter::Iterator>::next`, whose
   = note: the claims on `std::iter::Iterator::next` come from the table
   = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
   = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
-error: `total` is declared `pure` but calls `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+error: `total` is declared `pure` but calls `std::iter::Iterator::count`, which may call `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  --> app/src/total.rs:9:13
   = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
   = note: it calls `std::time::Instant::now`, which has effect `clock`
   = note: the claims on `std::iter::Iterator::next` come from the table
   = note: only markers cross crates, so the check of `app (bin)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
   = help: declare what `<ticks::Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]` in `store`; code that calls it is then checked against that
-error: `total` is declared `pure` but calls `std::iter::Iterator::count`, which may call `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+error: `total` is declared `pure` but calls `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  --> app/src/total.rs:12:5
   = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
   = note: it calls `std::time::Instant::now`, which has effect `clock`
   = note: the claims on `std::iter::Iterator::next` come from the table

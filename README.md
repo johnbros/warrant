@@ -589,10 +589,11 @@ impl Iterator for Ticks {
 }
 ```
 
-`store`'s own build warns (`warrant_impl_exceeds_default`), but `app`, which only sees the table's `pure, deterministic` for `Iterator::next`, passes. `check` joins the two:
+`store`'s own build warns (`warrant_impl_exceeds_default`), but `app`, which only sees the table's `pure, deterministic` for `Iterator::next`, passes. `check` joins the two, and points at the call in `app` (#73):
 
 ```text
 error: `ticking::first_tick` is declared `pure` but calls `<store::ticks::Ticks as std::iter::Iterator>::next`, whose claims are unknown
+  --> app/src/ticking.rs:13:5
   = note: in `store`, `<ticks::Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`, `deterministic, pure`
   = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
   = note: the claims on `std::iter::Iterator::next` come from the built-in table: `"std::iter::Iterator::next" = "pure, deterministic"`

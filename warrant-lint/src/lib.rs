@@ -488,6 +488,8 @@ struct VouchedAt {
     impl_fn: DefId,
     /// The claims the check took for the impl.
     used: Claims,
+    /// Where in the caller's body, relative to the workspace root (#73).
+    at: Option<warrant_core::facts::Location>,
     /// What the caller does, completing "`caller` ...".
     via: String,
 }
@@ -773,6 +775,12 @@ impl Warrant {
             .extend(reached.iter().map(|reached| (caller, reached.impl_fn)));
     }
 
+    /// Where `span` is, relative to the workspace root, for the facts file
+    /// (#73), if cargo can say what the workspace is and the file is in it.
+    fn location(&self, cx: &LateContext<'_>, span: Span) -> Option<warrant_core::facts::Location> {
+        facts::location(cx.tcx, span, self.workspace()?)
+    }
+
     /// Whether `def_id` is a function of this crate or of a library of
     /// another workspace member, if cargo can say what the workspace is.
     fn in_workspace(&self, cx: &LateContext<'_>, def_id: DefId) -> bool {
@@ -804,6 +812,7 @@ impl Warrant {
             claims: site.caller_claims.clone(),
             impl_fn,
             used: used.clone(),
+            at: self.location(cx, site.span),
             via,
         };
         // A quiet check keeps them with its result, recorded when it ends,
@@ -1614,10 +1623,12 @@ impl Warrant {
         });
         let name = fn_name(cx.tcx, target);
         let held = held_at(site);
+        let at = self.location(cx, site.span);
         let vouched = quiet.vouched.iter().map(|vouch| VouchedAt {
             caller: site.caller,
             held: held.clone(),
             claims: site.caller_claims.clone(),
+            at: at.clone(),
             via: format!("{} `{name}`, which {}", site.calls, vouch.via),
             ..vouch.clone()
         });
