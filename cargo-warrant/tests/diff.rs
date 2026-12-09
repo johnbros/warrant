@@ -845,6 +845,58 @@ app (bin)
     );
 }
 
+/// A line's claims moving from its own `#[warrant]` to a claims-table
+/// entry are warrant weakened (M3a, #61): exit 0, and 1 with `--fail-on
+/// weakened`; the reverse is strengthened.
+#[test]
+fn a_move_to_the_claims_table() {
+    let repo = Repo::new("a_move_to_the_claims_table");
+    repo.write(
+        "ws/dylint.toml",
+        "[warrant_lint]\nsnapshot = \"warrant\"\n\n[warrant_lint.claims]\n\
+         \"store::legacy::sku\" = \"effects(db_read)\"\n",
+    );
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(8, "store", "lib") + "legacy::sku = effects(db_read)\n"),
+    );
+    repo.commit("own");
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(8, "store", "lib") + "legacy::sku = effects(db_read)  # table\n"),
+    );
+    repo.commit("table");
+
+    let weakened = "\
+store (lib)
+  warrant weakened:
+    legacy::sku = effects(db_read)  # (none) -> table
+      claims now from a claims-table entry: every item checked -> asserted
+";
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD~1", "HEAD"]),
+        (weakened.to_owned(), String::new(), 0)
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "--fail-on", "weakened", "HEAD~1", "HEAD"]),
+        (weakened.to_owned(), String::new(), 1)
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "--fail-on", "weakened", "HEAD", "HEAD~1"]),
+        (
+            "\
+store (lib)
+  strengthened:
+    legacy::sku = effects(db_read)  # table -> (none)
+      claims no longer from a claims-table entry: every item asserted -> checked
+"
+            .to_owned(),
+            String::new(),
+            0
+        )
+    );
+}
+
 /// `--format markdown` (#77): the same report as Markdown, for a pull
 /// request comment, byte for byte: the summary line first, then the
 /// sections by class, `dylint.toml`'s entries grouped before the crate

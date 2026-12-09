@@ -26,6 +26,8 @@
 //! - Which members `cargo warrant check --since <base>` checks: [`since`].
 //! - Which implicit panics `[warrant_lint] implicit_panics` charges:
 //!   [`implicit`].
+//! - The risk map: what backs each claim item of one revision's snapshots,
+//!   and which rest on less than a proof (`cargo warrant risk`): [`risk`].
 
 pub mod check;
 pub mod consumers;
@@ -34,6 +36,7 @@ pub mod diff;
 pub mod facts;
 mod grammar;
 pub mod implicit;
+pub mod risk;
 pub mod since;
 mod snapshot;
 mod table;

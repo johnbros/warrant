@@ -15,6 +15,11 @@
 //! is printed as Markdown, for a pull request comment
 //! (`warrant_core::diff::Report::markdown`); errors are text either way.
 //!
+//! `cargo warrant risk [<rev>]` (M3a, #61) reads one side the same way,
+//! a revision or the working tree, and prints its risk map: what backs
+//! each claim item, from the snapshot files and `dylint.toml` alone
+//! (`warrant_core::risk`). It exits 0 whenever the map is made.
+//!
 //! With `--consumers` (M2b, #49), the head must be the working tree: the
 //! workspace is checked with `cargo dylint`, whose diagnostics are printed,
 //! and the facts the lint writes for each unit ([`collect`]) say who calls
@@ -50,6 +55,7 @@ Usage: cargo warrant diff [--dir <dir>] [--fail-on <class>] [--format <format>]
                           <base> [<head>]
        cargo warrant diff --consumers [--dir <dir>] [--fail-on <class>]
                           [--format <format>] <base> [-- <dylint args>...]
+       cargo warrant risk [--dir <dir>] [--format <format>] [<rev>]
        cargo warrant check [--since <base>] [-- <dylint args>...]
        cargo warrant facts [-- <dylint args>...]
 
@@ -63,7 +69,18 @@ shows. Nothing checks those entries, so one added or claiming more weakens a
 warrant, and one claiming more than warrant-lint's built-in table for its key
 is voided.
 
-With `--consumers`, it also lists who each voided claim affects: the callers
+`risk` prints the risk map of git revision <rev>, or of the working tree if
+<rev> is not given: what backs each claim item its claims snapshots make
+(the effects bound, and each property besides `pure`), from those files and
+`dylint.toml` alone, with nothing built. An item is proven, conditional (only
+apart from what callers pass), asserted (by `assert(...)`, or by a `table`
+line's `dylint.toml` entry), or silenced (the lint found something against it,
+left by `allow`, `expect` or at warn level). `dylint.toml` entries no line
+shows are listed as asserted by configuration, or as silenced by configuration
+when they claim more than warrant-lint's built-in table for their key. It
+reports and does not gate: the exit status is 0 whenever the map is made.
+
+With `--consumers`, `diff` also lists who each voided claim affects: the callers
 at head of each function whose claims it voids, each classified as propagated,
 absorbed, asserted, silenced, breaks or unclaimed, and, for a trait method
 whose claims narrowed, its implementors. The head must be the working tree:
@@ -98,9 +115,9 @@ they depend on. The others are listed in notes as not selected. A change to
 path: a debugging aid.
 
 Options:
-  --dir <dir>   The snapshot directory on both sides, relative to the workspace
-                root. By default, each side's `dylint.toml` names it
-                (`[warrant_lint] snapshot`).
+  --dir <dir>   The snapshot directory on both sides (for `risk`, of <rev>),
+                relative to the workspace root. By default, each side's
+                `dylint.toml` names it (`[warrant_lint] snapshot`).
   --consumers   List who each voided claim affects (see above).
   --fail-on <class>
                 For `diff`: `voided` (the default) exits 1 when something is
@@ -111,15 +128,16 @@ Options:
                 For `diff`: `text` (the default), or `markdown`, the same report
                 for a pull request comment: a summary line with the verdict,
                 then a section per class, cut short with a note past 60,000
-                characters. Errors are still text, on stderr.
+                characters. For `risk`: `text` or `markdown`, the same map, not
+                cut short. Errors are still text, on stderr.
   --since <base>
                 For `check`: check what changed since <base> and what may hold
                 claims (see above).
   -h, --help    Print this help.
 
 Exit status: 0 when nothing is voided (for `check`, nothing found; with
-`--fail-on weakened`, nothing voided or weakened), 1 when something is, 2 when
-the diff or check could not be made.
+`--fail-on weakened`, nothing voided or weakened; for `risk`, always), 1 when
+something is, 2 when the diff, check or risk map could not be made.
 ";
 
 fn main() -> ExitCode {
@@ -141,6 +159,13 @@ fn main() -> ExitCode {
     };
     let result = match &command {
         Subcommand::Diff(diff) => run(diff),
+        Subcommand::Risk(command) => risk(command).map(|report| {
+            match command.format {
+                Format::Text => print!("{report}"),
+                Format::Markdown => print!("{}", report.markdown()),
+            }
+            Exit::Code(ExitCode::SUCCESS)
+        }),
         Subcommand::Check { dylint, since } => {
             check(dylint, since.as_deref()).map(|(notes, found)| {
                 for note in &notes {
@@ -207,6 +232,7 @@ enum Format {
 #[derive(Debug, PartialEq, Eq)]
 enum Subcommand {
     Diff(Diff),
+    Risk(Risk),
     /// `cargo warrant check`, with what to pass to `cargo dylint`, and the
     /// base revision of `--since`.
     Check {
@@ -237,6 +263,17 @@ struct Diff {
     format: Format,
 }
 
+/// `cargo warrant risk`'s arguments.
+#[derive(Debug, PartialEq, Eq)]
+struct Risk {
+    /// `None` for the working tree.
+    revision: Option<String>,
+    /// Overrides the revision's `dylint.toml`.
+    dir: Option<String>,
+    /// How the map is printed.
+    format: Format,
+}
+
 /// The command the arguments (after `warrant`) ask for; `None` for help.
 fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
     let Some((command, rest)) = args.split_first() else {
@@ -249,7 +286,7 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
     };
     match command.as_str() {
         "-h" | "--help" | "help" => return Ok(None),
-        "diff" => {}
+        "diff" | "risk" => {}
         "check" | "facts" => {
             let mut since = None;
             let mut rest = rest.iter();
@@ -348,6 +385,30 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
         } else {
             revisions.push(arg.clone());
         }
+    }
+    if command == "risk" {
+        if consumers {
+            return Err("`--consumers` is for `diff`; `risk` builds nothing".to_owned());
+        }
+        if fail_on.is_some() {
+            return Err("`--fail-on` is for `diff`; `risk` reports and exits 0".to_owned());
+        }
+        if dylint.is_some() {
+            return Err("`risk` runs no `cargo dylint`, so it takes nothing after `--`".to_owned());
+        }
+        let mut revisions = revisions.into_iter();
+        let revision = revisions.next();
+        if let Some(extra) = revisions.next() {
+            return Err(format!("unexpected argument `{extra}`"));
+        }
+        if let Some(dir) = &dir {
+            check_dir(dir).map_err(|problem| format!("`--dir` {problem}"))?;
+        }
+        return Ok(Some(Subcommand::Risk(Risk {
+            revision,
+            dir,
+            format: format.unwrap_or(Format::Text),
+        })));
     }
     let mut revisions = revisions.into_iter();
     let base = revisions.next().ok_or("`diff` needs a base revision")?;
@@ -448,6 +509,20 @@ fn run(command: &Diff) -> Result<Exit, String> {
         report.add_consumers(&graph);
     }
     Ok(Exit::Report(report, command.fail_on, command.format))
+}
+
+/// `cargo warrant risk`: the risk map of a revision, or of the working
+/// tree, read as `diff` reads a side.
+fn risk(command: &Risk) -> Result<warrant_core::risk::Report, String> {
+    let root = workspace_root()?;
+    let side = match &command.revision {
+        Some(revision) => Side::revision(&root, revision)?,
+        None => Side::WorkingTree,
+    };
+    let (dir, files) = side.snapshot_files(&root, command.dir.as_deref())?;
+    let settings = side.settings(&root)?;
+    warrant_core::risk::risk(files, &settings, &builtin()?)
+        .map_err(|error| format!("{}{dir}/{error}", side.prefix()))
 }
 
 /// How a note on a target the arguments left out starts.
@@ -1202,6 +1277,60 @@ mod tests {
                 &["check", "--format", "markdown"][..],
                 "unexpected argument `--format`",
             ),
+        ] {
+            assert_eq!(parse(args), Err(error.to_owned()), "{args:?}");
+        }
+    }
+
+    /// `risk [<rev>]`, with `--dir` and `--format`, and nothing of `diff`'s
+    /// own.
+    #[test]
+    fn risk_arguments() {
+        let risk = |revision: Option<&str>, dir: Option<&str>, format| {
+            Ok(Some(Subcommand::Risk(Risk {
+                revision: revision.map(str::to_owned),
+                dir: dir.map(str::to_owned),
+                format,
+            })))
+        };
+        assert_eq!(parse(&["risk"]), risk(None, None, Format::Text));
+        assert_eq!(
+            parse(&["risk", "main"]),
+            risk(Some("main"), None, Format::Text)
+        );
+        assert_eq!(
+            parse(&["risk", "--dir", "claims", "HEAD~1"]),
+            risk(Some("HEAD~1"), Some("claims"), Format::Text)
+        );
+        assert_eq!(
+            parse(&["risk", "--format=markdown", "--dir=claims"]),
+            risk(None, Some("claims"), Format::Markdown)
+        );
+        assert_eq!(parse(&["risk", "--help"]), Ok(None));
+        for (args, error) in [
+            (&["risk", "a", "b"][..], "unexpected argument `b`"),
+            (
+                &["risk", "--consumers"][..],
+                "`--consumers` is for `diff`; `risk` builds nothing",
+            ),
+            (
+                &["risk", "--fail-on", "weakened"][..],
+                "`--fail-on` is for `diff`; `risk` reports and exits 0",
+            ),
+            (
+                &["risk", "--", "--all"][..],
+                "`risk` runs no `cargo dylint`, so it takes nothing after `--`",
+            ),
+            (
+                &["risk", "--format", "json"][..],
+                "`--format` must be `text` (the default) or `markdown`; found `json`",
+            ),
+            (
+                &["risk", "--dir", "/abs"][..],
+                "`--dir` must be relative to the workspace root, not absolute",
+            ),
+            (&["risk", "--dir"][..], "`--dir` needs a directory"),
+            (&["risk", "--since", "main"][..], "unknown option `--since`"),
         ] {
             assert_eq!(parse(args), Err(error.to_owned()), "{args:?}");
         }

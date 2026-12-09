@@ -1,6 +1,6 @@
 [package]
 name = "cargo-warrant"
-description = "The Warrant command line: `cargo warrant diff` compares the claims snapshots of two git revisions and lists who a voided claim affects"
+description = "The Warrant command line: `cargo warrant diff` compares the claims snapshots of two git revisions and lists who a voided claim affects; `cargo warrant risk` maps what backs each claim"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -8,7 +8,7 @@ It is very early. The full design, and everything that is still undecided, is in
 
 ## What works today
 
-Milestone 1 is done: **effects within one crate**. You declare what a function does besides returning, and a lint that runs inside the compiler checks every call against it. From Milestone 2, [`cargo warrant diff`](#contract-diff) compares the claims of two git revisions and says which ones a change voids, and [`cargo warrant check`](#checking-in-ci) checks a workspace in one step for CI.
+Milestone 1 is done: **effects within one crate**. You declare what a function does besides returning, and a lint that runs inside the compiler checks every call against it. From Milestone 2, [`cargo warrant diff`](#contract-diff) compares the claims of two git revisions and says which ones a change voids, and [`cargo warrant check`](#checking-in-ci) checks a workspace in one step for CI. From Milestone 3, [`cargo warrant risk`](#risk-map) lists the claims that rest on less than a proof.
 
 ```rust
 use warrant_macros::warrant;
@@ -430,9 +430,9 @@ store (lib)
 ```
 
 - **voided**: callers that rely on the claim break. An effect added, a property removed (`pure` and `deterministic` each imply `idempotent`, so `idempotent, effects(fs)` becoming `pure` removes nothing), a lint newly silenced with `allow` or `expect` or left at warn level (`warn(...)`, so an `effects(...)` function that gains a call whose claims are unknown is voided), a parameter added to `apart from`, a default removed, lines that can't be told apart, or a `dylint.toml` entry that claims more than the built-in table does for its key (below). A trait method's declaration (marked `trait`) is voided both ways: widening it breaks callers through the trait, narrowing it breaks implementors.
-- **warrant weakened**: a property went from checked to asserted, or a `dylint.toml` entry was added or claims more (below). Callers see the same claim, but nothing proves it any more.
-- **strengthened**: the reverse of a voiding change, or a property going from asserted to checked.
-- **coverage**: a line, a default or a crate's file added or removed, a covered function turned exception or the reverse, or claims that came from a claims-table entry now coming from somewhere else, or the reverse.
+- **warrant weakened**: a property went from checked to asserted, a line's claims now come from a claims-table entry (marked `table`) rather than its own `#[warrant]` or a default, which were checked against the body (M3a, #61), or a `dylint.toml` entry was added or claims more (below). Callers see the same claim, but nothing proves it any more.
+- **strengthened**: the reverse of a voiding or weakening change: a property going from asserted to checked, a line's claims no longer from a claims-table entry.
+- **coverage**: a line, a default or a crate's file added or removed (a `table` line included), or a covered function turned exception or the reverse.
 
 A line marked `table` is compared like any other, so widening an entry in `dylint.toml` (`"store::legacy::*" = "effects(db_read, network)"`) voids the lines it gives claims to.
 
@@ -452,7 +452,7 @@ Each changed line is listed once, under the most severe class among its changes,
 
 Run it anywhere in the workspace. It reads each revision's files with `git`, from the directory that revision's own `dylint.toml` names (`--dir` overrides it), and builds nothing, so it needs neither the nightly nor `cargo dylint`; the working tree's files are as fresh as your last `cargo dylint` run. It reads the current snapshot format and the three before it: v5, from before the `trait` mark, so a diff across that bump reports nothing; v6, from before the `table` lines, which a diff against v7 or later lists as added, with a note saying why; and v7, from before the `warn` mark, whose lines take their `warn` marks from the other side's, so that bump reports nothing either, with a note that a warning first left in the same change is not seen. The exit status is 0 when nothing is voided, 1 when something is, and 2 when the diff could not be made (a bad revision, a file it can't read, an entry in `dylint.toml` the lint would reject), so it can gate a merge; a deliberate widening is accepted by the reviewer who lets it through.
 
-`--fail-on weakened` (#71) exits 1 when a warrant is weakened, too: a property asserted where it was checked, a `dylint.toml` entry added or claiming more. **Use it wherever agents write the code.** An agent that asserts a claim instead of proving it, or adds the table entry a diagnostic suggests, makes the build pass without making the code right, and that is exactly the change a reviewer needs to see. `--fail-on voided` is the default. `cargo warrant check` has no such option: it compares no revisions, so nothing in it is weakened.
+`--fail-on weakened` (#71) exits 1 when a warrant is weakened, too: a property asserted where it was checked, a line's claims moved to a claims-table entry, a `dylint.toml` entry added or claiming more. **Use it wherever agents write the code.** An agent that asserts a claim instead of proving it, or adds the table entry a diagnostic suggests, makes the build pass without making the code right, and that is exactly the change a reviewer needs to see. `--fail-on voided` is the default. `cargo warrant check` has no such option: it compares no revisions, so nothing in it is weakened.
 
 ```sh
 cargo warrant diff --fail-on weakened origin/main   # a gate for agent-written changes
@@ -541,6 +541,76 @@ store (lib)
 A trait method's declaration whose claims narrowed lists its implementors instead (`absorbed`, `breaks`, `silenced`, or `inherits` for an impl with no claims of its own). A removed line whose function still exists lost its claim or its coverage, so it is voided and lists its callers; a caller in the same crate had the function's body checked against its own claims (#66), so it is classified by what that found (`absorbed` if nothing).
 
 The callers come from building the working tree, so the head must be the working tree. `cargo warrant` runs `cargo dylint` on the whole workspace, or on the packages selected with `-p` or `--exclude` as for `check` (below), prints its diagnostics, and reads what warrant-lint found out about each crate (who calls whom) from files it writes beside cargo's output in `target/`; nothing is committed. A crate last checked by another version of the lint is checked again. A crate cargo never got to (because one it depends on failed) is named in a warning, since its callers are missing. `cargo warrant facts` prints that call graph by path, for debugging. Calls in tests and examples, and callers outside the workspace, are not seen. What can fail without building fails first: a bad revision, a base whose snapshot files can't be read, a working tree with no snapshot directory, or packages that match nothing are reported in seconds, before `cargo dylint` runs.
+
+## Risk map
+
+`cargo warrant diff` says what a change did to the claims; `cargo warrant risk` (M3a, #61, provisional) says what the claims rest on today. For each claim item in a revision's committed snapshot, it gives the warrant: what backs it, and lists every one that is not a proof.
+
+```sh
+cargo warrant risk          # the working tree
+cargo warrant risk main     # a revision
+```
+
+A warrant belongs to each **claim item**, not to a line: the effects bound (`pure`, `effects(db_read, fs)`, or `no effects` for `deterministic` or `idempotent` alone), and each property besides `pure` (`deterministic`; `idempotent`, unless `pure` or `deterministic` on the same line implies it). So `db::set_price = assert(idempotent), effects(db_write)` has two items: its bound, which the lint checked, and `idempotent`, which nothing did. Each item gets one level, the weakest that applies:
+
+- **silenced**: the lint found something against the item and the build passed anyway: a lint in the line's `allow(...)`, `expect(...)` or `warn(...)` reaches it (`warrant_effects` reaches the bound and `deterministic`; `warrant_unverified` the bound and every property the line checks; `warrant_unknown_callee` the bound; `warrant_idempotent` and `warrant_deterministic` their property; any other lint every item).
+- **asserted**, with the reason: `assert(...)`, a property nothing checks; `table`, a line whose claims are a `dylint.toml` entry's, which nothing checks against the body; or configuration, below.
+- **conditional**: a line marked `apart from`, proven but for what its callers pass (a caller with claims is checked where it passes a callback or a stream; one without is not).
+- **proven**: the lint checked the body against it, by the function's own `#[warrant]` or a default. Proof is modular, as the check is: an item is proven against what its callees *claim*, so `reprice` is proven though the `set_price` it calls only asserts `idempotent`; the assertion is listed once, where it is made.
+
+Entries of the project's `dylint.toml` that no line carries (entries for dependencies or std paths, a key that gives no `table` line, a default for a crate with no snapshot file) are listed too, by the crate their key names: **asserted by configuration**, or **silenced by configuration** for a `[warrant_lint.claims]` entry that claims more than warrant-lint's built-in table has for its key (`deterministic` on `HashMap::values`, `may_panic` taken off an implicit panic), which overrules something Warrant decided, as `diff` voids it. The lint itself, and its built-in table for the standard library, are the trusted base: stated once in the header, not listed. The header also says which implicit panics `implicit_panics` charges, since that is what `pure`, or a bound without `may_panic`, rules out. On `fixtures/shop` (abridged):
+
+```text
+trusted, not listed: warrant-lint, and its built-in claims table for the standard library
+assumed: the snapshot files are what warrant-lint computes, from a run that passed (`cargo warrant check`)
+implicit panics: none charged (`implicit_panics` unset): `pure`, or an effects bound without `may_panic`, rules out explicit panics only
+
+110 claim items on 74 lines in 3 files: 85 proven, 25 not
+  silenced: 11
+  silenced by configuration: 0 entries
+  asserted, `assert(...)`: 2
+  asserted, `table`: 2
+  asserted by configuration: 1 entry
+  conditional: 10
+by file:
+  app (bin): 41 claim items on 32 lines: 32 proven, 9 not
+  sim (lib): 24 claim items on 13 lines: 13 proven, 11 not
+  store (lib): 45 claim items on 29 lines: 40 proven, 5 not
+
+silenced: the lint found something against the item, and the build passed
+  app (bin)
+    quote_with_tax = effects(db_read)  # warn(warrant_unknown_callee)
+      effects(db_read): warn(warrant_unknown_callee)
+    taxed_note = pure  # expect(warrant_effects, warrant_unverified)
+      pure: expect(warrant_effects, warrant_unverified)
+  sim (lib)
+    sway_all = deterministic, pure  # default `sim`, expect(warrant_deterministic)
+      deterministic: expect(warrant_deterministic)
+
+asserted, `assert(...)`: nothing checks the body for the property
+  store (lib)
+    db::set_price = assert(idempotent), effects(db_write)
+      idempotent: assert(idempotent)
+
+asserted, `table`: the claims are a dylint.toml entry's, and nothing checks the body against them
+  store (lib)
+    legacy::sku = effects(db_read)  # table
+      effects(db_read): "store::legacy::*" = "effects(db_read)"
+
+asserted by configuration: dylint.toml entries no line carries, which nothing checks
+  smi
+    [warrant_lint.default] "smi" = "deterministic, pure": no snapshot file for `smi`
+
+conditional: proven apart from what callers pass; callers with claims are checked at the call, callers without are not
+  store (lib)
+    pricing::each_line_price = deterministic, pure  # apart from `f`
+      deterministic: apart from `f`
+      pure: apart from `f`
+```
+
+The full report is `cargo-warrant/tests/shop_risk.txt`. Sections go from the weakest reason to the strongest, a section with nothing in it is left out (its count stays in the header), and within one, crate files by name and lines as the file has them, each with its items that are not proven and their causes. A line whose items have different levels is listed in each section, with the items of that one.
+
+Like `diff`, it reads the snapshot directory that revision's `dylint.toml` names (`--dir` overrides it) and builds nothing, so it runs in a stable-only job in the time `git` takes. It assumes the files are what the lint computes from a passing run, which is `cargo warrant check`'s job: on the shop, whose `app` fails the lint on purpose, `receipt::receipt_total = pure` counts as proven though the lint reports it. A file older than v8 has no `warn` marks and one older than v7 no `table` lines, and a note says what the map can't see. It reports and does not gate: the exit status is 0 whenever the map is made, and 2 when it can't be (a bad revision, a file it can't read, an entry the lint would reject). Gating on a warrant that got weaker is `cargo warrant diff --fail-on weakened`'s job. `--format markdown` prints the same map as Markdown, for a job summary: a summary line, the counts as tables, then the sections, with paths, claims and entries as code spans.
 
 ## Checking in CI
 
@@ -720,10 +790,10 @@ The report stops at 60,000 characters, so it fits a comment (65,536) with the ma
 
 | Crate | Purpose | Toolchain |
 |---|---|---|
-| `warrant-core` | claim vocabulary and grammar, the marker format, claims tables, the snapshot format, the contract diff and `check`'s join | stable |
+| `warrant-core` | claim vocabulary and grammar, the marker format, claims tables, the snapshot format, the contract diff, the risk map and `check`'s join | stable |
 | `warrant-macros` | the `#[warrant(...)]` attribute | stable |
 | `warrant-lint` | the [Dylint](https://github.com/trailofbits/dylint) library that checks claims | pinned nightly |
-| `cargo-warrant` | the command line, `cargo warrant diff` and `cargo warrant check` (`check` and `--consumers` run `cargo dylint`) | stable |
+| `cargo-warrant` | the command line, `cargo warrant diff`, `cargo warrant risk` and `cargo warrant check` (`check` and `--consumers` run `cargo dylint`) | stable |
 
 ## Development
 
@@ -736,13 +806,13 @@ cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
 cd warrant-lint && cargo test
 ```
 
-`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status; it needs `git`. `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with the lint: it checks `cargo warrant facts` on `fixtures/shop/` against `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new one in place, to review with `git diff`), `cargo warrant diff --consumers` on a voiding change to a temporary copy of the shop, `cargo warrant check` on the shop and on a copy with impls in `store` that do more than their entries, used from `app`, with stale snapshot files, and with a type error and then a failing build script in `app` (where `cargo dylint`'s error block is dropped, then kept, and its command file removed), and `cargo warrant check --since` on a copy in a git repository with a crate that has no claims.
+`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status, and `cargo-warrant/tests/risk.rs` does the same for `cargo warrant risk` and checks the risk map of `fixtures/shop/` against `cargo-warrant/tests/shop_risk.txt` (on a difference it writes the new one in place, to review with `git diff`); they need `git`. `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with the lint: it checks `cargo warrant facts` on `fixtures/shop/` against `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new one in place, to review with `git diff`), `cargo warrant diff --consumers` on a voiding change to a temporary copy of the shop, `cargo warrant check` on the shop and on a copy with impls in `store` that do more than their entries, used from `app`, with stale snapshot files, and with a type error and then a failing build script in `app` (where `cargo dylint`'s error block is dropped, then kept, and its command file removed), and `cargo warrant check --since` on a copy in a git repository with a crate that has no claims.
 
 ## Roadmap
 
 1. **Effects within one crate** (done)
 2. **Contract diff** between two git revisions: which warrants are voided, which consumers are affected (done: [`cargo warrant diff`](#contract-diff), with [`--consumers`](#who-a-voided-claim-affects), and [`cargo warrant check`](#checking-in-ci))
-3. **Warrant metadata**: proven / tested / monitored / asserted per claim, and the risk map of unwarranted claims (in progress: [design](docs/DESIGN.md#milestone-3-warrant-metadata-design))
+3. **Warrant metadata**: proven / tested / monitored / asserted per claim, and the risk map of unwarranted claims (in progress: [`cargo warrant risk`](#risk-map); [design](docs/DESIGN.md#milestone-3-warrant-metadata-design))
 4. Claims that survive serialization, with runtime validators at trust boundaries
 5. Agents open the follow-up PRs on affected consumers
 

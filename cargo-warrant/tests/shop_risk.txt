@@ -1,0 +1,77 @@
+trusted, not listed: warrant-lint, and its built-in claims table for the standard library
+assumed: the snapshot files are what warrant-lint computes, from a run that passed (`cargo warrant check`)
+implicit panics: none charged (`implicit_panics` unset): `pure`, or an effects bound without `may_panic`, rules out explicit panics only
+
+110 claim items on 74 lines in 3 files: 85 proven, 25 not
+  silenced: 11
+  silenced by configuration: 0 entries
+  asserted, `assert(...)`: 2
+  asserted, `table`: 2
+  asserted by configuration: 1 entry
+  conditional: 10
+by file:
+  app (bin): 41 claim items on 32 lines: 32 proven, 9 not
+  sim (lib): 24 claim items on 13 lines: 13 proven, 11 not
+  store (lib): 45 claim items on 29 lines: 40 proven, 5 not
+
+silenced: the lint found something against the item, and the build passed
+  app (bin)
+    <game::Wind as sim::Rule>::apply = deterministic, pure  # expect(warrant_effects)
+      deterministic: expect(warrant_effects)
+      pure: expect(warrant_effects)
+    <mailer::Beeper as store::orders::Notifier>::notify = effects(network)  # allow(warrant_effects)
+      effects(network): allow(warrant_effects)
+    <mailer::Buzzer as store::orders::Notifier>::notify = effects(network)  # warn(warrant_effects)
+      effects(network): warn(warrant_effects)
+    <mailer::Pager as store::orders::Notifier>::notify = effects(console, network)  # allow(warrant_effects)
+      effects(console, network): allow(warrant_effects)
+    quote_with_tax = effects(db_read)  # warn(warrant_unknown_callee)
+      effects(db_read): warn(warrant_unknown_callee)
+    replay = effects(db_read)  # allow(warrant_effects)
+      effects(db_read): allow(warrant_effects)
+    taxed_note = pure  # expect(warrant_effects, warrant_unverified)
+      pure: expect(warrant_effects, warrant_unverified)
+  sim (lib)
+    sway_all = deterministic, pure  # default `sim`, expect(warrant_deterministic)
+      deterministic: expect(warrant_deterministic)
+    tick = deterministic, pure  # default `sim`, allow(warrant_effects)
+      deterministic: allow(warrant_effects)
+      pure: allow(warrant_effects)
+
+asserted, `assert(...)`: nothing checks the body for the property
+  store (lib)
+    db::export_prices = assert(idempotent), effects(fs)
+      idempotent: assert(idempotent)
+    db::set_price = assert(idempotent), effects(db_write)
+      idempotent: assert(idempotent)
+
+asserted, `table`: the claims are a dylint.toml entry's, and nothing checks the body against them
+  app (bin)
+    receipt::Heading::label = pure  # table
+      pure: "app::receipt::Heading::label" = "pure"
+  store (lib)
+    legacy::sku = effects(db_read)  # table
+      effects(db_read): "store::legacy::*" = "effects(db_read)"
+
+asserted by configuration: dylint.toml entries no line carries, which nothing checks
+  smi
+    [warrant_lint.default] "smi" = "deterministic, pure": no snapshot file for `smi`
+
+conditional: proven apart from what callers pass; callers with claims are checked at the call, callers without are not
+  sim (lib)
+    apply_with = deterministic, pure  # default `sim`, apart from `rule`, `settle`
+      deterministic: apart from `rule`, `settle`
+      pure: apart from `rule`, `settle`
+    read_boxed = deterministic, pure  # default `sim`, apart from `input`
+      deterministic: apart from `input`
+      pure: apart from `input`
+    read_byte = deterministic, pure  # default `sim`, apart from `r`
+      deterministic: apart from `r`
+      pure: apart from `r`
+    read_pos = deterministic, pure  # default `sim`, apart from `source`
+      deterministic: apart from `source`
+      pure: apart from `source`
+  store (lib)
+    pricing::each_line_price = deterministic, pure  # apart from `f`
+      deterministic: apart from `f`
+      pure: apart from `f`
