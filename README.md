@@ -486,6 +486,37 @@ The selection is resolved with `cargo tree` before anything is built, so one tha
 
 Exit status: 0 when nothing is found, 1 when something is, 2 when the check could not be made. Not seen: dependencies outside the workspace (their impls stay vouched for by the entry), tests and examples, and what the lint itself does not see (calls inside std through `dyn`, values dropped inside std, `dyn` made in code with no claims); [docs/DESIGN.md](docs/DESIGN.md) (*As built: M2c*) has the list.
 
+### Checking what changed
+
+`--since <base>` (#59, provisional) chooses the packages for you, from a git revision. Run on a pull request against its base, it checks every member with claims, every member with a file changed between `<base>` and the working tree (uncommitted and untracked files count), and the members those depend on; the others are skipped and listed:
+
+```sh
+cargo warrant check --since origin/main           # or: --since origin/main -- <dylint args>
+```
+
+```text
+note: since `origin/main`: checking a (has claims), b (changed) and the members they depend on
+note: not checked (not selected): client (bin)
+
+check passed
+```
+
+"With claims" is meant widely, because an unclaimed crate is only safe to skip if nothing in it is checked against a claim: a member is checked if it has a snapshot file, a key in `dylint.toml` names it, any of its `.rs` files or manifests mentions `warrant`, it brings in code from elsewhere (`include!`, `#[path]`, a symbolic link), it depends on a package outside the workspace that uses Warrant, or it may implement a trait with claims from a member it depends on (it names the trait, or uses that member's macros), since such an impl is held to the trait's claims even in a crate with none of its own. A note gives each member's first reason, such as ``client (may implement `sim::Rule`)``. A change to `dylint.toml`, `Cargo.lock`, the root `Cargo.toml`, the toolchain file or `.cargo/` checks the whole workspace, and the note says why. It can't be combined with `-p` or `--exclude`. A skipped crate's warnings are not shown, so if your build denies warnings it may still fail a full check. The argument that skipping is sound, and what it does not cover, is in [docs/DESIGN.md](docs/DESIGN.md) (*Checking part of a workspace since a revision*). In CI the base must be fetched (`actions/checkout` with `fetch-depth: 0`); run the whole check on `main`.
+
+To make the check itself faster, cache what Dylint builds. Under cargo's target directory (`target/`, or wherever `CARGO_TARGET_DIR` points), Dylint checks your workspace in `dylint/target/<toolchain>` (with the lint's pinned nightly, so nothing there is shared with your stable build) and builds the lint in `dylint/libraries/<toolchain>`; its driver is in `~/.dylint_drivers/<toolchain>` (or `DYLINT_DRIVER_PATH`), and a lint named with `--git` is cloned under `$CARGO_HOME/git/checkouts`. Cache `target/dylint` and `~/.dylint_drivers` together, keyed on what decides them:
+
+```yaml
+- uses: actions/cache@v4
+  with:
+    path: |
+      ~/.dylint_drivers
+      target/dylint
+    key: dylint-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dylint.toml') }}
+    restore-keys: dylint-${{ runner.os }}-
+```
+
+A restored cache is safe to use: cargo rechecks a workspace crate whose sources are newer than its output (a fresh checkout's are), and the facts warrant-lint writes beside each crate's output are rewritten with it or rechecked when they come from another version of the lint.
+
 ## Layout
 
 | Crate | Purpose | Toolchain |
@@ -506,7 +537,7 @@ cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
 cd warrant-lint && cargo test
 ```
 
-`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status; it needs `git`. `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with the lint: it checks `cargo warrant facts` on `fixtures/shop/` against `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new one in place, to review with `git diff`), `cargo warrant diff --consumers` on a voiding change to a temporary copy of the shop, and `cargo warrant check` on the shop and on a copy with impls in `store` that do more than their entries, used from `app`, and with stale snapshot files.
+`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status; it needs `git`. `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with the lint: it checks `cargo warrant facts` on `fixtures/shop/` against `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new one in place, to review with `git diff`), `cargo warrant diff --consumers` on a voiding change to a temporary copy of the shop, `cargo warrant check` on the shop and on a copy with impls in `store` that do more than their entries, used from `app`, and with stale snapshot files, and `cargo warrant check --since` on a copy in a git repository with a crate that has no claims.
 
 ## Roadmap
 

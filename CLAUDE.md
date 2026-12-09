@@ -25,7 +25,10 @@ being asked.
   `target/` (`warrant-core/src/facts.rs` is the format, `consumers.rs` the
   join); `check` (M2c) runs `cargo dylint` the same way and reports the
   lint's errors, the cross-crate join of the facts' `exceeds` and `vouched`
-  records (`warrant-core/src/check.rs`) and stale snapshot files. Stable, no
+  records (`warrant-core/src/check.rs`) and stale snapshot files; with
+  `--since <base>` (#59) it checks only the members that changed or may
+  hold claims, and what they depend on (`warrant-core/src/since.rs` is the
+  selection, `cargo-warrant/src/since.rs` reads its inputs). Stable, no
   rustc dependency, a member of the root workspace; the parsing, diff and
   join logic it calls live in `warrant-core`.
 - `warrant-lint/`: the Dylint library. Its own workspace, on the nightly pinned
@@ -62,9 +65,11 @@ being asked.
   the lint: `cargo warrant facts` on the shop must print
   `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new dump
   in place, to review and commit the same way), `diff --consumers` runs on
-  a voiding change to a temporary copy of the shop, and `check` runs on the
+  a voiding change to a temporary copy of the shop, `check` runs on the
   shop and on a temporary copy with impls in `store` that do more than their
-  table entries and stale snapshot files, never changing the fixture itself.
+  table entries and stale snapshot files, and `check --since` on a copy in a
+  git repository with an unclaimed `viewer` crate added, never changing the
+  fixture itself.
 
 ## Commands
 
