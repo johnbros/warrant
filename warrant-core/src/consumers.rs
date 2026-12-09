@@ -181,10 +181,15 @@ impl Graph {
                 .as_ref()
                 .map_or_else(|| "unknown".to_owned(), |claims| format!("`{claims}`"));
             let mut line = format!(
-                "exceeds {} of {} = {}, treated as {treated}",
+                "exceeds {} of {} = {}, treated as {treated}{}",
                 name(&exceeds.impl_fn),
                 exceeds.trait_fn,
-                exceeds.entry
+                exceeds.entry,
+                if exceeds.may.is_some() {
+                    ", may do more"
+                } else {
+                    ""
+                }
             );
             for does in &exceeds.does {
                 line.push_str(&format!("; it {does}"));
@@ -1137,7 +1142,11 @@ sim (lib)
     fn dump_and_stale_snapshots() {
         let mut store = unit(
             "store.lib",
-            &[(1, "quote", "effects(db_read)"), (2, "helper", "")],
+            &[
+                (1, "quote", "effects(db_read)"),
+                (2, "helper", ""),
+                (4, "<Hook as std::ops::Drop>::drop", ""),
+            ],
             &[],
             &[(1, 2)],
         );
@@ -1147,8 +1156,18 @@ sim (lib)
             trait_fn: "std::iter::Iterator::next".to_owned(),
             entry: Claims::parse("pure, deterministic").unwrap(),
             treated: None,
+            may: None,
             entry_note: "the table".to_owned(),
             does: vec!["calls `now`, which has effect `clock`".to_owned()],
+        });
+        store.exceeds.push(crate::facts::Exceeds {
+            impl_fn: DefHash(4),
+            trait_fn: "std::ops::Drop::drop".to_owned(),
+            entry: Claims::parse("pure, deterministic").unwrap(),
+            treated: None,
+            may: Some("`ext::f`".to_owned()),
+            entry_note: "the table".to_owned(),
+            does: vec!["calls `ext::f`, whose effects are unknown".to_owned()],
         });
         let mut app = unit(
             "app.bin",
@@ -1177,9 +1196,11 @@ app (bin)
   vouched main (declared: pure) -> helper in store, taken as deterministic, pure: calls `<store::Y as std::iter::Iterator>::next`
   snapshot: none
 store (lib)
+  fn <Hook as std::ops::Drop>::drop
   fn helper
   fn quote = effects(db_read)
   call quote -> helper
+  exceeds <Hook as std::ops::Drop>::drop of std::ops::Drop::drop = deterministic, pure, treated as unknown, may do more; it calls `ext::f`, whose effects are unknown
   exceeds helper of std::iter::Iterator::next = deterministic, pure, treated as unknown; it calls `now`, which has effect `clock`
   snapshot: 2 lines
 "
