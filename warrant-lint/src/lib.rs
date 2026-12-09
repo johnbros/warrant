@@ -2434,8 +2434,18 @@ impl Warrant {
                         .lookup_method(Some(&key), Some(&bound.name))
                     {
                         Some(typed) if typed.typed => {
+                            // A documented panic is one the generic code
+                            // would trigger, and std's keeps the trait's
+                            // contract; an implicit one (#57: overflow, an
+                            // index out of range) depends on the values the
+                            // caller hands over, so it is charged here.
+                            let implicit = typed
+                                .entries
+                                .iter()
+                                .any(|entry| entry.source == Origin::ImplicitPanics);
                             let mut claims = typed.claims.into_owned();
-                            if !table_claims.effects.contains(&Effect::MayPanic)
+                            if !implicit
+                                && !table_claims.effects.contains(&Effect::MayPanic)
                                 && claims.effects.remove(&Effect::MayPanic)
                                 && claims.effects.is_empty()
                             {
@@ -6846,6 +6856,13 @@ mod tests {
         // Anonymous constants in bodies and derived impls (#24).
         Test::example(NAME, "consts_pass")
             .dylint_toml(include_str!("../ui/consts_pass.dylint.toml"))
+            .run();
+        // The standard library's implicit panics, charged (#57).
+        Test::example(NAME, "implicit_pass")
+            .dylint_toml(include_str!("../ui/implicit_pass.dylint.toml"))
+            .run();
+        Test::example(NAME, "implicit_fail")
+            .dylint_toml(include_str!("../ui/implicit_fail.dylint.toml"))
             .run();
     }
 }

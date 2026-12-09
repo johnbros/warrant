@@ -1,0 +1,5 @@
+# Passed to the `implicit_fail` UI test as the workspace's `dylint.toml`.
+
+[warrant_lint]
+# Charge the standard library's implicit panics (#57).
+implicit_panics = "charge"

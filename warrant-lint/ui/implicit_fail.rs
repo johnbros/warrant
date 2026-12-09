@@ -1,0 +1,136 @@
+// Implicit panics in the standard library, charged (#57): run with
+// `implicit_fail.dylint.toml`, which says `implicit_panics = "charge"`. Each
+// call here can panic on some argument (overflow, division by zero, an index
+// out of range, a missing key), and none is `may_panic` in the built-in table
+// without the setting. With it, each breaks a claim without `may_panic`.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::num::Wrapping;
+use std::ops::{Add, Shl};
+use std::time::{Duration, Instant};
+
+use warrant_macros::warrant;
+
+// Integer methods that overflow: `pow` and `abs` (with overflow checks on),
+// `next_power_of_two`, and `strict_*`, which panic in every build.
+#[warrant(pure)]
+fn overflows(x: i32, y: i64, n: u32) -> i64 {
+    let a = x.pow(3);
+    let b = y.abs();
+    let c = n.next_power_of_two();
+    let d = x.strict_add(1);
+    i64::from(a) + b + i64::from(c) + i64::from(d)
+}
+
+// Division by zero, through every family that divides: `wrapping_div` and
+// `saturating_div` panic on a zero divisor too.
+#[warrant(pure, deterministic)]
+fn divides(a: i64, b: i64) -> i64 {
+    a.div_euclid(b) + a.rem_euclid(b) + a.wrapping_div(b) + a.saturating_div(b)
+}
+
+// Operators called as methods: a shift by the width or more, an overflow.
+#[warrant(pure)]
+fn shifts(x: u32, n: u32) -> u32 {
+    x.shl(n)
+}
+
+#[warrant(pure)]
+fn adds(a: i32, b: i32) -> i32 {
+    a.add(b)
+}
+
+// Generic code: `add` keeps to `Add::add`'s entry, `pure`; the impl it is
+// given here, `i32`'s, overflows, and is charged where it is given (#16's
+// rule 4).
+#[warrant(pure, deterministic)]
+fn add<T: Add<Output = T>>(a: T, b: T) -> T {
+    a + b
+}
+
+#[warrant(pure)]
+fn adds_generic(a: i32, b: i32) -> i32 {
+    add(a, b)
+}
+
+// So are `sum` and `product` on integers, which overflow in the
+// `Sum`/`Product` impls std's generic code reaches.
+#[warrant(pure, deterministic)]
+fn totals(xs: &[u8]) -> u8 {
+    xs.iter().sum::<u8>() + xs.iter().copied().product::<u8>()
+}
+
+// Indexing std's containers: out of range, off a `char` boundary, a missing
+// key.
+#[warrant(pure)]
+fn indexes(
+    v: &mut Vec<u8>,
+    s: &[u8],
+    a: [u8; 4],
+    text: &str,
+    deque: &VecDeque<u8>,
+    map: &HashMap<u8, u8>,
+    tree: &BTreeMap<u8, u8>,
+    i: usize,
+) -> usize {
+    v[i] = deque[i];
+    let rest = &s[1..];
+    let tail = &a[2..];
+    let head = &text[..i];
+    usize::from(v[i] + map[&0] + tree[&1]) + rest.len() + tail.len() + head.len()
+}
+
+// `Wrapping` wraps on overflow, but still divides by zero.
+#[warrant(pure)]
+fn wrapping(a: Wrapping<u32>, b: Wrapping<u32>) -> Wrapping<u32> {
+    a / b
+}
+
+// `Duration` arithmetic panics on overflow in every build, and so does an
+// `Instant` moved past what the clock can represent.
+#[warrant(pure)]
+fn durations(d: Duration, all: &[Duration], start: Instant, minutes: u64) -> Instant {
+    let total: Duration = all.iter().sum();
+    start + (d * 2 + total + Duration::from_mins(minutes))
+}
+
+// `(start..)` steps past its type's maximum: called directly, or by `Zip`'s
+// `next` in the loop.
+#[warrant(pure)]
+fn counts_from(items: &[char], start: u8) -> usize {
+    let mut n = 0;
+    for (i, _) in (start..).zip(items) {
+        n += usize::from(i);
+    }
+    let mut from = start..;
+    n + usize::from(from.next().unwrap_or_default())
+}
+
+// `deterministic` alone allows no effects either.
+#[warrant(deterministic)]
+fn deterministic_power(x: u64) -> u64 {
+    x.pow(2)
+}
+
+fn main() {
+    let _ = overflows(1, 2, 3);
+    let _ = divides(1, 2);
+    let _ = shifts(1, 2);
+    let _ = adds(1, 2);
+    let _ = adds_generic(1, 2);
+    let _ = totals(&[1, 2]);
+    let _ = indexes(
+        &mut vec![1, 2],
+        &[1, 2],
+        [1, 2, 3, 4],
+        "ab",
+        &VecDeque::from([1, 2]),
+        &HashMap::new(),
+        &BTreeMap::new(),
+        0,
+    );
+    let _ = wrapping(Wrapping(1), Wrapping(2));
+    let _ = durations(Duration::ZERO, &[], Instant::now(), 1);
+    let _ = counts_from(&['a'], 0);
+    let _ = deterministic_power(2);
+}
