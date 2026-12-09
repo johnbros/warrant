@@ -5,8 +5,9 @@
 //! M2b, #49); `cargo warrant check` on the fixture, and on a temporary copy
 //! with impls in `store` that do more than the table's entries, used from
 //! functions with claims in `app`, and with a stale snapshot (M2c, #50);
-//! and `check` on part of a temporary copy, selected with `-p` and
-//! `--exclude` (#53).
+//! `check` on part of a temporary copy, selected with `-p` and
+//! `--exclude` (#53); and `check --since` on a copy in a repository with a
+//! crate that has no claims (#59).
 //!
 //! These live with the lint rather than with `cargo-warrant` because they
 //! need `cargo-dylint` (and `dylint-link`) on `PATH`, as `tests/shop.rs`
@@ -751,6 +752,158 @@ fn check_part_of_the_shop() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stdout(&output), WITH_DEPENDENCIES, "\n{stderr}");
     assert_eq!(output.status.code(), Some(1));
+}
+
+/// Added to a copy of the shop: a crate like a game's client, which uses
+/// `sim` and has no claims, so nothing checks it unless it changes.
+const VIEWER: &str = "\
+//! Draws the game: no claims of its own, and nothing with claims uses it.
+
+/// Where to draw a position, one frame on.
+pub fn frame(pos: sim::Pos) -> sim::Pos {
+    sim::step(pos, 1)
+}
+";
+
+/// `VIEWER` once it implements `sim::Rule`, whose default claims (`pure,
+/// deterministic`) its unannotated impl is held to, and breaks: a body the
+/// lint checks in a crate with no claims of its own.
+const VIEWER_RULE: &str = "\
+//! Draws the game: no claims of its own, and nothing with claims uses it.
+
+/// Where to draw a position, one frame on.
+pub fn frame(pos: sim::Pos) -> sim::Pos {
+    sim::step(pos, 1)
+}
+
+/// Shows each move. VIOLATION: `sim::Rule::apply` is `pure, deterministic`.
+pub struct Shown;
+
+impl sim::Rule for Shown {
+    fn apply(&self, pos: sim::Pos) -> sim::Pos {
+        println!(\"{}\", pos.0);
+        pos
+    }
+}
+";
+
+/// What `check --since HEAD` says when only `sim` changed: `viewer` has no
+/// claims, nothing checked depends on it, and it is left out. `labels` is
+/// selected because its docs mention `warrant`.
+const SINCE_SIM: &str = "\
+note: since `HEAD`: checking app (has claims), labels (mentions `warrant`), sim (changed), store (has claims) and the members they depend on
+note: not checked (not selected): viewer (lib)
+
+error: `cargo dylint` reported 14 errors, printed above
+
+check failed: 1 error
+";
+
+/// `cargo warrant check --since` on a copy of the shop in a git repository
+/// (the workspace in a subdirectory of it), with `viewer` added (#59).
+#[test]
+fn check_since_a_revision() {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let repo = Path::new(env!("CARGO_TARGET_TMPDIR")).join("since");
+    if repo.exists() {
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+    let shop = repo.join("shop");
+    copy_shop(&shop);
+    edit(&shop.join("Cargo.toml"), |text| {
+        text.replace("\"labels\", \"sim\"]", "\"labels\", \"sim\", \"viewer\"]")
+    });
+    std::fs::create_dir_all(shop.join("viewer/src")).unwrap();
+    std::fs::write(
+        shop.join("viewer/Cargo.toml"),
+        "[package]\nname = \"viewer\"\nversion.workspace = true\nedition.workspace = true\n\
+         publish.workspace = true\n\n[dependencies]\nsim.workspace = true\n",
+    )
+    .unwrap();
+    std::fs::write(shop.join("viewer/src/lib.rs"), VIEWER).unwrap();
+    // The lockfile gains `viewer`, and nothing else changes in it.
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&shop)
+        .args(["update", "--quiet", "--offline", "--workspace"]);
+    scrub_env(&mut command);
+    assert!(command.status().unwrap().success());
+    std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "--quiet", "-m", "base"]);
+    let since = |what: &str| {
+        let output = warrant(&shop, &["check", "--since", "HEAD"], &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(1), "{what}\n{stderr}");
+        (stdout(&output), stderr)
+    };
+
+    // Only `sim` changed (an uncommitted edit counts): `viewer` is skipped
+    // and listed, and cargo never checks it.
+    let sim = shop.join("sim/src/render.rs");
+    edit(&sim, |text| format!("{text}\n// Changed.\n"));
+    let (report, stderr) = since("only sim");
+    assert_eq!(report, SINCE_SIM, "\n{stderr}");
+    assert!(stderr.contains("Checking sim v0.0.0"), "\n{stderr}");
+    assert!(!stderr.contains("Checking viewer"), "\n{stderr}");
+
+    // A change to `viewer` itself brings it back.
+    let viewer = shop.join("viewer/src/lib.rs");
+    edit(&viewer, |text| format!("{text}\n// Changed.\n"));
+    let (report, stderr) = since("viewer changed");
+    assert!(
+        report.starts_with(
+            "note: since `HEAD`: checking app (has claims), labels (mentions `warrant`), sim \
+             (changed), store (has claims), viewer (changed) and the members they depend \
+             on\n\nerror: `cargo dylint` reported 14 errors"
+        ),
+        "{report}\n{stderr}"
+    );
+    assert!(stderr.contains("Checking viewer v0.0.0"), "\n{stderr}");
+
+    // So does a change to the lint's configuration, which checks everything.
+    std::fs::write(&viewer, VIEWER).unwrap();
+    edit(&shop.join("dylint.toml"), |text| {
+        format!("{text}\n# Changed.\n")
+    });
+    let (report, _) = since("dylint.toml changed");
+    assert_eq!(
+        report,
+        "note: since `HEAD`: checking the whole workspace: `dylint.toml` changed\n\nerror: \
+         `cargo dylint` reported 14 errors, printed above\n\ncheck failed: 1 error\n"
+    );
+    std::fs::copy(fixture_dir().join("dylint.toml"), shop.join("dylint.toml")).unwrap();
+
+    // A `viewer` that implements `sim::Rule`, committed: when only `sim`
+    // changes, it may be held to the trait's claims, so it is checked, and
+    // its impl breaks them. Skipped, that error would be lost.
+    std::fs::write(&viewer, VIEWER_RULE).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "--quiet", "-m", "a rule in viewer"]);
+    edit(&sim, |text| format!("{text}\n// Changed again.\n"));
+    let (report, stderr) = since("viewer implements Rule");
+    assert_eq!(
+        report,
+        "note: since `HEAD`: checking app (has claims), labels (mentions `warrant`), sim \
+         (changed), store (has claims), viewer (may implement `sim::Rule`) and the members they \
+         depend on\n\nerror: `cargo dylint` reported 15 errors, printed above\n\ncheck failed: \
+         1 error\n",
+        "\n{stderr}"
+    );
+    assert!(
+        stderr.contains("`<Shown as sim::Rule>::apply`"),
+        "the impl's error is not reported:\n{stderr}"
+    );
+
+    // `-p` and `--since` do not mix.
+    let output = warrant(&shop, &["check", "--since", "HEAD"], &["-p", "sim"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("`--since` selects the packages"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// Copies the shop to `to`, with `warrant-macros` found from there.

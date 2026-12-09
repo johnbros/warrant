@@ -23,6 +23,7 @@
 //!   across the workspace: [`facts`].
 //! - What `cargo warrant check` reports from the facts: impls vouched for
 //!   beyond what they do, and a stale snapshot: [`check`].
+//! - Which members `cargo warrant check --since <base>` checks: [`since`].
 
 pub mod check;
 pub mod consumers;
@@ -30,6 +31,7 @@ mod defaults;
 pub mod diff;
 pub mod facts;
 mod grammar;
+pub mod since;
 mod snapshot;
 mod table;
 

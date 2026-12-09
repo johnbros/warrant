@@ -62,30 +62,34 @@ pub struct Collected {
 }
 
 /// What `cargo metadata` says about the workspace.
-struct Workspace {
+pub(crate) struct Workspace {
     /// Member package ids to members.
-    members: BTreeMap<String, Member>,
+    pub(crate) members: BTreeMap<String, Member>,
     /// `(crate, kind)` of every member's library and binary targets.
-    targets: BTreeSet<(String, String)>,
+    pub(crate) targets: BTreeSet<(String, String)>,
     /// The target directory; Dylint checks in `dylint/target/<toolchain>`
     /// under it.
-    target_dir: PathBuf,
+    pub(crate) target_dir: PathBuf,
 }
 
 /// A workspace member.
-struct Member {
-    name: String,
-    version: String,
+pub(crate) struct Member {
+    pub(crate) name: String,
+    pub(crate) version: String,
     /// The directory of its manifest.
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     /// `(crate, kind)` of its library and binary targets.
-    targets: Vec<(String, String)>,
+    pub(crate) targets: Vec<(String, String)>,
+    /// Whether its library is a proc-macro crate.
+    pub(crate) proc_macro: bool,
+    /// The root source file of each of its targets, of every kind.
+    pub(crate) sources: Vec<PathBuf>,
 }
 
 /// What the arguments given for `cargo dylint` say about which packages to
 /// check, as cargo reads them.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Packages {
+pub(crate) struct Packages {
     /// Packages named with `-p` or `--package`.
     named: bool,
     /// Packages left out with `--exclude`.
@@ -95,14 +99,14 @@ struct Packages {
     workspace: bool,
     /// For `cargo tree`, to resolve the same packages: the selection, the
     /// features, the target, and how to treat the lockfile and the network.
-    tree_args: Vec<String>,
+    pub(crate) tree_args: Vec<String>,
 }
 
 impl Packages {
     /// Reads `dylint_args`: `cargo dylint`'s own arguments (its `-p` and
     /// `--workspace` are passed on to `cargo check`), then, after a `--`
     /// among them, `cargo check`'s.
-    fn read(dylint_args: &[String]) -> Packages {
+    pub(crate) fn read(dylint_args: &[String]) -> Packages {
         let (dylint, check) = split(dylint_args);
         let mut packages = Packages::default();
         packages.scan(dylint, &[("-p", "--package")], &["--workspace"]);
@@ -174,7 +178,7 @@ impl Packages {
 
     /// Whether the arguments choose packages, so the run may leave part of
     /// the workspace out.
-    fn select(&self) -> bool {
+    pub(crate) fn select(&self) -> bool {
         self.named || self.excluded
     }
 
@@ -188,7 +192,7 @@ impl Packages {
 
 /// `dylint_args` split at the first `--`: `cargo dylint`'s own, and
 /// `cargo check`'s.
-fn split(dylint_args: &[String]) -> (&[String], &[String]) {
+pub(crate) fn split(dylint_args: &[String]) -> (&[String], &[String]) {
     match dylint_args.iter().position(|arg| arg == "--") {
         Some(index) => (&dylint_args[..index], &dylint_args[index + 1..]),
         None => (dylint_args, &[]),
@@ -305,7 +309,7 @@ fn collect_in(
 }
 
 impl Workspace {
-    fn read(root: &Path) -> Result<Workspace, String> {
+    pub(crate) fn read(root: &Path) -> Result<Workspace, String> {
         let output = cargo()
             .current_dir(root)
             .args([
@@ -356,6 +360,8 @@ impl Workspace {
                 version: version.to_owned(),
                 dir: dir.to_path_buf(),
                 targets: Vec::new(),
+                proc_macro: false,
+                sources: Vec::new(),
             };
             for target in package["targets"].as_array().ok_or_else(unreadable)? {
                 let kinds: Vec<&str> = target["kind"]
@@ -364,6 +370,10 @@ impl Workspace {
                     .iter()
                     .filter_map(Value::as_str)
                     .collect();
+                if let Some(source) = target["src_path"].as_str() {
+                    member.sources.push(PathBuf::from(source));
+                }
+                member.proc_macro |= kinds.contains(&"proc-macro");
                 let kind = if kinds.contains(&"bin") {
                     "bin"
                 } else if kinds.iter().any(|kind| is_library(kind)) {
@@ -444,10 +454,8 @@ impl Workspace {
         Ok(expected)
     }
 
-    /// The members in what `cargo tree --prefix depth --format {p}`
-    /// printed, by package id: those at depth 0 (selected), and those
-    /// deeper (depended on).
-    fn tree_members(&self, tree: &str) -> (BTreeSet<&str>, BTreeSet<&str>) {
+    /// How `cargo tree --format {p}` prints each member, to its package id.
+    pub(crate) fn printed(&self) -> BTreeMap<String, &str> {
         // A path package is printed `<name> v<version>[ (proc-macro)] (<dir>)`.
         let mut printed = BTreeMap::new();
         for (id, member) in &self.members {
@@ -458,6 +466,14 @@ impl Workspace {
                 id.as_str(),
             );
         }
+        printed
+    }
+
+    /// The members in what `cargo tree --prefix depth --format {p}`
+    /// printed, by package id: those at depth 0 (selected), and those
+    /// deeper (depended on).
+    fn tree_members(&self, tree: &str) -> (BTreeSet<&str>, BTreeSet<&str>) {
+        let printed = self.printed();
         let mut selected = BTreeSet::new();
         let mut dependencies = BTreeSet::new();
         for line in tree.lines() {
@@ -486,7 +502,7 @@ fn is_library(kind: &str) -> bool {
 }
 
 /// `cargo`, as the one that ran this command if it did.
-fn cargo() -> Command {
+pub(crate) fn cargo() -> Command {
     Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
@@ -783,6 +799,8 @@ mod tests {
             version: "0.1.0".to_owned(),
             dir: PathBuf::from(dir),
             targets: Vec::new(),
+            proc_macro: false,
+            sources: Vec::new(),
         };
         let workspace = Workspace {
             members: BTreeMap::from([

@@ -18,13 +18,16 @@
 //! table entry's word for another crate's impl that its own crate found
 //! does more (`warrant_core::check::vouched_beyond`), or if the committed
 //! claims snapshot is not what the lint computed
-//! (`warrant_core::check::freshness`), so it alone can gate CI.
+//! (`warrant_core::check::freshness`), so it alone can gate CI. With
+//! `--since <base>` (#59) it checks only the members that changed since
+//! `<base>` or could hold claims, and what they depend on ([`since`]).
 //!
 //! This binary only finds the root, reads the files, calls the diff or the
 //! check, prints and exits: 0 when nothing is voided (or found), 1 when
 //! something is, 2 when the diff or check could not be made.
 
 mod collect;
+mod since;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -35,7 +38,7 @@ use warrant_core::consumers::Graph;
 const USAGE: &str = "\
 Usage: cargo warrant diff [--dir <dir>] <base> [<head>]
        cargo warrant diff --consumers [--dir <dir>] <base> [-- <dylint args>...]
-       cargo warrant check [-- <dylint args>...]
+       cargo warrant check [--since <base>] [-- <dylint args>...]
        cargo warrant facts [-- <dylint args>...]
 
 `diff` compares the claims snapshots committed at git revision <base> with
@@ -65,6 +68,15 @@ computed, is missing, or belongs to no crate. The files are compared as they
 were before the run, which may rewrite them; those of targets the arguments
 left out are not compared, and named in the notes. It writes nothing itself.
 
+With `--since <base>`, `check` selects the packages itself: the members with
+files changed between git revision <base> and the working tree (or whose
+snapshot file changed), those that may hold claims (a snapshot file, a
+`dylint.toml` key naming them, `warrant` in their files, a trait with claims
+they may implement, macros that may write claims into them), and the members
+they depend on. The others are listed in notes as not selected. A change to
+`dylint.toml`, `Cargo.lock`, the root `Cargo.toml`, the toolchain file or
+`.cargo/` checks the whole workspace, and a note says why.
+
 `facts` checks the workspace the same way and prints the facts, joined, by
 path: a debugging aid.
 
@@ -73,6 +85,9 @@ Options:
                 root. By default, each side's `dylint.toml` names it
                 (`[warrant_lint] snapshot`).
   --consumers   List who each voided claim affects (see above).
+  --since <base>
+                For `check`: check what changed since <base> and what may hold
+                claims (see above).
   -h, --help    Print this help.
 
 Exit status: 0 when nothing is voided (for `check`, nothing found), 1 when
@@ -98,28 +113,30 @@ fn main() -> ExitCode {
     };
     let result = match &command {
         Subcommand::Diff(diff) => run(diff),
-        Subcommand::Check { dylint } => check(dylint).map(|(notes, found)| {
-            for note in &notes {
-                println!("note: {note}");
-            }
-            if !notes.is_empty() {
-                println!();
-            }
-            if found.is_empty() {
-                println!("check passed");
-                Exit::Code(ExitCode::SUCCESS)
-            } else {
-                for (index, diagnostic) in found.iter().enumerate() {
-                    if index > 0 {
-                        println!();
-                    }
-                    print!("{diagnostic}");
+        Subcommand::Check { dylint, since } => {
+            check(dylint, since.as_deref()).map(|(notes, found)| {
+                for note in &notes {
+                    println!("note: {note}");
                 }
-                let plural = if found.len() == 1 { "" } else { "s" };
-                println!("\ncheck failed: {} error{plural}", found.len());
-                Exit::Code(ExitCode::from(1))
-            }
-        }),
+                if !notes.is_empty() {
+                    println!();
+                }
+                if found.is_empty() {
+                    println!("check passed");
+                    Exit::Code(ExitCode::SUCCESS)
+                } else {
+                    for (index, diagnostic) in found.iter().enumerate() {
+                        if index > 0 {
+                            println!();
+                        }
+                        print!("{diagnostic}");
+                    }
+                    let plural = if found.len() == 1 { "" } else { "s" };
+                    println!("\ncheck failed: {} error{plural}", found.len());
+                    Exit::Code(ExitCode::from(1))
+                }
+            })
+        }
         Subcommand::Facts { dylint } => facts(dylint).map(|text| {
             print!("{text}");
             Exit::Code(ExitCode::SUCCESS)
@@ -149,9 +166,11 @@ enum Exit {
 #[derive(Debug, PartialEq, Eq)]
 enum Subcommand {
     Diff(Diff),
-    /// `cargo warrant check`, with what to pass to `cargo dylint`.
+    /// `cargo warrant check`, with what to pass to `cargo dylint`, and the
+    /// base revision of `--since`.
     Check {
         dylint: Vec<String>,
+        since: Option<String>,
     },
     /// `cargo warrant facts`, with what to pass to `cargo dylint`.
     Facts {
@@ -186,15 +205,29 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
         "-h" | "--help" | "help" => return Ok(None),
         "diff" => {}
         "check" | "facts" => {
-            if let Some(arg) = rest.first() {
+            let mut since = None;
+            let mut rest = rest.iter();
+            while let Some(arg) = rest.next() {
                 if arg == "-h" || arg == "--help" {
                     return Ok(None);
                 }
-                return Err(format!("unexpected argument `{arg}`"));
+                let value = if command == "check" && arg == "--since" {
+                    Some(rest.next().ok_or("`--since` needs a revision")?.clone())
+                } else if command == "check" {
+                    arg.strip_prefix("--since=").map(str::to_owned)
+                } else {
+                    None
+                };
+                let Some(value) = value else {
+                    return Err(format!("unexpected argument `{arg}`"));
+                };
+                if since.replace(value).is_some() {
+                    return Err("`--since` given twice".to_owned());
+                }
             }
             let dylint = dylint.unwrap_or_default();
             return Ok(Some(if command == "check" {
-                Subcommand::Check { dylint }
+                Subcommand::Check { dylint, since }
             } else {
                 Subcommand::Facts { dylint }
             }));
@@ -323,9 +356,24 @@ const NOT_SELECTED: &str = "not checked (not selected): ";
 /// `cargo warrant check`: the targets the arguments left out, as notes,
 /// and everything it finds, in order: the lint's errors (printed already,
 /// counted here), crates not checked, impls vouched for beyond what they
-/// do, and a stale snapshot.
-fn check(dylint: &[String]) -> Result<(Vec<String>, Vec<Diagnostic>), String> {
+/// do, and a stale snapshot. With `since`, the packages to check are
+/// chosen first ([`since::plan`]), and the first note says which and why.
+fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Diagnostic>), String> {
     let root = workspace_root()?;
+    let mut notes = Vec::new();
+    let planned;
+    let dylint = match since {
+        Some(base) => {
+            let Side::Revision { commit, .. } = Side::revision(&root, base)? else {
+                unreachable!("a revision");
+            };
+            let plan = since::plan(&root, base, &commit, dylint)?;
+            notes.push(plan.note);
+            planned = plan.dylint;
+            planned.as_slice()
+        }
+        None => dylint,
+    };
     // `None` if `dylint.toml` asks for no snapshot: nothing to compare.
     let dir = match Side::WorkingTree.configured_dir(&root) {
         Ok(dir) => Some(dir),
@@ -367,21 +415,17 @@ fn check(dylint: &[String]) -> Result<(Vec<String>, Vec<Diagnostic>), String> {
     // A target left out is listed, with its snapshot file if it has one:
     // that file is not compared, so not judged stale or an orphan.
     let file = |(name, kind): &(String, String)| format!("{name}.{kind}.claims");
-    let notes = collected
-        .unselected_targets
-        .iter()
-        .map(|target| {
-            let (name, kind) = target;
-            match &dir {
-                Some(dir) if before.iter().any(|(f, _)| *f == file(target)) => format!(
-                    "{NOT_SELECTED}{name} ({kind}); its claims snapshot `{dir}/{}` is not \
+    notes.extend(collected.unselected_targets.iter().map(|target| {
+        let (name, kind) = target;
+        match &dir {
+            Some(dir) if before.iter().any(|(f, _)| *f == file(target)) => format!(
+                "{NOT_SELECTED}{name} ({kind}); its claims snapshot `{dir}/{}` is not \
                      compared",
-                    file(target)
-                ),
-                _ => format!("{NOT_SELECTED}{name} ({kind})"),
-            }
-        })
-        .collect();
+                file(target)
+            ),
+            _ => format!("{NOT_SELECTED}{name} ({kind})"),
+        }
+    }));
     match &dir {
         Some(dir) => {
             let after = Side::WorkingTree.snapshot_files(&root, Some(dir))?.1;
@@ -725,18 +769,48 @@ mod tests {
         assert_eq!(parse(&["facts", "--help"]), Ok(None));
         assert_eq!(
             parse(&["check"]),
-            Ok(Some(Subcommand::Check { dylint: Vec::new() }))
+            Ok(Some(Subcommand::Check {
+                dylint: Vec::new(),
+                since: None
+            }))
         );
         assert_eq!(
             parse(&["check", "--", "--path", "lint"]),
             Ok(Some(Subcommand::Check {
-                dylint: strings(&["--path", "lint"])
+                dylint: strings(&["--path", "lint"]),
+                since: None
             }))
         );
         assert_eq!(
             parse(&["check", "HEAD"]),
             Err("unexpected argument `HEAD`".to_owned())
         );
+        for args in [
+            &["check", "--since", "main", "--", "--path", "lint"][..],
+            &["check", "--since=main", "--", "--path", "lint"][..],
+        ] {
+            assert_eq!(
+                parse(args),
+                Ok(Some(Subcommand::Check {
+                    dylint: strings(&["--path", "lint"]),
+                    since: Some("main".to_owned())
+                })),
+                "{args:?}"
+            );
+        }
+        for (args, error) in [
+            (&["check", "--since"][..], "`--since` needs a revision"),
+            (
+                &["check", "--since", "a", "--since=b"][..],
+                "`--since` given twice",
+            ),
+            (
+                &["facts", "--since", "a"][..],
+                "unexpected argument `--since`",
+            ),
+        ] {
+            assert_eq!(parse(args), Err(error.to_owned()), "{args:?}");
+        }
         for (args, error) in [
             (
                 &["diff", "--consumers", "main", "HEAD"][..],
