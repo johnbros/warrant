@@ -11,7 +11,9 @@
 //! and `[warrant_lint.default]` entries (#71), the claims entries against
 //! warrant-lint's built-in table, compiled in here from the lint's own
 //! files ([`builtin`]). With `--fail-on weakened`, a weakened warrant fails
-//! the diff as a voided one does.
+//! the diff as a voided one does. With `--format markdown` (#77) the report
+//! is printed as Markdown, for a pull request comment
+//! (`warrant_core::diff::Report::markdown`); errors are text either way.
 //!
 //! With `--consumers` (M2b, #49), the head must be the working tree: the
 //! workspace is checked with `cargo dylint`, whose diagnostics are printed,
@@ -44,9 +46,10 @@ use warrant_core::implicit::{self, ImplicitPanics};
 use warrant_core::{Defaults, Table};
 
 const USAGE: &str = "\
-Usage: cargo warrant diff [--dir <dir>] [--fail-on <class>] <base> [<head>]
-       cargo warrant diff --consumers [--dir <dir>] [--fail-on <class>] <base>
-                          [-- <dylint args>...]
+Usage: cargo warrant diff [--dir <dir>] [--fail-on <class>] [--format <format>]
+                          <base> [<head>]
+       cargo warrant diff --consumers [--dir <dir>] [--fail-on <class>]
+                          [--format <format>] <base> [-- <dylint args>...]
        cargo warrant check [--since <base>] [-- <dylint args>...]
        cargo warrant facts [-- <dylint args>...]
 
@@ -104,6 +107,11 @@ Options:
                 voided; `weakened` also when a warrant is weakened (a claim
                 asserted rather than checked, a `dylint.toml` entry added or
                 claiming more). Use `weakened` where agents write the code.
+  --format <format>
+                For `diff`: `text` (the default), or `markdown`, the same report
+                for a pull request comment: a summary line with the verdict,
+                then a section per class, cut short with a note past 60,000
+                characters. Errors are still text, on stderr.
   --since <base>
                 For `check`: check what changed since <base> and what may hold
                 claims (see above).
@@ -163,8 +171,11 @@ fn main() -> ExitCode {
         }),
     };
     match result {
-        Ok(Exit::Report(report, fail_on)) => {
-            print!("{report}");
+        Ok(Exit::Report(report, fail_on, format)) => {
+            match format {
+                Format::Text => print!("{report}"),
+                Format::Markdown => print!("{}", report.markdown(fail_on)),
+            }
             ExitCode::from(if report.reaches(fail_on) { 1 } else { 0 })
         }
         Ok(Exit::Code(code)) => code,
@@ -177,10 +188,19 @@ fn main() -> ExitCode {
 
 /// What a command ends with, short of an error.
 enum Exit {
-    /// A diff's report, printed, and the least severe class that fails it
-    /// (`--fail-on`).
-    Report(warrant_core::diff::Report, Class),
+    /// A diff's report, printed in the format asked for, and the least
+    /// severe class that fails it (`--fail-on`).
+    Report(warrant_core::diff::Report, Class, Format),
     Code(ExitCode),
+}
+
+/// How `diff` prints its report (`--format`, #77).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    /// The report's `Display`.
+    Text,
+    /// `Report::markdown`, for a pull request comment.
+    Markdown,
 }
 
 /// The command asked for.
@@ -213,6 +233,8 @@ struct Diff {
     /// The least severe class that fails the diff (exit 1):
     /// [`Class::Voided`], or [`Class::Weakened`] with `--fail-on weakened`.
     fail_on: Class,
+    /// How the report is printed.
+    format: Format,
 }
 
 /// The command the arguments (after `warrant`) ask for; `None` for help.
@@ -262,6 +284,7 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
     let mut dir = None;
     let mut consumers = false;
     let mut fail_on = None;
+    let mut format = None;
     let mut rest = rest.iter();
     while let Some(arg) = rest.next() {
         if arg == "--consumers" {
@@ -286,6 +309,26 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
             };
             if fail_on.replace(class).is_some() {
                 return Err("`--fail-on` given twice".to_owned());
+            }
+            continue;
+        }
+        let name = if arg == "--format" {
+            Some(rest.next().ok_or("`--format` needs a format")?.as_str())
+        } else {
+            arg.strip_prefix("--format=")
+        };
+        if let Some(name) = name {
+            let name = match name {
+                "text" => Format::Text,
+                "markdown" => Format::Markdown,
+                other => {
+                    return Err(format!(
+                        "`--format` must be `text` (the default) or `markdown`; found `{other}`"
+                    ));
+                }
+            };
+            if format.replace(name).is_some() {
+                return Err("`--format` given twice".to_owned());
             }
             continue;
         }
@@ -334,6 +377,7 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
         dir,
         consumers: consumers.then(|| dylint.unwrap_or_default()),
         fail_on: fail_on.unwrap_or(Class::Voided),
+        format: format.unwrap_or(Format::Text),
     })))
 }
 
@@ -403,7 +447,7 @@ fn run(command: &Diff) -> Result<Exit, String> {
         }
         report.add_consumers(&graph);
     }
-    Ok(Exit::Report(report, command.fail_on))
+    Ok(Exit::Report(report, command.fail_on, command.format))
 }
 
 /// How a note on a target the arguments left out starts.
@@ -930,6 +974,7 @@ mod tests {
             dir: dir.map(str::to_owned),
             consumers: None,
             fail_on: Class::Voided,
+            format: Format::Text,
         }))
     }
 
@@ -947,6 +992,7 @@ mod tests {
                 dir: None,
                 consumers: Some(Vec::new()),
                 fail_on: Class::Voided,
+                format: Format::Text,
             })))
         );
         assert_eq!(
@@ -967,6 +1013,7 @@ mod tests {
                 dir: None,
                 consumers: Some(strings(&["--path", "lint", "--", "-F", "x"])),
                 fail_on: Class::Voided,
+                format: Format::Text,
             })))
         );
         assert_eq!(
@@ -1114,6 +1161,50 @@ mod tests {
             parse(&["check", "--fail-on", "weakened"]),
             Err("unexpected argument `--fail-on`".to_owned())
         );
+    }
+
+    /// `--format` (#77): `text` by default, `markdown`, in each spelling,
+    /// with the other options; only for `diff`.
+    #[test]
+    fn format() {
+        let format = |args: &[&str]| match parse(args) {
+            Ok(Some(Subcommand::Diff(diff))) => diff.format,
+            other => panic!("{args:?}: {other:?}"),
+        };
+        assert_eq!(format(&["diff", "main"]), Format::Text);
+        assert_eq!(format(&["diff", "--format", "text", "main"]), Format::Text);
+        assert_eq!(
+            format(&["diff", "main", "--format", "markdown"]),
+            Format::Markdown
+        );
+        assert_eq!(
+            format(&[
+                "diff",
+                "--format=markdown",
+                "--fail-on",
+                "weakened",
+                "--consumers",
+                "main"
+            ]),
+            Format::Markdown
+        );
+        for (args, error) in [
+            (&["diff", "a", "--format"][..], "`--format` needs a format"),
+            (
+                &["diff", "a", "--format", "json"][..],
+                "`--format` must be `text` (the default) or `markdown`; found `json`",
+            ),
+            (
+                &["diff", "a", "--format=text", "--format=markdown"][..],
+                "`--format` given twice",
+            ),
+            (
+                &["check", "--format", "markdown"][..],
+                "unexpected argument `--format`",
+            ),
+        ] {
+            assert_eq!(parse(args), Err(error.to_owned()), "{args:?}");
+        }
     }
 
     /// The built-in tables compiled in from warrant-lint parse, and are the

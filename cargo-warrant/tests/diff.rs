@@ -844,3 +844,172 @@ app (bin)
         )
     );
 }
+
+/// `--format markdown` (#77): the same report as Markdown, for a pull
+/// request comment, byte for byte: the summary line first, then the
+/// sections by class, `dylint.toml`'s entries grouped before the crate
+/// files', generic paths in code spans, and the kept counts. The exit
+/// status follows `--fail-on` as the text's does, and an error is still
+/// text, on stderr.
+#[test]
+fn markdown_format() {
+    let repo = Repo::new("markdown_format");
+    let config = "[warrant_lint]\nsnapshot = \"warrant\"\n";
+    repo.write("ws/dylint.toml", config);
+    let generic = "<Vec<T> as store::Sink<'_>>::put_all = effects(db_write)\n";
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(8, "store", "lib") + generic + STORE),
+    );
+    repo.write(
+        "ws/warrant/sim.lib.claims",
+        &(header(8, "sim", "lib") + SIM),
+    );
+    repo.commit("base");
+
+    repo.write(
+        "ws/dylint.toml",
+        &format!(
+            "{config}\n[warrant_lint.claims]\n\
+             \"std::collections::HashMap::values\" = \"deterministic, pure\"\n"
+        ),
+    );
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(8, "store", "lib")
+            + &generic.replace("effects(db_write)", "effects(db_write, fs)")
+            + STORE_CHANGED),
+    );
+    let markdown = "\
+❌ **Warrant: 4 claims voided.** 1 warrant weakened, 1 function newly claimed, 3 functions kept \
+their claims.
+
+### Voided (4)
+
+**`dylint.toml`**
+
+- added: `[warrant_lint.claims] \"std::collections::HashMap::values\" = \"deterministic, pure\"`
+  - overrides the built-in table's \"std:\\:collections:\\:HashMap:\\:values\" = \"pure\"
+  - beyond the built-in entry: property added: deterministic
+
+**`store (lib)`**
+
+- `<Vec<T> as store::Sink<'_>>::put_all` = `effects(db_write)` → `effects(db_write, fs)`
+  - effect added: fs
+- `orders::Notifier::notify` = `effects(network)` → `effects(console, network)`, marked `trait`
+  - effect added: console (callers through the trait)
+- `pricing::quote` = `effects(db_read)` → `effects(db_read, network)`
+  - effect added: network
+
+### Warrant weakened (1)
+
+**`store (lib)`**
+
+- `db::set_price` = `idempotent, effects(db_write)` → `assert(idempotent), effects(db_write)`
+  - idempotent: checked -> asserted
+
+### Coverage (1)
+
+**`store (lib)`**
+
+- added: `cart::Cart::clear` = `pure`
+
+### Kept (3)
+
+Functions whose claims did not change, by crate: `sim (lib)` 2, `store (lib)` 1.
+";
+    for args in [
+        &["diff", "--format", "markdown", "HEAD"][..],
+        &["diff", "HEAD", "--format=markdown", "--fail-on", "weakened"][..],
+    ] {
+        assert_eq!(
+            repo.warrant("ws", args),
+            (markdown.to_owned(), String::new(), 1),
+            "{args:?}"
+        );
+    }
+    // `text` is the default.
+    let (text, _, status) = repo.warrant("ws", &["diff", "--format", "text", "HEAD"]);
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        (text, String::new(), status)
+    );
+
+    // Only the weakened warrant left: it passes by default, and fails
+    // under `--fail-on weakened`, as the summary says.
+    repo.write("ws/dylint.toml", config);
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(8, "store", "lib")
+            + generic
+            + &STORE.replace(
+                "db::set_price = idempotent,",
+                "db::set_price = assert(idempotent),",
+            )),
+    );
+    let weakened = |verdict: &str| {
+        format!(
+            "\
+{verdict} 6 functions kept their claims.
+
+### Warrant weakened (1)
+
+**`store (lib)`**
+
+- `db::set_price` = `idempotent, effects(db_write)` → `assert(idempotent), effects(db_write)`
+  - idempotent: checked -> asserted
+
+### Kept (6)
+
+Functions whose claims did not change, by crate: `sim (lib)` 2, `store (lib)` 4.
+"
+        )
+    };
+    assert_eq!(
+        repo.warrant("ws", &["diff", "--format", "markdown", "HEAD"]),
+        (
+            weakened("⚠️ **Warrant: no claims voided.** 1 warrant weakened,"),
+            String::new(),
+            0
+        )
+    );
+    assert_eq!(
+        repo.warrant(
+            "ws",
+            &[
+                "diff",
+                "--format",
+                "markdown",
+                "--fail-on",
+                "weakened",
+                "HEAD"
+            ]
+        ),
+        (
+            weakened(
+                "❌ **Warrant: no claims voided, but 1 warrant weakened, which fails \
+                 `--fail-on weakened`.**"
+            ),
+            String::new(),
+            1
+        )
+    );
+
+    // Errors are text, on stderr.
+    assert_eq!(
+        repo.warrant("ws", &["diff", "--format", "markdown", "nope"]),
+        (
+            String::new(),
+            "error: `nope` is not a revision of this repository\n".to_owned(),
+            2
+        )
+    );
+    let (out, err, status) = repo.warrant("ws", &["diff", "--format", "html", "HEAD"]);
+    assert_eq!((out.as_str(), status), ("", 2));
+    assert!(
+        err.starts_with(
+            "error: `--format` must be `text` (the default) or `markdown`; found `html`\n"
+        ),
+        "{err}"
+    );
+}

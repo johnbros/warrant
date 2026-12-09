@@ -42,6 +42,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
+use crate::diff::markdown::code;
 use crate::diff::{Affects, Change, Class, Report, What, sort_entries};
 use crate::facts::{DefHash, Facts};
 use crate::{Claims, Excess, Marks};
@@ -393,10 +394,80 @@ struct Consumer {
     /// How many calls away from the voided function it is.
     depth: usize,
     path: String,
-    /// ` = claims`, its marks, where they come from; empty if it has none.
-    claims: String,
-    /// What it calls on the way, ` (through ...)`, or empty.
-    through: String,
+    /// What it is checked against, if anything.
+    claims: Option<Claims>,
+    /// Its line's marks, if it has a line and they are not empty.
+    marks: Option<Marks>,
+    /// The trait method whose claims it is held to, when they are those.
+    held_to: Option<Name>,
+    /// What it calls on the way: `through` (or `calls`, naming the voided
+    /// function itself when an entry voids more than one), and the names;
+    /// `None` when it calls the voided function directly.
+    through: Option<(&'static str, Vec<Name>)>,
+}
+
+/// A function named in a consumer's line: its path, and its crate when
+/// that is not the consumer's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Name {
+    path: String,
+    crate_name: Option<String>,
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.crate_name {
+            Some(crate_name) => write!(f, "{} in {crate_name}", self.path),
+            None => f.write_str(&self.path),
+        }
+    }
+}
+
+impl fmt::Display for Consumer {
+    /// `kind: path = claims, held to ...  # marks  (through ...)`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.kind.name(), self.path)?;
+        if let Some(claims) = &self.claims {
+            write!(f, " = {claims}")?;
+        }
+        if let Some(trait_fn) = &self.held_to {
+            write!(f, ", held to {trait_fn}")?;
+        }
+        if let Some(marks) = &self.marks {
+            write!(f, "  # {marks}")?;
+        }
+        if let Some((word, names)) = &self.through {
+            let names: Vec<String> = names.iter().map(Name::to_string).collect();
+            write!(f, "  ({word} {})", names.join(" -> "))?;
+        }
+        Ok(())
+    }
+}
+
+impl Consumer {
+    /// The consumer as a Markdown list item's text, without its kind, which
+    /// it is listed under (#77): paths, claims and marks in code spans.
+    fn markdown(&self) -> String {
+        let name = |name: &Name| match &name.crate_name {
+            Some(crate_name) => format!("{} in {}", code(&name.path), code(crate_name)),
+            None => code(&name.path),
+        };
+        let mut text = format!("{} in {}", code(&self.path), code(&self.heading));
+        if let Some(claims) = &self.claims {
+            text.push_str(&format!(" = {}", code(&claims.to_string())));
+        }
+        if let Some(trait_fn) = &self.held_to {
+            text.push_str(&format!(", held to {}", name(trait_fn)));
+        }
+        if let Some(marks) = &self.marks {
+            text.push_str(&format!(" {}", code(&format!("# {marks}"))));
+        }
+        if let Some((word, names)) = &self.through {
+            let names: Vec<String> = names.iter().map(name).collect();
+            text.push_str(&format!(" ({word} {})", names.join(" → ")));
+        }
+        text
+    }
 }
 
 /// Who an entry affects, rendered under it.
@@ -426,17 +497,58 @@ impl fmt::Display for Affected {
                     writeln!(f, "        {}", consumer.heading)?;
                     heading = Some(&consumer.heading);
                 }
-                writeln!(
-                    f,
-                    "          {}: {}{}{}",
-                    consumer.kind.name(),
-                    consumer.path,
-                    consumer.claims,
-                    consumer.through
-                )?;
+                writeln!(f, "          {consumer}")?;
             }
         }
         Ok(())
+    }
+}
+
+/// The order the Markdown report lists consumers in, by kind: what the
+/// lint fails or lets through first, what is fine last.
+const MARKDOWN_KINDS: [Kind; 7] = [
+    Kind::Breaks,
+    Kind::Silenced,
+    Kind::Asserted,
+    Kind::Unclaimed,
+    Kind::Inherits,
+    Kind::Propagated,
+    Kind::Absorbed,
+];
+
+impl Affected {
+    /// The Markdown list items under a voided entry (#77), each line
+    /// indented by `indent`: `consumers` and `implementors`, each grouped
+    /// by kind, in [`MARKDOWN_KINDS`]' order, in the order the text lists
+    /// them within a kind.
+    pub(crate) fn markdown(&self, indent: &str) -> String {
+        let mut out = String::new();
+        for (word, list) in [
+            ("consumers", &self.callers),
+            ("implementors", &self.implementors),
+        ] {
+            let Some(list) = list else { continue };
+            if list.is_empty() {
+                out.push_str(&format!("{indent}- {word}: none\n"));
+                continue;
+            }
+            out.push_str(&format!("{indent}- {word} ({}):\n", list.len()));
+            for kind in MARKDOWN_KINDS {
+                let of_kind: Vec<&Consumer> = list.iter().filter(|c| c.kind == kind).collect();
+                if of_kind.is_empty() {
+                    continue;
+                }
+                out.push_str(&format!(
+                    "{indent}  - {} ({}):\n",
+                    kind.name(),
+                    of_kind.len()
+                ));
+                for consumer in of_kind {
+                    out.push_str(&format!("{indent}    - {}\n", consumer.markdown()));
+                }
+            }
+        }
+        out
     }
 }
 
@@ -721,42 +833,35 @@ impl Graph {
         let node = &self.nodes[&hash];
         let name = |hash: &DefHash| {
             let other = &self.nodes[hash];
-            if other.crate_name == node.crate_name {
-                other.path.clone()
-            } else {
-                format!("{} in {}", other.path, other.crate_name)
+            Name {
+                path: other.path.clone(),
+                crate_name: (other.crate_name != node.crate_name).then(|| other.crate_name.clone()),
             }
         };
-        let claims = match self.governing(hash) {
-            Some(Governing {
-                claims,
-                held_to: Some(trait_fn),
-                ..
-            }) => format!(" = {claims}, held to {}", name(&trait_fn)),
-            Some(Governing {
-                claims,
-                marks: Some(marks),
-                ..
-            }) => line_text(Some(&(claims, marks.clone()))),
-            Some(Governing { claims, .. }) => format!(" = {claims}"),
-            None => String::new(),
-        };
+        let governing = self.governing(hash);
+        let marks = governing
+            .as_ref()
+            .and_then(|governing| governing.marks)
+            .filter(|marks| !marks.is_empty())
+            .cloned();
+        let held_to = governing
+            .as_ref()
+            .and_then(|governing| governing.held_to)
+            .map(|trait_fn| name(&trait_fn));
+        let claims = governing.map(|governing| governing.claims);
         let shown = if name_subject {
             chain
         } else {
             &chain[..chain.len().saturating_sub(1)]
         };
-        let through = if shown.is_empty() {
-            String::new()
-        } else {
-            let names: Vec<String> = shown.iter().map(name).collect();
+        let through = (!shown.is_empty()).then(|| {
             let word = if name_subject && shown.len() == 1 {
                 "calls"
             } else {
                 "through"
             };
-            format!("  ({word} {})", names.join(" -> "))
-        };
+            (word, shown.iter().map(name).collect())
+        });
         Consumer {
             kind,
             file: node.file.clone(),
@@ -764,6 +869,8 @@ impl Graph {
             depth: chain.len(),
             path: node.path.clone(),
             claims,
+            marks,
+            held_to,
             through,
         }
     }
