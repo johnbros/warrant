@@ -81,6 +81,38 @@ fn reads(path: &str) -> std::io::Result<String> {
     std::fs::read_to_string(path)
 }
 
+// What std's destructors do in the process is not an effect (#64): dropping
+// a `JoinHandle` detaches its thread, whose closure is checked where it is
+// written; dropping the standard streams or their locks releases a lock and
+// flushes nothing; a `LineWriter` over memory flushes into memory.
+#[warrant(pure)]
+fn detaches(handle: std::thread::JoinHandle<()>) -> bool {
+    let _ = &handle;
+    true
+}
+
+#[warrant(pure)]
+fn unlocks(out: std::io::Stdout, lock: std::io::StdoutLock<'static>) -> bool {
+    let _ = (&out, &lock);
+    true
+}
+
+#[warrant(pure, deterministic)]
+fn in_memory(writer: std::io::LineWriter<Vec<u8>>) -> bool {
+    let _ = &writer;
+    true
+}
+
+// A file descriptor converted into the type it is, then dropped as that
+// type, in a function whose claim says `fs`.
+#[cfg(unix)]
+#[warrant(effects(fs))]
+fn closes_as_file(fd: std::os::fd::OwnedFd) -> bool {
+    let file = std::fs::File::from(fd);
+    let _ = &file;
+    true
+}
+
 fn main() {
     let _ = scope_end(1);
     let _ = handed_back(1);
@@ -91,4 +123,11 @@ fn main() {
     let _ = pooled(1);
     let _ = std_values(&["a"]);
     let _ = reads("Cargo.toml");
+    let _ = detaches(std::thread::spawn(|| {}));
+    let _ = unlocks(std::io::stdout(), std::io::stdout().lock());
+    let _ = in_memory(std::io::LineWriter::new(Vec::new()));
+    #[cfg(unix)]
+    if let Ok(file) = std::fs::File::open("Cargo.toml") {
+        let _ = closes_as_file(file.into());
+    }
 }

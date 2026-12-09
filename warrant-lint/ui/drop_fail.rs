@@ -137,6 +137,43 @@ fn buffered(writer: std::io::BufWriter<std::io::Stdout>) -> bool {
     true
 }
 
+// A `LineWriter` has no `Drop` impl of its own: it flushes through the
+// `BufWriter` it holds, which the lint walks into (#64).
+#[warrant(pure)]
+fn line_buffered(writer: std::io::LineWriter<std::io::Stdout>) -> bool {
+    let _ = &writer;
+    true
+}
+
+// A directory listing closes its directory when dropped, and so does the
+// last entry read from it, which on Unix holds the directory open (#64).
+#[warrant(pure)]
+fn closes_listing(entries: std::fs::ReadDir) -> bool {
+    let _ = &entries;
+    true
+}
+
+#[warrant(pure)]
+fn closes_entry(entry: std::fs::DirEntry) -> std::path::PathBuf {
+    entry.path()
+}
+
+// A bare file descriptor doesn't say what it is, so what closing it does is
+// unknown, not `pure` (#64); nor does a pipe say who holds its other end.
+// Each unknown destructor is reported on its own.
+#[cfg(unix)]
+#[warrant(pure)]
+fn closes_fd(fd: std::os::fd::OwnedFd) -> bool {
+    let _ = &fd;
+    true
+}
+
+#[warrant(pure)]
+fn closes_pipe(reader: std::io::PipeReader, writer: std::io::PipeWriter) -> bool {
+    let _ = (&reader, &writer);
+    true
+}
+
 // A function that opens a file and drops it is told once, at the open: the
 // same change to its claim fixes both.
 #[warrant(pure)]
@@ -202,6 +239,20 @@ fn main() {
         let _ = closes_local(stream);
     }
     let _ = buffered(std::io::BufWriter::new(std::io::stdout()));
+    let _ = line_buffered(std::io::LineWriter::new(std::io::stdout()));
+    if let Ok(mut entries) = std::fs::read_dir(".") {
+        if let Some(Ok(entry)) = entries.next() {
+            let _ = closes_entry(entry);
+        }
+        let _ = closes_listing(entries);
+    }
+    #[cfg(unix)]
+    if let Ok(file) = std::fs::File::open("Cargo.toml") {
+        let _ = closes_fd(file.into());
+    }
+    if let Ok((reader, writer)) = std::io::pipe() {
+        let _ = closes_pipe(reader, writer);
+    }
     let _ = opens("Cargo.toml");
     let _ = counts(1);
     let _ = temp_len("x");

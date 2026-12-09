@@ -617,6 +617,13 @@ mod tests {
             "std::hash::RandomState::new",
             "std::io::Error::last_os_error",
             "std::thread::available_parallelism",
+            // Drops left unknown (#64).
+            "std::io::PipeReader::drop",
+            "std::io::PipeWriter::drop",
+            "std::os::fd::OwnedFd::drop",
+            "std::os::windows::io::HandleOrInvalid::drop",
+            "std::os::windows::io::HandleOrNull::drop",
+            "std::os::windows::io::OwnedHandle::drop",
         ];
         for (pattern, reason) in &config.withheld {
             assert!(!reason.is_empty(), "{pattern}");

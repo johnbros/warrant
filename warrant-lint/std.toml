@@ -110,6 +110,9 @@
 #     into a `HashMap` are `deterministic` through their trait entries.)
 #   - Ambient reads the vocabulary has no name for:
 #     `std::thread::available_parallelism`, `std::io::Error::last_os_error`.
+#   - Dropping a handle whose kind the type doesn't say: `OwnedFd`,
+#     Windows's `OwnedHandle`, `HandleOrNull` and `HandleOrInvalid`, and a
+#     pipe's ends, `PipeReader` and `PipeWriter` (#64; see Destructors).
 # Each has a reason in `[warrant_lint.withheld]`, so the help for a call to
 # one says why and what to use instead, not which line to add (#71).
 
@@ -390,20 +393,36 @@
 # are checked quietly against it like any impl of a table entry. The few std
 # types whose destructor touches the world have exact entries, which decide
 # alone (a type prefix such as `std::fs::*` does not apply to `drop`):
-# closing a file or a socket, or a child process's end of a pipe (the child
-# sees end of file or a broken pipe; a `Child` holds its pipes, and the lint
-# does not walk the private fields of std's types, only their generic
-# arguments). `BufWriter` and `LineWriter` flush
-# through their inner stream's `write`, which the lint charges through the
-# `W: Write` bound of their `Drop` impls.
+# closing a file, a directory or a socket, or a child process's end of a
+# pipe (the child sees end of file or a broken pipe; a `Child` holds its
+# pipes, and the lint does not walk the private fields of std's types, only
+# their generic arguments). A `DirEntry` is `fs` too: on Unix it holds its
+# directory open, and dropping the last one closes it. Audited in #64:
+# every std type that owns an OS handle, by probing what dropping one is
+# charged. A handle whose kind the type doesn't say (`OwnedFd`, Windows's
+# `OwnedHandle`, a pipe's ends) has no entry and a reason in
+# `[warrant_lint.withheld]`, which makes its drop unknown rather than
+# vouched for by the trait's entry. Not counted, so charged nothing:
+# detaching a thread (`JoinHandle`), releasing the standard streams'
+# locks (`StdoutLock`, which flushes nothing), and closing a Linux `PidFd`,
+# which the process it refers to does not see. `BufWriter` flushes through
+# its inner stream's `write`, which the lint charges through the `W: Write`
+# bound of its `Drop` impl; `LineWriter` has no `Drop` impl and flushes
+# through the `BufWriter` it holds, which the lint walks into (#64).
+# Not caught: a handle moved into a `Stdio` (`Stdio::from(file)`), closed
+# when the `Stdio` or its `Command` is dropped; listing `Stdio` would charge
+# `Stdio::piped()` handed to `Command::stdout` the same.
 "std::ops::Drop::drop" = "pure, deterministic"
+"std::fs::DirEntry::drop" = "effects(fs)"
 "std::fs::File::drop" = "effects(fs)"
+"std::fs::ReadDir::drop" = "effects(fs)"
 "std::net::TcpListener::drop" = "effects(network)"
 "std::net::TcpStream::drop" = "effects(network)"
 "std::net::UdpSocket::drop" = "effects(network)"
 "std::os::unix::net::UnixDatagram::drop" = "effects(network)"
 "std::os::unix::net::UnixListener::drop" = "effects(network)"
 "std::os::unix::net::UnixStream::drop" = "effects(network)"
+"std::os::windows::io::OwnedSocket::drop" = "effects(network)"
 "std::process::Child::drop" = "effects(process)"
 "std::process::ChildStderr::drop" = "effects(process)"
 "std::process::ChildStdin::drop" = "effects(process)"
@@ -1951,7 +1970,9 @@
 # --- Withheld on purpose (#71) ------------------------------------------------
 # Why the table leaves something out: a key listed without `deterministic`
 # whose result differs between runs or machines, or a key left unlisted so
-# that calls stay unknown (the header's "Deliberately not listed"). A
+# that calls stay unknown (the header's "Deliberately not listed"). For a
+# `<type>::drop` key, the exact reason is also what keeps the drop unknown:
+# an unlisted one would be vouched for by `Drop::drop`'s entry (#64). A
 # diagnostic that would offer a `dylint.toml` line saying the opposite
 # ("if `HashMap::values` really is deterministic, say so") gives the
 # reason and the alternative instead: the line would override a decision,
@@ -2002,6 +2023,12 @@
 "std::process::*" = "it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first"
 "std::time::*" = "it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first"
 "std::io::Error::last_os_error" = "it reads the OS's last error code for this thread, an ambient read the vocabulary has no name for; use the error the failing call returned"
+"std::os::fd::OwnedFd::drop" = "it closes a handle whose kind the type doesn't say (a file, a socket, a pipe or a child's pipe), so the table can't say what closing it does; convert it into the type it is (`File::from`, `TcpStream::from`) and drop that, so the drop is charged as that type's"
+"std::os::windows::io::HandleOrInvalid::drop" = "it closes a handle whose kind the type doesn't say (a file, a socket, a pipe or a child's pipe), so the table can't say what closing it does; convert it into the type it is (`File::from`, `TcpStream::from`) and drop that, so the drop is charged as that type's"
+"std::os::windows::io::HandleOrNull::drop" = "it closes a handle whose kind the type doesn't say (a file, a socket, a pipe or a child's pipe), so the table can't say what closing it does; convert it into the type it is (`File::from`, `TcpStream::from`) and drop that, so the drop is charged as that type's"
+"std::os::windows::io::OwnedHandle::drop" = "it closes a handle whose kind the type doesn't say (a file, a socket, a pipe or a child's pipe), so the table can't say what closing it does; convert it into the type it is (`File::from`, `TcpStream::from`) and drop that, so the drop is charged as that type's"
+"std::io::PipeReader::drop" = "a pipe's other end may be held by a child process or by this one, and the table doesn't say which (`std::io::pipe` and the pipe's reads and writes are unlisted too); if every pipe the project makes leads to a child process, say so in `dylint.toml`: `\"std::io::PipeReader::drop\" = \"effects(process)\"`"
+"std::io::PipeWriter::drop" = "a pipe's other end may be held by a child process or by this one, and the table doesn't say which (`std::io::pipe` and the pipe's reads and writes are unlisted too); if every pipe the project makes leads to a child process, say so in `dylint.toml`: `\"std::io::PipeWriter::drop\" = \"effects(process)\"`"
 "std::process::Command::*" = "it describes a process to start with the platform's paths, arguments and environment; build it outside the code that must be deterministic"
 "std::process::Stdio::*" = "it describes a process to start with the platform's paths, arguments and environment; build it outside the code that must be deterministic"
 "std::ffi::*" = "paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes"

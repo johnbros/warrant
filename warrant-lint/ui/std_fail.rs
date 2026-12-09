@@ -173,7 +173,7 @@ fn builds_two_hash_maps() -> usize {
 // A trait method with no table entry, on a type with none: the help offers
 // a key for the trait method and one for this type's.
 #[warrant(pure)]
-fn type_of_a_pipe(pipe: std::io::PipeReader) -> std::any::TypeId {
+fn type_of_a_pipe(pipe: &std::io::PipeReader) -> std::any::TypeId {
     use std::any::Any;
     pipe.type_id()
 }
@@ -425,7 +425,7 @@ fn main() {
     let _ = builds_a_hash_map();
     let _ = builds_two_hash_maps();
     if let Ok((pipe, _)) = std::io::pipe() {
-        let _ = type_of_a_pipe(pipe);
+        let _ = type_of_a_pipe(&pipe);
     }
     let _ = hashes(b"a", b"b");
     if let Ok(mut file) = std::fs::File::open("x") {

@@ -3089,6 +3089,9 @@ impl Warrant {
     /// - a type from another crate with an exact `"<type>::drop"` entry in
     ///   the claims table (`std::fs::File::drop`) has those claims, and the
     ///   entry decides alone: what is inside is not walked;
+    /// - one with no entry but an exact reason in `[warrant_lint.withheld]`
+    ///   (`std::os::fd::OwnedFd::drop`, a handle of no stated kind) is
+    ///   unknown, and is not walked either (#64);
     /// - an ADT with a `Drop` impl runs it, with the impl's own claims, a
     ///   default's, or, for an unannotated local one, #16's (the entry, the
     ///   entry less a property, or unknown); a `Drop` impl in another crate
@@ -3097,7 +3100,8 @@ impl Warrant {
     ///   `Drop` flushes through `File`'s `Write` impl);
     /// - then its fields are dropped, and, for a type from another crate,
     ///   whose fields are private and may hold its generic arguments behind
-    ///   a pointer (`Vec<T>`, `Rc<T>`), its generic arguments too;
+    ///   a pointer (`Vec<T>`, `Rc<T>`), its generic arguments too (std's
+    ///   fields are not walked, except a `LineWriter`'s `BufWriter`);
     /// - a type parameter, a `dyn Trait` and anything with no drop glue run
     ///   nothing the lint can name here.
     fn drop_parts<'a, 'tcx>(
@@ -3151,12 +3155,13 @@ impl Warrant {
             match *ty.kind() {
                 ty::Adt(adt, args) => {
                     let foreign = !adt.did().is_local();
-                    if foreign
-                        && let Some(path) = paths::type_path(tcx, ty)
+                    let path = foreign.then(|| paths::type_path(tcx, ty)).flatten();
+                    let key = path.as_ref().map(|path| format!("{path}::drop"));
+                    if let Some(key) = &key
                         && let Some(exact) = self
                             .config
                             .table
-                            .lookup(&format!("{path}::drop"))
+                            .lookup(key)
                             .filter(|exact| !exact.pattern.is_prefix())
                     {
                         if !exact.claims.excess_over(entry_claims).is_empty() {
@@ -3164,7 +3169,7 @@ impl Warrant {
                                 owner: ty,
                                 callee: Some(Callee {
                                     def_id: drop_fn,
-                                    name: format!("{path}::drop"),
+                                    name: key.clone(),
                                     claims: Some((
                                         Cow::Borrowed(&exact.claims),
                                         Source::Table(vec![exact]),
@@ -3179,6 +3184,31 @@ impl Warrant {
                                 reached: None,
                             });
                         }
+                        continue;
+                    }
+                    // A handle whose kind the type doesn't say (`OwnedFd`, a
+                    // pipe's end): the built-in table leaves its `drop` out
+                    // on purpose, with a reason in `[warrant_lint.withheld]`,
+                    // and it is unknown, not vouched for by the trait's
+                    // entry (#64).
+                    if let Some(key) = &key
+                        && let Some((reason, true)) = self.config.withheld(key)
+                    {
+                        parts.push(DropPart {
+                            owner: ty,
+                            callee: Some(Callee {
+                                def_id: drop_fn,
+                                name: key.clone(),
+                                claims: None,
+                                keys: vec![key.clone()],
+                                impl_fn: None,
+                                exceeds_default: None,
+                                hand_written_entry: None,
+                                unlisted_stream: None,
+                                withheld: Some(reason),
+                            }),
+                            reached: None,
+                        });
                         continue;
                     }
                     if adt.destructor(tcx).is_some() {
@@ -3231,8 +3261,12 @@ impl Warrant {
                     // Std's fields are private machinery (a `StdoutLock`
                     // holds a `BufWriter` of a private raw stream); what a
                     // std type holds of the program's is its generic
-                    // arguments (`Vec<T>`, `Rc<T>`, `BufWriter<W>`).
-                    if !paths::is_std(tcx, adt.did()) {
+                    // arguments (`Vec<T>`, `Rc<T>`, `BufWriter<W>`). Except
+                    // a `LineWriter<W>`, which has no `Drop` impl of its own
+                    // and flushes through the `BufWriter<W>` it holds (#64).
+                    if !paths::is_std(tcx, adt.did())
+                        || path.as_deref() == Some("std::io::LineWriter")
+                    {
                         for variant in adt.variants() {
                             for field in &variant.fields {
                                 inner.push(field.ty(tcx, args).skip_normalization());
