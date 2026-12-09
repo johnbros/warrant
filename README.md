@@ -159,7 +159,7 @@ error: `step` is declared `deterministic` but calls `halve`, which is not
 
 What it does **not** catch yet, so a test that runs the same input on two machines and compares hashes is still needed (the lint narrows where that test can fail; it doesn't replace it):
 
-- built-in arithmetic on floats (`a * b` is not a call, so nothing sees it), and NaN: std doesn't fix the sign or payload of a NaN an operation returns, so code that reads a NaN's bits (`to_bits`, `is_sign_negative`) can differ between runs;
+- built-in arithmetic on floats (`a * b` is not a call, so nothing sees it), and NaN: std doesn't fix the sign or payload of a NaN an operation returns, so code that reads a NaN's bits (`to_bits`, `is_sign_negative`) can differ between runs. A crate that keeps to integers can close this with Clippy (#58): `disallowed-types = ["f32", "f64"]` in its `clippy.toml`, and `float_arithmetic = "deny"` and `disallowed_types = "deny"` under `[lints.clippy]` in its `Cargo.toml`, make every float type, cast to a float and float operation an error. Clippy reads the first `clippy.toml` it finds from the package's directory upwards, so put it in that crate's directory to apply it to that crate alone;
 - 32-bit x86 without SSE2, which computes floats with extra precision, and `usize`/`isize`, which have different widths on 32- and 64-bit targets;
 - `unsafe` code (reading a pointer's address, say) and `as usize` on a pointer;
 - calls through `dyn` or a generic, which are checked against the trait method's claim plus what the impls the lint can see at the call bring, and std's or other crates' impls of a trait whose table entry says `deterministic`, which the entry vouches for (comparing paths through `PartialEq`, say, which follows the OS's path syntax);
