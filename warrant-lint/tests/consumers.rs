@@ -60,7 +60,9 @@ fn shop_facts() {
 /// A change to a copy of the shop that voids `store::pricing::quote`'s
 /// claim (it gains `db_write`), widens one caller's claim with it, and
 /// removes the claim of `store::pricing::apply_discount`, which still
-/// exists. `quote`'s callers in `app` include one of each kind: those
+/// exists: its caller in `app` breaks, since another crate's function with no
+/// claims is unknown, while `store::orders::place_order`, in its own crate,
+/// followed its body and found nothing beyond its claims (#66). `quote`'s callers in `app` include one of each kind: those
 /// already in the fixture, and those `QUOTES` adds before the base commit.
 /// It also widens the `dylint.toml` entry that gives `store::legacy::sku`
 /// its claims, whose line is marked `table` (#52).
@@ -86,7 +88,7 @@ store (lib)
         app (bin)
           breaks: receipt::receipt_line = pure
         store (lib)
-          breaks: orders::place_order = effects(db_read, db_write)
+          absorbed: orders::place_order = effects(db_read, db_write)
           propagated: pricing::quote = effects(db_read, db_write)
     pricing::quote = effects(db_read) -> effects(db_read, db_write)
       effect added: db_write
@@ -211,7 +213,6 @@ fn consumers_of_a_voiding_change() {
         "error: `reprice` is declared `idempotent` but calls `store::pricing::quote`",
         "error: `receipt::receipt_line` is declared `pure` but calls \
          `store::pricing::apply_discount`",
-        "warning: `orders::place_order` calls `pricing::apply_discount`, which has no",
         "error: `sku_for` calls `store::legacy::sku`, which has effect `network`",
     ] {
         assert!(
@@ -223,6 +224,7 @@ fn consumers_of_a_voiding_change() {
         "`quotes::quote_and_save`",
         "`quotes::requote`",
         "`quotes::quote_quietly`",
+        "`orders::place_order`",
     ] {
         assert!(!stderr.contains(name), "{name} is reported\n{stderr}");
     }

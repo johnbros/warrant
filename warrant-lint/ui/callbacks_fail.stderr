@@ -1,5 +1,5 @@
 error: `counts_and_logs` is declared `pure` but calls `std::fs::write`, which has effect `fs`
-  --> $DIR/callbacks_fail.rs:76:17
+  --> $DIR/callbacks_fail.rs:77:17
    |
 LL |         let _ = std::fs::write("log", "counted");
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -8,7 +8,7 @@ LL |         let _ = std::fs::write("log", "counted");
    = note: `#[deny(warrant_effects)]` on by default
 
 error: `passes_a_writer` is declared `pure` but calls `write_row`, which has effect `fs`
-  --> $DIR/callbacks_fail.rs:84:18
+  --> $DIR/callbacks_fail.rs:85:18
    |
 LL |     call_pointer(write_row, x) + call_impl(write_row, x) + call_dyn(&write_row, x)
    |                  ^^^^^^^^^
@@ -21,7 +21,7 @@ LL | fn write_row(x: u32) -> u32 {
    = note: `write_row` is passed to `call_pointer`, which may call it
 
 error: `passes_a_writer` is declared `pure` but calls `write_row`, which has effect `fs`
-  --> $DIR/callbacks_fail.rs:84:44
+  --> $DIR/callbacks_fail.rs:85:44
    |
 LL |     call_pointer(write_row, x) + call_impl(write_row, x) + call_dyn(&write_row, x)
    |                                            ^^^^^^^^^
@@ -34,7 +34,7 @@ LL | fn write_row(x: u32) -> u32 {
    = note: `write_row` is passed to `call_impl`, which may call it
 
 error: `passes_a_writer` is declared `pure` but calls `write_row`, which has effect `fs`
-  --> $DIR/callbacks_fail.rs:84:70
+  --> $DIR/callbacks_fail.rs:85:70
    |
 LL |     call_pointer(write_row, x) + call_impl(write_row, x) + call_dyn(&write_row, x)
    |                                                                      ^^^^^^^^^
@@ -46,20 +46,23 @@ LL | fn write_row(x: u32) -> u32 {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: `write_row` is passed to `call_dyn`, which may call it
 
-error: `passes_undeclared` is declared `pure` but calls `undeclared`, which has no `#[warrant]` claim
-  --> $DIR/callbacks_fail.rs:90:18
+error: `passes_undeclared` is declared `pure` but calls `undeclared`, which calls `std::io::_print`, which has effect `console`
+  --> $DIR/callbacks_fail.rs:92:18
    |
 LL |     call_pointer(undeclared, x)
    |                  ^^^^^^^^^^
    |
+note: here `undeclared` calls `std::io::_print`, which has effect `console`
+  --> $DIR/callbacks_fail.rs:20:5
+   |
+LL |     println!("{x}");
+   |     ^^^^^^^^^^^^^^^
    = note: `undeclared` is passed to `call_pointer`, which may call it
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: add a `#[warrant(...)]` claim to `undeclared`
-   = help: otherwise, if `passes_undeclared` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
-   = note: `#[deny(warrant_unverified)]` on by default
+   = note: `undeclared` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `passes_undeclared`, which calls it
+   = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
 
 error: `writes_each_entity` is declared `pure` but calls `write_row`, which has effect `fs`
-  --> $DIR/callbacks_fail.rs:97:9
+  --> $DIR/callbacks_fail.rs:99:9
    |
 LL |         write_row(entity);
    |         ^^^^^^^^^^^^^^^^^
@@ -71,13 +74,13 @@ LL | fn write_row(x: u32) -> u32 {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `replays_jitter` is declared `deterministic` but calls `jitter`, which is not
-  --> $DIR/callbacks_fail.rs:105:16
+  --> $DIR/callbacks_fail.rs:107:16
    |
 LL |     apply_step(jitter, x)
    |                ^^^^^^
    |
 note: `jitter` is declared here
-  --> $DIR/callbacks_fail.rs:25:1
+  --> $DIR/callbacks_fail.rs:26:1
    |
 LL | fn jitter(x: u32) -> u32 {
    | ^^^^^^^^^^^^^^^^^^^^^^^^
@@ -89,13 +92,13 @@ LL | fn jitter(x: u32) -> u32 {
    = note: `#[deny(warrant_deterministic)]` on by default
 
 error: `replays_jitter_in_a_closure` is declared `deterministic` but calls `jitter`, which is not
-  --> $DIR/callbacks_fail.rs:110:20
+  --> $DIR/callbacks_fail.rs:112:20
    |
 LL |     apply_step(|y| jitter(y), x)
    |                    ^^^^^^^^^
    |
 note: `jitter` is declared here
-  --> $DIR/callbacks_fail.rs:25:1
+  --> $DIR/callbacks_fail.rs:26:1
    |
 LL | fn jitter(x: u32) -> u32 {
    | ^^^^^^^^^^^^^^^^^^^^^^^^
@@ -105,7 +108,7 @@ LL | fn jitter(x: u32) -> u32 {
    = help: if `replays_jitter_in_a_closure` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `retries_a_writer` is declared `idempotent` but calls `write_row`, which is not
-  --> $DIR/callbacks_fail.rs:116:18
+  --> $DIR/callbacks_fail.rs:118:18
    |
 LL |     call_pointer(write_row, x)
    |                  ^^^^^^^^^
@@ -121,7 +124,7 @@ LL | fn write_row(x: u32) -> u32 {
    = note: `#[deny(warrant_idempotent)]` on by default
 
 error: `passes_a_field` is declared `pure` but passes a function value to `call_pointer`, which may call it
-  --> $DIR/callbacks_fail.rs:128:18
+  --> $DIR/callbacks_fail.rs:130:18
    |
 LL |     call_pointer(hooks.on_row, 1)
    |                  ^^^^^^^^^^^^
@@ -130,9 +133,10 @@ LL |     call_pointer(hooks.on_row, 1)
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
    = help: pass a function with a `#[warrant(...)]` claim by name instead, or, once you have checked every function this can be, allow `warrant_unverified` here
    = help: otherwise, if `passes_a_field` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = note: `#[deny(warrant_unverified)]` on by default
 
 error: `calls_a_field` is declared `pure` but calls a function value of type `fn(u32) -> u32`, whose effects are unknown
-  --> $DIR/callbacks_fail.rs:133:5
+  --> $DIR/callbacks_fail.rs:135:5
    |
 LL |     (hooks.on_row)(1)
    |     ^^^^^^^^^^^^^^^^^
@@ -143,7 +147,7 @@ LL |     (hooks.on_row)(1)
    = help: otherwise, if `calls_a_field` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `calls_a_closure_parameter` is declared `pure` but calls a function value of type `&fn(u32) -> u32`, whose effects are unknown
-  --> $DIR/callbacks_fail.rs:139:23
+  --> $DIR/callbacks_fail.rs:141:23
    |
 LL |     fs.iter().map(|f| f(1)).sum()
    |                       ^^^^
@@ -154,7 +158,7 @@ LL |     fs.iter().map(|f| f(1)).sum()
    = help: otherwise, if `calls_a_closure_parameter` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `calls_a_reassigned_parameter` is declared `pure` but calls a function value of type `fn(u32) -> u32`, whose effects are unknown
-  --> $DIR/callbacks_fail.rs:146:5
+  --> $DIR/callbacks_fail.rs:148:5
    |
 LL |     f(1)
    |     ^^^^

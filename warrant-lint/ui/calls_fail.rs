@@ -78,9 +78,9 @@ fn picks_a_std_resolver(c: bool, path: &str) -> bool {
 }
 
 // Different problems stay separate: one candidate writes, another has no
-// claims.
+// claims and is followed into its body (#66), which prints.
 fn unannotated_saver(id: u32) {
-    let _ = id;
+    println!("{id}");
 }
 
 #[warrant(pure)]
@@ -212,9 +212,11 @@ async fn writer_awaits_a_generic<F: std::future::Future<Output = ()>>(future: F)
 // --- Unknown calls in closures, macros and `async` bodies --------------------------
 
 // They count against the enclosing function's claim like any other call, so
-// under `pure` they are errors.
-fn unannotated(id: u32) -> u32 {
-    id
+// under `pure` they are errors. (A foreign function, so unknown: a local one
+// with no claims would be followed into its body, #66.)
+unsafe extern "C" {
+    #[link_name = "htonl"]
+    safe fn unannotated(id: u32) -> u32;
 }
 
 macro_rules! look_up {

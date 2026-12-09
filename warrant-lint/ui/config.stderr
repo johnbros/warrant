@@ -47,28 +47,35 @@ LL |     std::error::Error::source(error).is_some()
            "serde_json::Error::source" = "deterministic, pure"
    = help: if `has_cause` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-error: `uses_local_helpers` is declared `pure` but calls `hand_written`, which has no `#[warrant]` claim
-  --> $DIR/config.rs:94:5
+error: `uses_local_helpers` is declared `pure` but calls `hand_written`, which calls `std::io::_print`, which has effect `console`
+  --> $DIR/config.rs:98:5
    |
 LL |     hand_written(x) + generated_here(x)
    |     ^^^^^^^^^^^^^^^
    |
+note: here `hand_written` calls `std::io::_print`, which has effect `console`
+  --> $DIR/config.rs:81:5
+   |
+LL |     println!("{x}");
+   |     ^^^^^^^^^^^^^^^
    = note: the entry `"config::hand_written" = "pure"` in `dylint.toml` matches `hand_written`, but table entries don't apply to functions written in the crate being checked: they are for code you can't annotate (other crates, and functions a macro from another crate generates here)
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: add a `#[warrant(...)]` claim to `hand_written`
-   = help: otherwise, if `uses_local_helpers` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
-   = note: `#[deny(warrant_unverified)]` on by default
+   = note: `hand_written` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `uses_local_helpers`, which calls it
+   = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
 
-error: `uses_local_helpers` is declared `pure` but calls `generated_here`, which has no `#[warrant]` claim
-  --> $DIR/config.rs:94:23
+error: `uses_local_helpers` is declared `pure` but calls `generated_here`, which calls `std::io::_eprint`, which has effect `console`
+  --> $DIR/config.rs:98:23
    |
 LL |     hand_written(x) + generated_here(x)
    |                       ^^^^^^^^^^^^^^^^^
    |
+note: here `generated_here` calls `std::io::_eprint`, which has effect `console`
+  --> $DIR/config.rs:94:1
+   |
+LL | make_helper!();
+   | ^^^^^^^^^^^^^^
    = note: the entry `"config::generated_here" = "pure"` in `dylint.toml` matches `generated_here`, but table entries don't apply to functions written in the crate being checked: they are for code you can't annotate (other crates, and functions a macro from another crate generates here)
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: add a `#[warrant(...)]` claim to `generated_here`
-   = help: otherwise, if `uses_local_helpers` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = note: `generated_here` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `uses_local_helpers`, which calls it
+   = note: the claims on `std::io::_eprint` come from the built-in table: `"std::io::_eprint" = "effects(console)"`
 
 error: aborting due to 6 previous errors
 

@@ -72,16 +72,20 @@ fn render(value: &serde_json::Value) -> String {
 // Table entries don't apply to functions written in the crate being checked
 // (#22): one written by hand should carry a `#[warrant]`, and so should one
 // from the crate's own `macro_rules!`, where the claim can be written. Both
-// have entries in `config.dylint.toml`, and both stay unknown, with a note
-// saying why. (A function a macro from another crate generates can be
-// covered by an entry: `fixtures/shop` has one.)
+// have entries in `config.dylint.toml` that say `pure`. Neither entry is
+// used: both have no claims, so they are followed into their bodies (#66),
+// which print, with a note saying why the entry does not apply. (A function
+// a macro from another crate generates can be covered by an entry:
+// `fixtures/shop` has one.)
 fn hand_written(x: u32) -> u32 {
+    println!("{x}");
     x
 }
 
 macro_rules! make_helper {
     () => {
         fn generated_here(x: u32) -> u32 {
+            eprintln!("{x}");
             x
         }
     };

@@ -1,11 +1,11 @@
 error: `<Db as Store>::get` declares effect `network` that `Store::get`, the trait method it implements, does not
-  --> $DIR/traits_fail.rs:42:5
+  --> $DIR/traits_fail.rs:45:5
    |
 LL |     fn get(&self, id: u32) -> u32 {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `Store::get` is declared here
-  --> $DIR/traits_fail.rs:26:5
+  --> $DIR/traits_fail.rs:29:5
    |
 LL |     fn get(&self, id: u32) -> u32;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -14,13 +14,13 @@ LL |     fn get(&self, id: u32) -> u32;
    = note: `#[deny(warrant_effects)]` on by default
 
 error: `<Db as Store>::put` implements `Store::put`, which is `idempotent`, but is not declared `idempotent` itself
-  --> $DIR/traits_fail.rs:48:5
+  --> $DIR/traits_fail.rs:51:5
    |
 LL |     fn put(&self, id: u32) {
    |     ^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `Store::put` is declared here
-  --> $DIR/traits_fail.rs:29:5
+  --> $DIR/traits_fail.rs:32:5
    |
 LL |     fn put(&self, id: u32);
    |     ^^^^^^^^^^^^^^^^^^^^^^^
@@ -30,13 +30,13 @@ LL |     fn put(&self, id: u32);
    = note: `#[deny(warrant_idempotent)]` on by default
 
 error: `<Db as Store>::name` declares effect `db_read`, but implements `Store::name`, which is `pure`
-  --> $DIR/traits_fail.rs:53:5
+  --> $DIR/traits_fail.rs:56:5
    |
 LL |     fn name(&self) -> String {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `Store::name` is declared here
-  --> $DIR/traits_fail.rs:32:5
+  --> $DIR/traits_fail.rs:35:5
    |
 LL |     fn name(&self) -> String;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -44,13 +44,13 @@ LL |     fn name(&self) -> String;
    = help: move the effect out of this implementation (an inherent method can have a claim of its own), or widen the claim on `Store::name`; every caller through the trait must then declare it
 
 error: `<Cache as Store>::get` calls `save`, which has effect `db_write` that `Store::get`, the trait method it implements, does not declare
-  --> $DIR/traits_fail.rs:64:9
+  --> $DIR/traits_fail.rs:67:9
    |
 LL |         save(id);
    |         ^^^^^^^^
    |
 note: `<Cache as Store>::get` has no `#[warrant]` of its own, so it is held to the claims on `Store::get`, the trait method it implements: calls through the trait were checked against them
-  --> $DIR/traits_fail.rs:26:5
+  --> $DIR/traits_fail.rs:29:5
    |
 LL |     fn get(&self, id: u32) -> u32;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -61,13 +61,13 @@ LL | fn save(id: u32) {
    | ^^^^^^^^^^^^^^^^
 
 error: `<Cache as Store>::put` calls `send`, which has effect `network` that `Store::put`, the trait method it implements, does not declare
-  --> $DIR/traits_fail.rs:69:9
+  --> $DIR/traits_fail.rs:72:9
    |
 LL |         send(id);
    |         ^^^^^^^^
    |
 note: `<Cache as Store>::put` has no `#[warrant]` of its own, so it is held to the claims on `Store::put`, the trait method it implements: calls through the trait were checked against them
-  --> $DIR/traits_fail.rs:29:5
+  --> $DIR/traits_fail.rs:32:5
    |
 LL |     fn put(&self, id: u32);
    |     ^^^^^^^^^^^^^^^^^^^^^^^
@@ -78,13 +78,13 @@ LL | fn send(id: u32) {
    | ^^^^^^^^^^^^^^^^
 
 error: `<Cache as Store>::put` implements `Store::put`, which is `idempotent`, but calls `send`, which is not
-  --> $DIR/traits_fail.rs:69:9
+  --> $DIR/traits_fail.rs:72:9
    |
 LL |         send(id);
    |         ^^^^^^^^
    |
 note: `<Cache as Store>::put` has no `#[warrant]` of its own, so it is held to the claims on `Store::put`, the trait method it implements: calls through the trait were checked against them
-  --> $DIR/traits_fail.rs:29:5
+  --> $DIR/traits_fail.rs:32:5
    |
 LL |     fn put(&self, id: u32);
    |     ^^^^^^^^^^^^^^^^^^^^^^^
@@ -97,13 +97,13 @@ LL | fn send(id: u32) {
    = help: if `<Cache as Store>::put` really is safe to retry, give it its own `#[warrant(assert(idempotent), ...)]`; nothing will check it
 
 error: `<Cache as Store>::name` implements `Store::name`, which is `pure`, but calls `undeclared`, which has no `#[warrant]` claim
-  --> $DIR/traits_fail.rs:73:9
+  --> $DIR/traits_fail.rs:76:9
    |
 LL |         undeclared(1).to_string()
    |         ^^^^^^^^^^^^^
    |
 note: `<Cache as Store>::name` has no `#[warrant]` of its own, so it is held to the claims on `Store::name`, the trait method it implements: calls through the trait were checked against them
-  --> $DIR/traits_fail.rs:32:5
+  --> $DIR/traits_fail.rs:35:5
    |
 LL |     fn name(&self) -> String;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -113,13 +113,13 @@ LL |     fn name(&self) -> String;
    = note: `#[deny(warrant_unverified)]` on by default
 
 warning: `<Memo as Store>::get` calls `undeclared`, which has no `#[warrant]` claim, so the claim `effects(db_read)` it inherits from `Store::get` is not fully checked
-  --> $DIR/traits_fail.rs:84:9
+  --> $DIR/traits_fail.rs:87:9
    |
 LL |         undeclared(id)
    |         ^^^^^^^^^^^^^^
    |
 note: `<Memo as Store>::get` has no `#[warrant]` of its own, so it is held to the claims on `Store::get`, the trait method it implements: calls through the trait were checked against them
-  --> $DIR/traits_fail.rs:26:5
+  --> $DIR/traits_fail.rs:29:5
    |
 LL |     fn get(&self, id: u32) -> u32;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -127,13 +127,13 @@ LL |     fn get(&self, id: u32) -> u32;
    = note: `#[warn(warrant_unknown_callee)]` on by default
 
 error: `<Memo as Store>::put` implements `Store::put`, which is `idempotent`, but calls `undeclared`, which has no `#[warrant]` claim
-  --> $DIR/traits_fail.rs:88:9
+  --> $DIR/traits_fail.rs:91:9
    |
 LL |         undeclared(id);
    |         ^^^^^^^^^^^^^^
    |
 note: `<Memo as Store>::put` has no `#[warrant]` of its own, so it is held to the claims on `Store::put`, the trait method it implements: calls through the trait were checked against them
-  --> $DIR/traits_fail.rs:29:5
+  --> $DIR/traits_fail.rs:32:5
    |
 LL |     fn put(&self, id: u32);
    |     ^^^^^^^^^^^^^^^^^^^^^^^
@@ -142,13 +142,13 @@ LL |     fn put(&self, id: u32);
    = help: otherwise, if `<Memo as Store>::put` can't keep the claim, weaken it: give `<Memo as Store>::put` its own `#[warrant(assert(idempotent), ...)]` if it is safe to retry all the same (nothing will check it)
 
 warning: `<Order as std::clone::Clone>::clone` has no `#[warrant]` claim, and does more than the claims the table gives `std::clone::Clone::clone`
-  --> $DIR/traits_fail.rs:107:5
+  --> $DIR/traits_fail.rs:110:5
    |
 LL |     fn clone(&self) -> Self {
    |     ^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `save`, which has effect `db_write`
-  --> $DIR/traits_fail.rs:108:9
+  --> $DIR/traits_fail.rs:111:9
    |
 LL |         save(self.id);
    |         ^^^^^^^^^^^^^
@@ -158,13 +158,13 @@ LL |         save(self.id);
    = note: `#[warn(warrant_impl_exceeds_default)]` on by default
 
 warning: `<Order as std::fmt::Display>::fmt` has no `#[warrant]` claim, and does more than the claims the table gives `std::fmt::Display::fmt`
-  --> $DIR/traits_fail.rs:114:5
+  --> $DIR/traits_fail.rs:117:5
    |
 LL |     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `std::fs::read`, which has effect `fs`
-  --> $DIR/traits_fail.rs:115:17
+  --> $DIR/traits_fail.rs:118:17
    |
 LL |         let _ = std::fs::read("orders.log");
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -173,13 +173,13 @@ LL |         let _ = std::fs::read("orders.log");
    = help: declare what `<Order as std::fmt::Display>::fmt` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 warning: `<Ticks as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`
-  --> $DIR/traits_fail.rs:125:5
+  --> $DIR/traits_fail.rs:128:5
    |
 LL |     fn next(&mut self) -> Option<u32> {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `send`, which has effect `network`
-  --> $DIR/traits_fail.rs:126:9
+  --> $DIR/traits_fail.rs:129:9
    |
 LL |         send(self.0);
    |         ^^^^^^^^^^^^
@@ -188,13 +188,13 @@ LL |         send(self.0);
    = help: declare what `<Ticks as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 warning: `<ParseError as std::convert::From<std::num::ParseIntError>>::from` has no `#[warrant]` claim, and does more than the claims the table gives `std::convert::From::from`
-  --> $DIR/traits_fail.rs:137:5
+  --> $DIR/traits_fail.rs:140:5
    |
 LL |     fn from(_: ParseIntError) -> Self {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `save`, which has effect `db_write`
-  --> $DIR/traits_fail.rs:138:9
+  --> $DIR/traits_fail.rs:141:9
    |
 LL |         save(0);
    |         ^^^^^^^
@@ -203,29 +203,19 @@ LL |         save(0);
    = help: declare what `<ParseError as std::convert::From<std::num::ParseIntError>>::from` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 error: `lookups` is declared `pure` but calls `<Registry as std::ops::Index<u32>>::index`, which has effect `may_panic`
-  --> $DIR/traits_fail.rs:183:5
+  --> $DIR/traits_fail.rs:187:5
    |
 LL |     registry[1] + plain[0] + list[1..][0]
    |     ^^^^^^^^^^^
    |
 note: `<Registry as std::ops::Index<u32>>::index` is declared here
-  --> $DIR/traits_fail.rs:166:5
+  --> $DIR/traits_fail.rs:170:5
    |
 LL |     fn index(&self, id: u32) -> &u32 {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: `lookups` is declared `pure` but calls `<Plain as std::ops::Index<usize>>::index`, which has no `#[warrant]` claim, and `std::ops::Index::index`, the trait method it implements, has no table entry
-  --> $DIR/traits_fail.rs:183:19
-   |
-LL |     registry[1] + plain[0] + list[1..][0]
-   |                   ^^^^^^^^
-   |
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: add a `#[warrant(...)]` claim to `<Plain as std::ops::Index<usize>>::index`
-   = help: otherwise, if `lookups` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
-
 error: `parse` is declared `pure` but calls `std::ops::FromResidual::from_residual`, which may call `<ParseError as std::convert::From<std::num::ParseIntError>>::from`, which has no `#[warrant]` claim and does more than the claims the table gives `std::convert::From::from`
-  --> $DIR/traits_fail.rs:193:8
+  --> $DIR/traits_fail.rs:197:8
    |
 LL |     Ok(text.parse::<u32>()?)
    |        ^^^^^^^^^^^^^^^^^^^^
@@ -237,61 +227,61 @@ LL |     Ok(text.parse::<u32>()?)
    = help: otherwise, if `parse` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `total` is declared `pure` but calls `<Money as std::ops::Add>::add`, which has effect `db_read`
-  --> $DIR/traits_fail.rs:200:5
+  --> $DIR/traits_fail.rs:204:5
    |
 LL |     a + b
    |     ^^^^^
    |
 note: `<Money as std::ops::Add>::add` is declared here
-  --> $DIR/traits_fail.rs:152:5
+  --> $DIR/traits_fail.rs:155:5
    |
 LL |     fn add(self, other: Money) -> Money {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `through_dyn` is declared `pure` but calls `Store::get`, which has effect `db_read`
-  --> $DIR/traits_fail.rs:207:5
+  --> $DIR/traits_fail.rs:211:5
    |
 LL |     store.get(1)
    |     ^^^^^^^^^^^^
    |
 note: `Store::get` is declared here
-  --> $DIR/traits_fail.rs:26:5
+  --> $DIR/traits_fail.rs:29:5
    |
 LL |     fn get(&self, id: u32) -> u32;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `through_generic` is declared `pure` but calls `Store::put`, which has effect `db_write`
-  --> $DIR/traits_fail.rs:212:5
+  --> $DIR/traits_fail.rs:216:5
    |
 LL |     store.put(1);
    |     ^^^^^^^^^^^^
    |
 note: `Store::put` is declared here
-  --> $DIR/traits_fail.rs:29:5
+  --> $DIR/traits_fail.rs:32:5
    |
 LL |     fn put(&self, id: u32);
    |     ^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `through_impl` calls `Store::put`, which has effect `db_write` that `through_impl` does not declare
-  --> $DIR/traits_fail.rs:217:5
+  --> $DIR/traits_fail.rs:221:5
    |
 LL |     store.put(1);
    |     ^^^^^^^^^^^^
    |
 note: `Store::put` is declared here
-  --> $DIR/traits_fail.rs:29:5
+  --> $DIR/traits_fail.rs:32:5
    |
 LL |     fn put(&self, id: u32);
    |     ^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `through_known_impl` is declared `idempotent` but calls `<Db as Store>::put`, which is not
-  --> $DIR/traits_fail.rs:225:5
+  --> $DIR/traits_fail.rs:229:5
    |
 LL |     db.put(1);
    |     ^^^^^^^^^
    |
 note: `<Db as Store>::put` is declared here
-  --> $DIR/traits_fail.rs:48:5
+  --> $DIR/traits_fail.rs:51:5
    |
 LL |     fn put(&self, id: u32) {
    |     ^^^^^^^^^^^^^^^^^^^^^^
@@ -299,37 +289,41 @@ LL |     fn put(&self, id: u32) {
    = help: if `through_known_impl` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
 error: `through_known_impl` is declared `idempotent` but calls `<Db as Store>::put`, which is not
-  --> $DIR/traits_fail.rs:226:5
+  --> $DIR/traits_fail.rs:230:5
    |
 LL |     Store::put(db, 2);
    |     ^^^^^^^^^^^^^^^^^
    |
 note: `<Db as Store>::put` is declared here
-  --> $DIR/traits_fail.rs:48:5
+  --> $DIR/traits_fail.rs:51:5
    |
 LL |     fn put(&self, id: u32) {
    |     ^^^^^^^^^^^^^^^^^^^^^^
    = note: `<Db as Store>::put` has effect `db_write` and is not declared `idempotent`, so a retry may repeat it
    = help: if `through_known_impl` really is safe to retry, write `assert(idempotent)` instead of `idempotent`; nothing will check it
 
-error: `label_of` is declared `pure` but calls `Named::label`, which has no `#[warrant]` claim
-  --> $DIR/traits_fail.rs:243:5
+error: `label_of` is declared `pure` but calls `<Db as Named>::label`, which calls `std::io::_print`, which has effect `console`
+  --> $DIR/traits_fail.rs:249:5
    |
 LL |     db.label()
    |     ^^^^^^^^^^
    |
-   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: add a `#[warrant(...)]` claim to `Named::label`, which every implementation must then keep to, or to `<Db as Named>::label`
-   = help: otherwise, if `label_of` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+note: here `<Db as Named>::label` calls `std::io::_print`, which has effect `console`
+  --> $DIR/traits_fail.rs:242:9
+   |
+LL |         println!("labelling");
+   |         ^^^^^^^^^^^^^^^^^^^^^
+   = note: `<Db as Named>::label` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `label_of`, which calls it
+   = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
 
 error: `<Scratch as Snapshot>::save` implements `Snapshot::save`, which is `idempotent`, but calls `std::fs::write`, which is not
-  --> $DIR/traits_fail.rs:260:17
+  --> $DIR/traits_fail.rs:266:17
    |
 LL |         let _ = std::fs::write(path, "scratch");
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `<Scratch as Snapshot>::save` has no `#[warrant]` of its own, so it is held to the claims on `Snapshot::save`, the trait method it implements: calls through the trait were checked against them
-  --> $DIR/traits_fail.rs:249:5
+  --> $DIR/traits_fail.rs:255:5
    |
 LL |     fn save(&self, path: &str) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -338,13 +332,13 @@ LL |     fn save(&self, path: &str) {
    = help: if `<Scratch as Snapshot>::save` really is safe to retry, give it its own `#[warrant(assert(idempotent), ...)]`; nothing will check it
 
 error: `<Appender as Snapshot>::save` implements `Snapshot::save`, which is `idempotent`, but is not declared `idempotent` itself
-  --> $DIR/traits_fail.rs:269:5
+  --> $DIR/traits_fail.rs:275:5
    |
 LL |     fn save(&self, path: &str) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `Snapshot::save` is declared here
-  --> $DIR/traits_fail.rs:249:5
+  --> $DIR/traits_fail.rs:255:5
    |
 LL |     fn save(&self, path: &str) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -352,5 +346,5 @@ LL |     fn save(&self, path: &str) {
    = note: `<Appender as Snapshot>::save` has effect `fs` and is not declared `idempotent`, so a retry may repeat it
    = help: if repeating `<Appender as Snapshot>::save` is harmless, declare it `idempotent` (or `assert(idempotent)` if what it calls can't show it); otherwise it breaks the promise callers of `Snapshot::save` rely on
 
-error: aborting due to 20 previous errors; 5 warnings emitted
+error: aborting due to 19 previous errors; 5 warnings emitted
 

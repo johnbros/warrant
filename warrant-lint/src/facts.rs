@@ -23,7 +23,9 @@ use rustc_hir::def::DefKind;
 use rustc_hir::def_id::{DefId, LOCAL_CRATE};
 use rustc_lint::LateContext;
 use rustc_middle::ty::TyCtxt;
-use warrant_core::facts::{DefHash, Exceeds, FACTS_EXTENSION, Facts, Function, ImplOf, Vouched};
+use warrant_core::facts::{
+    DefHash, Exceeds, FACTS_EXTENSION, Facts, Follows, Function, ImplOf, Vouched,
+};
 
 use crate::VouchedAt;
 use crate::snapshot::Collected;
@@ -38,14 +40,18 @@ const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
 /// `exceeds` are the crate's impls that do more than their table entries,
 /// and `vouched` the places its functions with claims took an entry's word
 /// for an impl in the workspace (M2c). `inherits` says whether an impl
-/// method is held to its trait method's declared contract. A file that
+/// method is held to its trait method's declared contract. `follows` are
+/// the local functions with no claims its functions with claims followed
+/// calls into (#66), with the lints of what was found there. A file that
 /// can't be written is a warning: the check itself is not affected.
+#[allow(clippy::too_many_arguments)]
 pub fn write(
     cx: &LateContext<'_>,
     collected: &Collected,
     edges: &[(DefId, DefId)],
     exceeds: Vec<Exceeds>,
     vouched: &[VouchedAt],
+    follows: &[(DefId, DefId, Vec<String>)],
     workspace: Option<&Workspace>,
     inherits: impl Fn(DefId) -> bool,
 ) {
@@ -100,6 +106,14 @@ pub fn write(
             impl_fn: hash(tcx, vouched.impl_fn),
             used: vouched.used.clone(),
             via: vouched.via.clone(),
+        })
+        .collect();
+    facts.follows = follows
+        .iter()
+        .map(|(caller, helper, lints)| Follows {
+            caller: hash(tcx, *caller),
+            helper: hash(tcx, *helper),
+            lints: lints.clone(),
         })
         .collect();
 

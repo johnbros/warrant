@@ -54,7 +54,9 @@ fn save_user(id: &u32) {
     let _ = id;
 }
 
+// No claims: followed into its body where it is passed (#66).
 fn undeclared(id: &u32) -> u32 {
+    println!("{id}");
     *id
 }
 

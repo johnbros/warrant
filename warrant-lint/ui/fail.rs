@@ -12,8 +12,11 @@ fn notify(id: u32) {
     let _ = id;
 }
 
-fn undeclared(id: u32) -> u32 {
-    id
+// A function with no claims whose body the lint can't see. (A local
+// function with no claims and a body is followed into it instead, #66.)
+unsafe extern "C" {
+    #[link_name = "htonl"]
+    safe fn undeclared(id: u32) -> u32;
 }
 
 // A pure function reaches a database write.
@@ -170,14 +173,17 @@ fn asserted_but_notifies(id: u32) {
 
 // Claims are read only from a marker exactly as the macro writes it. A copy
 // written as a `///` comment (which adds a leading space) and a marker from
-// before version 2 are not claims, so these callees are unknown.
+// before version 2 are not claims, so these callees have none, and are
+// followed into their bodies (#66), which print.
 /// **Warrant:** `pure` <!-- warrant/2 -->
 fn hand_written_pure() -> u32 {
+    println!("one");
     1
 }
 
 #[doc = "@warrant/1 effects= properties=pure"]
 fn old_marker() -> u32 {
+    println!("two");
     2
 }
 

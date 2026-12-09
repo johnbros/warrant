@@ -501,9 +501,9 @@ fn shown_text(shown: &Shown) -> String {
     shown.to_string()
 }
 
-// Only quiet checks follow helpers: a function with a claim that calls a
-// local function with none is told its claims are unknown, however little
-// the helper does.
+// A function with a claim follows a local function with none too (#66):
+// `brackets` only formats, so `bracketed` keeps to `pure`, and is told
+// nothing.
 fn brackets(text: &str) -> String {
     format!("[{text}]")
 }

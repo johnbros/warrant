@@ -20,6 +20,13 @@
 //!   it;
 //! - *unclaimed*: it has no claims, so nothing checks what it relies on.
 //!
+//! A callee that lost its claims is unknown to its callers, except where
+//! the lint follows it (#66): a caller with claims in the same crate has
+//! the callee's body checked against its claims, as the facts' `follows`
+//! records say, with what was found there. Such a caller is *absorbed* if
+//! nothing was, and otherwise *silenced* or *breaks* by those findings'
+//! lints.
+//!
 //! Callers are followed breadth-first over sorted edges, and each is shown
 //! once, with one shortest chain to the voided function, so the output is
 //! deterministic. Propagation continues through unclaimed callers only: a
@@ -50,6 +57,9 @@ pub struct Graph {
     implementors: BTreeMap<DefHash, BTreeSet<DefHash>>,
     /// Impl method to its trait method, and whether it is held to it.
     impl_of: BTreeMap<DefHash, (DefHash, bool)>,
+    /// `(caller, helper)` to the lints of what the lint found the helper
+    /// does beyond the caller's claims, for each call it followed (#66).
+    follows: BTreeMap<(DefHash, DefHash), Vec<String>>,
     /// `(snapshot file, path)` to the functions printed so.
     by_path: BTreeMap<(String, String), Vec<DefHash>>,
     /// Each unit, for [`Graph::dump`] and the snapshot comparison.
@@ -108,6 +118,11 @@ impl Graph {
                     .impl_of
                     .insert(relation.impl_fn, (relation.trait_fn, relation.inherits));
             }
+            for follows in &unit.follows {
+                graph
+                    .follows
+                    .insert((follows.caller, follows.helper), follows.lints.clone());
+            }
             graph.units.push(unit);
         }
         graph
@@ -139,8 +154,9 @@ impl Graph {
     /// machine: one section per unit, by heading, with its functions (and
     /// their lines), its impl methods' trait methods, its calls, its impls
     /// that do more than their table entries, the places it took an entry's
-    /// word for an impl in the workspace (M2c), and the length of its
-    /// snapshot. A function in another unit is followed by
+    /// word for an impl in the workspace (M2c), the helpers with no claims
+    /// its functions with claims were checked through (#66), and the length
+    /// of its snapshot. A function in another unit is followed by
     /// ` in <crate>`. Units whose sections print the same (a proc-macro
     /// crate checked and built) are printed once.
     pub fn dump(&self) -> String {
@@ -207,10 +223,23 @@ impl Graph {
                 vouched.via
             ));
         }
-        // `fn`, `impl`, `call`, `exceeds`, `vouched`, then by text.
+        for follows in &unit.follows {
+            let found = if follows.lints.is_empty() {
+                "keeps to its claims".to_owned()
+            } else {
+                format!("finds {}", follows.lints.join(", "))
+            };
+            lines.push(format!(
+                "follows {} -> {}, {found}",
+                name(&follows.caller),
+                name(&follows.helper)
+            ));
+        }
+        // `fn`, `impl`, `call`, `exceeds`, `vouched`, `follows`, then by
+        // text.
         lines.sort_by(|a, b| {
             let rank = |line: &str| {
-                ["fn ", "impl ", "call ", "exceeds ", "vouched "]
+                ["fn ", "impl ", "call ", "exceeds ", "vouched ", "follows "]
                     .iter()
                     .position(|prefix| line.starts_with(prefix))
             };
@@ -550,7 +579,7 @@ impl Graph {
                 if !self.nodes.contains_key(&caller) || !seen.insert(caller) {
                     continue;
                 }
-                let kind = self.classify(caller, new_claims[&subject].as_ref(), voided);
+                let kind = self.classify(caller, callee, new_claims[&subject].as_ref(), voided);
                 let mut caller_chain = vec![callee];
                 caller_chain.extend(&chain);
                 found.push(self.consumer(caller, kind, &caller_chain, subjects.len() > 1));
@@ -564,10 +593,13 @@ impl Graph {
     }
 
     /// How `caller` is affected by a callee that now claims `new` (`None`:
-    /// no claims at all, an unknown callee).
+    /// no claims at all), reached through `callee`, what it calls on the
+    /// way (the subject itself, or a function with no claims that calls
+    /// it).
     fn classify(
         &self,
         caller: DefHash,
+        callee: DefHash,
         new: Option<&Claims>,
         voided: &BTreeSet<(String, String)>,
     ) -> Kind {
@@ -583,8 +615,16 @@ impl Graph {
         // (#52), so a callee that no longer fits them puts the entry in
         // doubt, and nothing reports it.
         let tabled = governing.marks.is_some_and(Marks::is_table);
-        let lints = match new {
+        // A callee with no claims in the caller's own crate is followed into
+        // its body, which the lint checked against the caller's claims
+        // (#66): what it found there decides.
+        let followed = self.follows.get(&(caller, callee));
+        let lints: Vec<&str> = match new {
             None if tabled => return Kind::Asserted,
+            None if followed.is_some_and(Vec::is_empty) => return Kind::Absorbed,
+            None if followed.is_some() => {
+                followed.into_iter().flatten().map(String::as_str).collect()
+            }
             None => {
                 // An unknown callee: an error under a checked property, a
                 // warning otherwise.
@@ -1013,6 +1053,71 @@ store (lib)
           breaks: user = pure
   coverage:
     removed: gone = pure
+"
+        );
+    }
+
+    /// A trait method declaration widened lists the callers through the
+    /// A callee that lost its claims is followed into its body by callers
+    /// with claims in its own crate (#66): they are classified by what the
+    /// lint found there, from the `follows` records, also through a helper
+    /// with no claims; callers in other crates still see an unknown callee.
+    #[test]
+    fn removed_lines_followed() {
+        use crate::facts::Follows;
+
+        let base = [file(
+            "store.lib",
+            "kept = pure\nuser = pure\nloose = effects(fs)\nquiet = pure  # allow(warrant_effects)\n\
+             far = pure\n",
+        )];
+        let head = [file(
+            "store.lib",
+            "user = pure\nloose = effects(fs)\nquiet = pure  # allow(warrant_effects)\nfar = pure\n",
+        )];
+        let mut report = diff(base, head).unwrap();
+        let mut store = unit(
+            "store.lib",
+            &[
+                (1, "kept", ""),
+                (2, "user", "pure"),
+                (3, "loose", "effects(fs)"),
+                (4, "quiet", "pure  # allow(warrant_effects)"),
+                (5, "helper", ""),
+                (6, "far", "pure"),
+            ],
+            &[],
+            &[(2, 1), (3, 1), (4, 1), (5, 1), (6, 5)],
+        );
+        let follows = |caller, helper, lints: &[&str]| Follows {
+            caller: DefHash(caller),
+            helper: DefHash(helper),
+            lints: lints.iter().map(|lint| (*lint).to_owned()).collect(),
+        };
+        store.follows = vec![
+            follows(2, 1, &[]),
+            follows(3, 1, &["warrant_effects"]),
+            follows(4, 1, &["warrant_effects"]),
+            follows(6, 5, &["warrant_effects"]),
+        ];
+        let app = unit("app.bin", &[(10, "main", "effects(fs)")], &[], &[(10, 1)]);
+        report.add_consumers(&Graph::new([store, app]));
+        assert_eq!(
+            report.to_string(),
+            "\
+store (lib)
+  voided:
+    removed: kept = pure
+      still a function at head: it lost its claims or its coverage
+      consumers:
+        app (bin)
+          breaks: main = effects(fs)
+        store (lib)
+          unclaimed: helper
+          breaks: loose = effects(fs)
+          silenced: quiet = pure  # allow(warrant_effects)
+          absorbed: user = pure
+          breaks: far = pure  (through helper)
 "
         );
     }
