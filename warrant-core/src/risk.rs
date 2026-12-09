@@ -420,7 +420,8 @@ pub fn risk(
     }
 
     let crates: BTreeSet<&str> = read.iter().map(|file| file.crate_name.as_str()).collect();
-    let first_segment = |key: &str| key.split("::").next().unwrap_or(key).to_owned();
+    // The crate a key names first; an impl key's is its type's (#78).
+    let first_segment = |key: &str| crate::key_crate(key).to_owned();
     let implicit = settings.implicit();
     let mut entries = Vec::new();
     for entry in settings.claims.entries() {
@@ -1200,6 +1201,45 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
     [warrant_lint.claims] \"std::collections::HashMap::new\" = \"deterministic, pure\"
   tokio
     [warrant_lint.default] \"tokio::time\" = \"effects(clock)\": no snapshot file for `tokio`
+"
+        );
+    }
+
+    /// An entry for one impl's method (#78) is listed under its type's
+    /// crate, and overrides the built-in entry for its type's method.
+    #[test]
+    fn configuration_entries_for_one_impl() {
+        let files = [file("app.bin", "main = effects(console)\n")];
+        let settings = settings(
+            &[
+                (
+                    "<std::fs::File as std::convert::From<std::os::fd::OwnedFd>>::from",
+                    "pure",
+                ),
+                (
+                    "<serde_json::Value as std::convert::From<u8>>::from",
+                    "pure",
+                ),
+            ],
+            &[],
+        );
+        let report = report(&files, &settings);
+        assert_eq!(report.count(Reason::Overridden), 1);
+        assert_eq!(report.count(Reason::Configuration), 1);
+        assert_eq!(
+            sections(&report),
+            "\
+silenced by configuration: dylint.toml entries that claim more than warrant-lint's built-in table for their key, so the lint passes what it would report
+  std
+    [warrant_lint.claims] \"<std::fs::File as std::convert::From<std::os::fd::OwnedFd>>::from\" = \"pure\"
+      overrides the built-in table's \"std::fs::*\" = \"effects(fs)\"
+      beyond the built-in entry: effect removed: fs
+      beyond the built-in entry: property added: idempotent
+      beyond the built-in entry: property added: pure
+
+asserted by configuration: dylint.toml entries no line carries, which nothing checks
+  serde_json
+    [warrant_lint.claims] \"<serde_json::Value as std::convert::From<u8>>::from\" = \"pure\"
 "
         );
     }

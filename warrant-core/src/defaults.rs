@@ -103,6 +103,13 @@ impl<S> Defaults<S> {
             value: value.to_owned(),
             kind,
         };
+        if key.starts_with('<') {
+            return Err(error(DefaultErrorKind::Path(PatternError::BadImpl(
+                "a default names a module, not one impl's method; give the impl's method its own \
+                 `#[warrant(...)]`, or name the module it is in"
+                    .into(),
+            ))));
+        }
         let pattern = Pattern::parse(key).map_err(|e| {
             error(match e {
                 PatternError::BareWildcard => DefaultErrorKind::Wildcard,
@@ -252,6 +259,13 @@ mod tests {
             error(&mut d, "sim::Vec<T>", "pure"),
             "`\"sim::Vec<T>\" = \"pure\"`: invalid path: `Vec<T>` is not a path segment; write \
              plain names without generic arguments or spaces, e.g. `std::vec::Vec::new`"
+        );
+        // A table's key for one impl (#78) names no module.
+        assert_eq!(
+            error(&mut d, "<sim::A as std::convert::From<u8>>::from", "pure"),
+            "`\"<sim::A as std::convert::From<u8>>::from\" = \"pure\"`: invalid path: a default \
+             names a module, not one impl's method; give the impl's method its own \
+             `#[warrant(...)]`, or name the module it is in"
         );
         assert_eq!(
             error(&mut d, "sim", "pure, determinstic"),

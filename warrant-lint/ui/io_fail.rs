@@ -154,13 +154,32 @@ fn log_unclaimed(sink: &mut Unclaimed) {
     let _ = sink.write(b"x");
 }
 
-// A stream type that reads by itself, with no table entry: unknown, called
-// directly or handed to generic code.
+// A pipe's other end may be a child process or this one, so the built-in
+// table leaves the pipe unknown as a whole, on purpose (#78): making one,
+// reading, writing, flushing and cloning an end, called directly or handed
+// to generic code. The help gives the reason, not lines to add.
 #[warrant(pure)]
 fn reads_a_pipe(pipe: &mut io::PipeReader) -> String {
     let mut text = String::new();
     let _ = pipe.read_to_string(&mut text);
     text + &slurp(pipe)
+}
+
+#[warrant(pure)]
+fn writes_a_pipe(pipe: &mut io::PipeWriter) -> io::Result<()> {
+    pipe.write_all(b"x")?;
+    pipe.flush()?;
+    dump(pipe, b"y")
+}
+
+#[warrant(pure)]
+fn makes_a_pipe() -> io::Result<(io::PipeReader, io::PipeWriter)> {
+    io::pipe()
+}
+
+#[warrant(pure)]
+fn clones_a_pipe(pipe: &io::PipeWriter) -> io::Result<io::PipeWriter> {
+    pipe.try_clone()
 }
 
 // A stream behind an `impl Write` a function returns is looked up as the

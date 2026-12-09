@@ -238,7 +238,7 @@ LL | fn closes_pipe(reader: std::io::PipeReader, writer: std::io::PipeWriter) ->
    |
    = note: a value of type `std::io::PipeReader` is dropped in `closes_pipe`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: the built-in table leaves `std::io::PipeReader::drop` out on purpose, so its claims stay unknown: a pipe's other end may be held by a child process or by this one, and the table doesn't say which (`std::io::pipe` and the pipe's reads and writes are unlisted too); if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"std::io::PipeReader::drop" = "effects(process)"`
+   = help: the built-in table leaves `std::io::PipeReader::drop` out on purpose, so its claims stay unknown: it closes a pipe's end, and the other end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"std::io::PipeReader::drop" = "effects(process)"`
    = help: otherwise, if `closes_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
    = help: if `closes_pipe` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
 
@@ -250,7 +250,7 @@ LL | fn closes_pipe(reader: std::io::PipeReader, writer: std::io::PipeWriter) ->
    |
    = note: a value of type `std::io::PipeWriter` is dropped in `closes_pipe`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: the built-in table leaves `std::io::PipeWriter::drop` out on purpose, so its claims stay unknown: a pipe's other end may be held by a child process or by this one, and the table doesn't say which (`std::io::pipe` and the pipe's reads and writes are unlisted too); if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"std::io::PipeWriter::drop" = "effects(process)"`
+   = help: the built-in table leaves `std::io::PipeWriter::drop` out on purpose, so its claims stay unknown: it closes a pipe's end, and the other end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"std::io::PipeWriter::drop" = "effects(process)"`
    = help: otherwise, if `closes_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
    = help: if `closes_pipe` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
 

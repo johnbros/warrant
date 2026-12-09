@@ -159,7 +159,11 @@ impl Builtin {
     /// A type-qualified key for a trait method (`i64::clamp`) also replaces
     /// the trait's entry for calls on that type (#17), which can't be told
     /// from the key alone, so only the entries that match the key are
-    /// compared.
+    /// compared. An impl key (#78) overrides the built-in entry with the
+    /// same key, or, with none, what the lint would use for its method on
+    /// its type (`std::process::Stdio::from` for
+    /// `<std::process::Stdio as std::convert::From<std::fs::File>>::from`),
+    /// since an entry for an impl key decides alone.
     ///
     /// Returns the entry and, if it is one of the implicit panics, the kind
     /// that layers it.
@@ -168,6 +172,12 @@ impl Builtin {
         key: &str,
         implicit: &ImplicitPanics,
     ) -> Option<(&crate::Entry<()>, Option<PanicKind>)> {
+        if self.table.lookup(key).is_none()
+            && self.implicit_panics.lookup(key).is_none()
+            && let Some(typed) = crate::impl_type_key(key)
+        {
+            return self.overridden(&typed, implicit);
+        }
         let std = self.table.lookup(key);
         let layered = self.implicit_panics.lookup(key).and_then(|entry| {
             implicit
@@ -2450,6 +2460,64 @@ dylint.toml
 "
         );
         assert_eq!(report.count(Class::Voided), 3);
+    }
+
+    /// Keys for one impl (#78) override the built-in entry with the same
+    /// key, or, with none, the one for the method on the type, which the
+    /// lint would use instead.
+    #[test]
+    fn claims_entries_for_one_impl() {
+        let stdio_file = "<std::process::Stdio as std::convert::From<std::fs::File>>::from";
+        let builtin = Builtin {
+            table: table(&[
+                ("std::fs::*", "effects(fs)"),
+                ("std::process::Stdio::*", "pure"),
+                (stdio_file, "effects(fs)"),
+            ]),
+            implicit_panics: Table::new(),
+        };
+        let head = entries(
+            &[
+                (stdio_file, "pure"),
+                (
+                    "<std::fs::File as std::convert::From<std::os::fd::OwnedFd>>::from",
+                    "pure",
+                ),
+                (
+                    "<std::process::Stdio as std::convert::From<std::io::PipeWriter>>::from",
+                    "effects(process)",
+                ),
+            ],
+            &[],
+        );
+        let files = [file("store.lib", "a = pure\n")];
+        let report = diff_with_settings(
+            files.to_vec(),
+            files.to_vec(),
+            &Settings::default(),
+            &head,
+            &builtin,
+        )
+        .unwrap();
+        assert_eq!(
+            report.to_string(),
+            "\
+dylint.toml
+  voided:
+    added: [warrant_lint.claims] \"<std::fs::File as std::convert::From<std::os::fd::OwnedFd>>::from\" = \"pure\"
+      overrides the built-in table's \"std::fs::*\" = \"effects(fs)\"
+      beyond the built-in entry: effect removed: fs
+      beyond the built-in entry: property added: idempotent
+      beyond the built-in entry: property added: pure
+    added: [warrant_lint.claims] \"<std::process::Stdio as std::convert::From<std::fs::File>>::from\" = \"pure\"
+      overrides the built-in table's \"<std::process::Stdio as std::convert::From<std::fs::File>>::from\" = \"effects(fs)\"
+      beyond the built-in entry: effect removed: fs
+      beyond the built-in entry: property added: idempotent
+      beyond the built-in entry: property added: pure
+  warrant weakened:
+    added: [warrant_lint.claims] \"<std::process::Stdio as std::convert::From<std::io::PipeWriter>>::from\" = \"effects(process)\"
+"
+        );
     }
 
     /// A changed entry is voided only for what it claims beyond the

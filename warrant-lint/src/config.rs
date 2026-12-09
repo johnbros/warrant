@@ -505,6 +505,10 @@ impl Config {
     /// built-in entry or `[warrant_lint.withheld]` pattern is under it or
     /// covers it. `None` otherwise: then only the exact key is offered.
     pub fn module_prefix(&self, key: &str, avoid: &str) -> Option<String> {
+        // An impl key (#78) is always exact.
+        if key.starts_with('<') {
+            return None;
+        }
         let (ty, _) = key.rsplit_once("::")?;
         let (module, _) = ty.rsplit_once("::")?;
         if !module.contains("::") {
@@ -859,6 +863,19 @@ mod tests {
             "std::os::windows::io::HandleOrInvalid::drop",
             "std::os::windows::io::HandleOrNull::drop",
             "std::os::windows::io::OwnedHandle::drop",
+            // Pipes, and `Stdio`s made from what the type doesn't say
+            // (#78): left unknown, though a prefix entry or the trait's
+            // would match some of them.
+            "std::io::pipe",
+            "std::io::PipeReader::try_clone",
+            "std::io::PipeWriter::try_clone",
+            "<std::process::Stdio as std::convert::From<std::io::PipeReader>>::from",
+            "<std::process::Stdio as std::convert::From<std::io::PipeWriter>>::from",
+            "<std::process::Stdio as std::convert::From<std::os::fd::OwnedFd>>::from",
+            "<std::process::Stdio as std::convert::From<std::os::windows::io::OwnedHandle>>::from",
+            "std::process::Stdio::from",
+            "std::process::Stdio::from_raw_fd",
+            "std::process::Stdio::from_raw_handle",
         ];
         for (pattern, reason) in &config.withheld {
             assert!(!reason.is_empty(), "{pattern}");
@@ -871,13 +888,19 @@ mod tests {
                         .any(|entry| entry.pattern.as_str().starts_with(&under)),
                     "{pattern} covers no entry"
                 );
-            } else if config.table.lookup(pattern).is_none() {
+            } else if unlisted.contains(&pattern.as_str()) {
                 assert!(
-                    unlisted.contains(&pattern.as_str()),
-                    "{pattern} is neither listed nor left out"
+                    config
+                        .table
+                        .lookup(pattern)
+                        .is_none_or(|entry| entry.pattern.is_prefix()),
+                    "{pattern} is listed"
                 );
             } else {
-                assert!(!unlisted.contains(&pattern.as_str()), "{pattern} is listed");
+                assert!(
+                    config.table.lookup(pattern).is_some(),
+                    "{pattern} is neither listed nor left out"
+                );
             }
         }
         // An exact reason beats a prefix's; an unlisted key needs an exact one.

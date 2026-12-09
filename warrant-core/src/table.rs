@@ -23,6 +23,17 @@
 //!
 //! A trait method called on a concrete type has two keys, the type's and
 //! the trait's; [`Table::lookup_method`] says how they combine.
+//!
+//! A method of one impl of a generic trait has a third, its *impl key*
+//! (#78), which names the trait's generic arguments:
+//!
+//! ```text
+//! "<std::process::Stdio as std::convert::From<std::fs::File>>::from" = "effects(fs)"
+//! ```
+//!
+//! The type is named as in every other key, without generic arguments; the
+//! trait's arguments are written out in full, as concrete types. An impl
+//! key is always exact (see [`impl_key`]).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -50,6 +61,9 @@ pub enum PatternError {
     WildcardNotLast,
     /// The pattern is only `*`.
     BareWildcard,
+    /// The pattern starts with `<` but is not an impl key (#78); says why,
+    /// in a sentence.
+    BadImpl(String),
 }
 
 impl fmt::Display for PatternError {
@@ -70,6 +84,7 @@ impl fmt::Display for PatternError {
                 "`*` alone would give every function the same claims; name a crate or module, \
                  e.g. `std::fs::*`",
             ),
+            PatternError::BadImpl(why) => f.write_str(why),
         }
     }
 }
@@ -77,8 +92,16 @@ impl fmt::Display for PatternError {
 impl std::error::Error for PatternError {}
 
 impl Pattern {
-    /// Parses a pattern.
+    /// Parses a pattern: a path, a prefix ending in `::*`, or an impl key
+    /// (`<Type as Trait<Args>>::method`, #78), which must be written in its
+    /// canonical form (see [`impl_key`]).
     pub fn parse(text: &str) -> Result<Pattern, PatternError> {
+        if text.starts_with('<') {
+            parse_impl_key(text)?;
+            return Ok(Pattern {
+                text: text.to_owned(),
+            });
+        }
         let segments: Vec<&str> = text.split("::").collect();
         let last = segments.len() - 1;
         for (i, segment) in segments.iter().enumerate() {
@@ -108,9 +131,262 @@ impl Pattern {
         self.text.ends_with("::*")
     }
 
+    /// Whether this is an impl key, `<Type as Trait<Args>>::method` (#78).
+    pub fn is_impl(&self) -> bool {
+        self.text.starts_with('<')
+    }
+
     /// The pattern as written.
     pub fn as_str(&self) -> &str {
         &self.text
+    }
+
+    /// The crate the pattern names first: its first segment, or, for an
+    /// impl key, the first segment of its type (`std` for
+    /// `<std::process::Stdio as std::convert::From<std::fs::File>>::from`).
+    pub fn krate(&self) -> &str {
+        key_crate(&self.text)
+    }
+}
+
+/// The crate a table key names first: see [`Pattern::krate`].
+pub fn key_crate(key: &str) -> &str {
+    let key = key.strip_prefix('<').unwrap_or(key);
+    let end = key
+        .find(|c: char| !(c == '_' || c.is_alphanumeric()))
+        .unwrap_or(key.len());
+    &key[..end]
+}
+
+/// The impl key of method `method` in the impl of trait `trait_path` with
+/// generic arguments `args` (after `Self`) for type `ty` (#78):
+/// `<std::process::Stdio as std::convert::From<std::fs::File>>::from`.
+///
+/// `ty` and `trait_path` are written as in other keys (paths without
+/// generic arguments, or a primitive's name); each of `args` is a type
+/// written out in full, in the form [`Pattern::parse`] accepts: a path with
+/// its generic arguments (`std::vec::Vec<u8>`), a primitive, `&T`, `&mut
+/// T`, `[T]`, `()`, `(T,)` or `(A, B)`, with `, ` between arguments.
+///
+/// ```
+/// use warrant_core::{impl_key, Pattern};
+///
+/// let key = impl_key(
+///     "std::process::Stdio",
+///     "std::convert::From",
+///     &["std::fs::File".to_owned()],
+///     "from",
+/// );
+/// assert_eq!(key, "<std::process::Stdio as std::convert::From<std::fs::File>>::from");
+/// assert!(Pattern::parse(&key).unwrap().is_impl());
+/// ```
+pub fn impl_key(ty: &str, trait_path: &str, args: &[String], method: &str) -> String {
+    format!("<{ty} as {trait_path}<{}>>::{method}", args.join(", "))
+}
+
+/// For an impl key, the key of its method on its type, which a call has
+/// too, and whose entries an entry for the impl key replaces (#78):
+/// `std::process::Stdio::from` for
+/// `<std::process::Stdio as std::convert::From<std::fs::File>>::from`.
+/// `None` for any other key.
+pub fn impl_type_key(key: &str) -> Option<String> {
+    if !key.starts_with('<') {
+        return None;
+    }
+    let read = Cursor { rest: key }.impl_key()?;
+    Some(format!("{}::{}", read.ty, read.method))
+}
+
+/// The form an impl key takes, for error messages.
+const IMPL_FORM: &str = "a key for one impl is written `<Type as Trait<Args>>::method`, with the \
+                         type named as in other keys (no generic arguments) and the trait's \
+                         arguments written out as concrete types, e.g. \
+                         `<std::process::Stdio as std::convert::From<std::fs::File>>::from`";
+
+/// Checks an impl key: it parses, its trait has generic arguments, and it
+/// is written in the canonical form [`impl_key`] gives, so one impl has one
+/// key.
+fn parse_impl_key(text: &str) -> Result<(), PatternError> {
+    let bad = |why: String| Err(PatternError::BadImpl(why));
+    let mut cursor = Cursor { rest: text };
+    let Some(read) = cursor.impl_key() else {
+        return bad(format!("`{text}` does not parse: {IMPL_FORM}"));
+    };
+    if read.method == "*" {
+        return bad(format!(
+            "`{text}` ends in `*`, but a key for one impl names one of its methods: {IMPL_FORM}"
+        ));
+    }
+    let Some(args) = read.args else {
+        return bad(format!(
+            "`{text}` names a trait with no generic arguments, so the impl is named by its type \
+             alone: write `{}::{}`",
+            read.ty, read.method
+        ));
+    };
+    let canonical = impl_key(&read.ty, &read.trait_path, &args, &read.method);
+    if canonical != text {
+        return bad(format!("write `{text}` as `{canonical}`"));
+    }
+    Ok(())
+}
+
+/// An impl key as read, before it is checked.
+struct ImplKey {
+    ty: String,
+    trait_path: String,
+    /// `None` if the trait has none.
+    args: Option<Vec<String>>,
+    /// The method, or `*`.
+    method: String,
+}
+
+/// Reads an impl key, leniently about spaces: [`parse_impl_key`] compares
+/// what it read with the canonical form.
+struct Cursor<'a> {
+    rest: &'a str,
+}
+
+impl<'a> Cursor<'a> {
+    /// `<Type as Trait<Args>>::method`.
+    fn impl_key(&mut self) -> Option<ImplKey> {
+        if !self.eat("<") {
+            return None;
+        }
+        let ty = self.path()?;
+        if !self.keyword("as") {
+            return None;
+        }
+        let trait_path = self.path()?;
+        let args = if self.eat("<") {
+            let args = self.args()?;
+            Some(self.eat(">").then_some(args)?)
+        } else {
+            None
+        };
+        if !self.eat(">") {
+            return None;
+        }
+        self.rest = self.rest.trim_start().strip_prefix("::")?;
+        let method = if self.eat("*") {
+            "*".to_owned()
+        } else {
+            self.ident()?.to_owned()
+        };
+        self.rest.trim().is_empty().then_some(ImplKey {
+            ty,
+            trait_path,
+            args,
+            method,
+        })
+    }
+
+    /// A type, written out in full.
+    fn ty(&mut self) -> Option<String> {
+        if self.eat("&") {
+            let mutable = self.keyword("mut");
+            let inner = self.ty()?;
+            return Some(if mutable {
+                format!("&mut {inner}")
+            } else {
+                format!("&{inner}")
+            });
+        }
+        if self.eat("[") {
+            let inner = self.ty()?;
+            return self.eat("]").then(|| format!("[{inner}]"));
+        }
+        if self.eat("(") {
+            if self.eat(")") {
+                return Some("()".to_owned());
+            }
+            let mut items = vec![self.ty()?];
+            let mut trailing = false;
+            while self.eat(",") {
+                if self.eat(")") {
+                    trailing = true;
+                    break;
+                }
+                items.push(self.ty()?);
+            }
+            if !trailing && !self.eat(")") {
+                return None;
+            }
+            // `(T)` is `T` in parentheses, not a tuple.
+            return match items.len() {
+                1 if trailing => Some(format!("({},)", items[0])),
+                1 => None,
+                _ => Some(format!("({})", items.join(", "))),
+            };
+        }
+        let path = self.path()?;
+        if self.eat("<") {
+            let args = self.args()?;
+            return self
+                .eat(">")
+                .then(|| format!("{path}<{}>", args.join(", ")));
+        }
+        Some(path)
+    }
+
+    /// Types separated by commas.
+    fn args(&mut self) -> Option<Vec<String>> {
+        let mut args = vec![self.ty()?];
+        while self.eat(",") {
+            args.push(self.ty()?);
+        }
+        Some(args)
+    }
+
+    /// A path of identifiers separated by `::`.
+    fn path(&mut self) -> Option<String> {
+        let mut path = self.ident()?.to_owned();
+        while let Some(rest) = self.rest.strip_prefix("::") {
+            let mut after = Cursor { rest };
+            let Some(segment) = after.ident() else {
+                break;
+            };
+            path.push_str("::");
+            path.push_str(segment);
+            self.rest = after.rest;
+        }
+        Some(path)
+    }
+
+    /// An identifier, after any spaces.
+    fn ident(&mut self) -> Option<&'a str> {
+        let rest = self.rest.trim_start();
+        let end = rest
+            .find(|c: char| !(c == '_' || c.is_alphanumeric()))
+            .unwrap_or(rest.len());
+        let ident = &rest[..end];
+        if !is_identifier(ident) {
+            return None;
+        }
+        self.rest = &rest[end..];
+        Some(ident)
+    }
+
+    /// `word` as a whole word, after any spaces.
+    fn keyword(&mut self, word: &str) -> bool {
+        let mut after = Cursor { rest: self.rest };
+        if after.ident() == Some(word) {
+            self.rest = after.rest;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `token`, after any spaces.
+    fn eat(&mut self, token: &str) -> bool {
+        match self.rest.trim_start().strip_prefix(token) {
+            Some(rest) => {
+                self.rest = rest;
+                true
+            }
+            None => false,
+        }
     }
 }
 
@@ -287,6 +563,10 @@ impl<S> Table<S> {
         if let Some(entry) = self.entries.get(path) {
             return Some(entry);
         }
+        // An impl key is always exact (#78).
+        if path.starts_with('<') {
+            return None;
+        }
         // Prefixes from longest to shortest: `a::b::*`, then `a::*`. A prefix
         // never matches the whole path, so `a::*` does not match `a`.
         let mut end = path.len();
@@ -440,6 +720,98 @@ mod tests {
         for (text, error) in bad {
             assert_eq!(Pattern::parse(text), Err(error), "{text:?}");
         }
+    }
+
+    /// Keys for one impl of a generic trait (#78): parsed, held to one
+    /// spelling, and matched exactly.
+    #[test]
+    fn impl_keys() {
+        for ok in [
+            "<std::process::Stdio as std::convert::From<std::fs::File>>::from",
+            "<std::string::String as std::convert::From<&str>>::from",
+            "<std::string::String as std::convert::From<&mut str>>::from",
+            "<std::vec::Vec as std::convert::From<[u8]>>::from",
+            "<a::B as c::D<(), (u8,), (i32, &[u8])>>::m",
+            "<a::B as c::D<std::vec::Vec<std::option::Option<u8>>>>::m",
+            "<str as std::convert::AsRef<std::path::Path>>::as_ref",
+        ] {
+            let pattern = Pattern::parse(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+            assert!(pattern.is_impl() && !pattern.is_prefix(), "{ok}");
+        }
+        assert_eq!(
+            Pattern::parse("<std::process::Stdio as std::convert::From<std::fs::File>>::from")
+                .unwrap()
+                .krate(),
+            "std"
+        );
+        assert_eq!(Pattern::parse("app::x::*").unwrap().krate(), "app");
+        assert!(!Pattern::parse("std::fs::read").unwrap().is_impl());
+
+        let message = |text: &str| match Pattern::parse(text) {
+            Err(PatternError::BadImpl(why)) => why,
+            other => panic!("{text}: {other:?}"),
+        };
+        // One spelling per impl.
+        assert_eq!(
+            message("<std::process::Stdio as std::convert::From< std::fs::File >>::from"),
+            "write `<std::process::Stdio as std::convert::From< std::fs::File >>::from` as \
+             `<std::process::Stdio as std::convert::From<std::fs::File>>::from`"
+        );
+        assert!(
+            message("<a::B as c::D<(u8, u8 )>>::m").ends_with("as `<a::B as c::D<(u8, u8)>>::m`")
+        );
+        // A trait with no arguments has a type key already.
+        assert_eq!(
+            message("<std::fs::File as std::io::Read>::read"),
+            "`<std::fs::File as std::io::Read>::read` names a trait with no generic arguments, \
+             so the impl is named by its type alone: write `std::fs::File::read`"
+        );
+        assert!(message("<a::B as c::D<u8>>::*").contains("ends in `*`"));
+        for bad in [
+            "<",
+            "<a::B>::m",
+            "<a::B as c::D<u8>>",
+            "<a::B as c::D<u8>>::",
+            "<a::B as c::D<u8>>::m::n",
+            "<a::B as c::D<u8>::m",
+            "<a::B<u8> as c::D<u8>>::m",
+            "<a::B as c::D<>>::m",
+            "<a::B as c::D<(u8)>>::m",
+            "<a::B as c::D<u8>>::m extra",
+            "<a::B ас c::D<u8>>::m",
+        ] {
+            assert!(message(bad).contains("does not parse"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn impl_keys_match_exactly() {
+        let t = table(&[
+            ("std::process::Stdio::*", "pure"),
+            (
+                "<std::process::Stdio as std::convert::From<std::fs::File>>::from",
+                "effects(fs)",
+            ),
+        ]);
+        assert_eq!(
+            found(
+                &t,
+                "<std::process::Stdio as std::convert::From<std::fs::File>>::from"
+            ),
+            Some("<std::process::Stdio as std::convert::From<std::fs::File>>::from")
+        );
+        // No prefix covers an impl key, not even one for its type.
+        assert_eq!(
+            found(
+                &t,
+                "<std::process::Stdio as std::convert::From<std::io::PipeWriter>>::from"
+            ),
+            None
+        );
+        assert_eq!(
+            found(&t, "std::process::Stdio::from"),
+            Some("std::process::Stdio::*")
+        );
     }
 
     #[test]

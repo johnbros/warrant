@@ -16,6 +16,9 @@ pointer_widths = [32, 48]
 "std::process::exit" = "pure, effects(may_panic)"
 "std::thread::spawn" = ["effects(network)"]
 "std::fs::write" = "assert(idempotent), effects(fs)"
+# One impl's method (#78): written canonically, and only for a generic trait.
+"<std::process::Stdio as std::convert::From< std::fs::File >>::from" = "effects(fs)"
+"<std::fs::File as std::io::Read>::read" = "effects(fs)"
 
 # A default names a module, never with `::*`; nothing is covered.
 [warrant_lint.default]

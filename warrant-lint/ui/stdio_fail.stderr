@@ -1,0 +1,113 @@
+error: `from_file` is declared `pure` but calls `<std::process::Stdio as std::convert::From<std::fs::File>>::from`, which has effect `fs`
+  --> $DIR/stdio_fail.rs:14:5
+   |
+LL |     Stdio::from(file)
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `<std::process::Stdio as std::convert::From<std::fs::File>>::from` come from the built-in table: `"<std::process::Stdio as std::convert::From<std::fs::File>>::from" = "effects(fs)"`
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `into_file` is declared `pure` but calls `<std::process::Stdio as std::convert::From<std::fs::File>>::from`, which has effect `fs`
+  --> $DIR/stdio_fail.rs:19:5
+   |
+LL |     file.into()
+   |     ^^^^^^^^^^^
+   |
+   = note: the claims on `<std::process::Stdio as std::convert::From<std::fs::File>>::from` come from the built-in table: `"<std::process::Stdio as std::convert::From<std::fs::File>>::from" = "effects(fs)"`
+
+error: `to_file` is declared `pure` but calls `std::process::Command::stdout`, which may call `<std::process::Stdio as std::convert::From<std::fs::File>>::from`, which has effect `fs`
+  --> $DIR/stdio_fail.rs:24:5
+   |
+LL |     cmd.stdout(file);
+   |     ^^^^^^^^^^^^^^^^
+   |
+   = note: `std::fs::File` is passed to `std::process::Command::stdout`, whose claims hold for implementations of `std::convert::From::from` that keep to the table's; `<std::process::Stdio as std::convert::From<std::fs::File>>::from` has `effects(fs)` from the table
+   = note: the claims on `<std::process::Stdio as std::convert::From<std::fs::File>>::from` come from the built-in table: `"<std::process::Stdio as std::convert::From<std::fs::File>>::from" = "effects(fs)"`
+
+error: `from_child` is declared `pure` but calls `<std::process::Stdio as std::convert::From<std::process::ChildStdout>>::from`, which has effect `process`
+  --> $DIR/stdio_fail.rs:30:5
+   |
+LL |     Stdio::from(out)
+   |     ^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `<std::process::Stdio as std::convert::From<std::process::ChildStdout>>::from` come from the built-in table: `"<std::process::Stdio as std::convert::From<std::process::ChildStdout>>::from" = "effects(process)"`
+
+error: `to_child` is declared `pure` but calls `std::process::Command::stdin`, which may call `<std::process::Stdio as std::convert::From<std::process::ChildStderr>>::from`, which has effect `process`
+  --> $DIR/stdio_fail.rs:35:5
+   |
+LL |     cmd.stdin(err);
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `std::process::ChildStderr` is passed to `std::process::Command::stdin`, whose claims hold for implementations of `std::convert::From::from` that keep to the table's; `<std::process::Stdio as std::convert::From<std::process::ChildStderr>>::from` has `effects(process)` from the table
+   = note: the claims on `<std::process::Stdio as std::convert::From<std::process::ChildStderr>>::from` come from the built-in table: `"<std::process::Stdio as std::convert::From<std::process::ChildStderr>>::from" = "effects(process)"`
+
+error: `from_pipe` is declared `pure` but calls `<std::process::Stdio as std::convert::From<std::io::PipeWriter>>::from`, which has no `#[warrant]` claim or table entry
+  --> $DIR/stdio_fail.rs:44:5
+   |
+LL |     Stdio::from(pipe)
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `<std::process::Stdio as std::convert::From<std::io::PipeWriter>>::from` out on purpose, so its claims stay unknown: the `Stdio` closes the pipe's end when it, or the `Command` it is given to, is dropped, and the other end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"<std::process::Stdio as std::convert::From<std::io::PipeWriter>>::from" = "effects(process)"`
+   = help: otherwise, if `from_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = note: `#[deny(warrant_unverified)]` on by default
+
+error: `to_pipe` is declared `pure` but calls `std::process::Command::stdin`, which may call `<std::process::Stdio as std::convert::From<std::io::PipeReader>>::from`, which the built-in table leaves out on purpose, so what it does is unknown
+  --> $DIR/stdio_fail.rs:49:5
+   |
+LL |     cmd.stdin(pipe);
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `std::io::PipeReader` is passed to `std::process::Command::stdin`, whose claims hold for implementations of `std::convert::From::from` that keep to the table's; `<std::process::Stdio as std::convert::From<std::io::PipeReader>>::from` is left out of the built-in table on purpose, so what it does is unknown
+   = note: the claims on `std::convert::From::from` come from the built-in table: `"std::convert::From::from" = "pure, deterministic"`
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `<std::process::Stdio as std::convert::From<std::io::PipeReader>>::from` out on purpose, so its claims stay unknown: the `Stdio` closes the pipe's end when it, or the `Command` it is given to, is dropped, and the other end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"<std::process::Stdio as std::convert::From<std::io::PipeReader>>::from" = "effects(process)"`
+   = help: otherwise, if `to_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `to_pipe` is declared `pure` but passes a value of type `std::io::PipeReader` to `std::process::Command::stdin`, which may drop it, running `std::io::PipeReader::drop`, which has no `#[warrant]` claim or table entry
+  --> $DIR/stdio_fail.rs:49:5
+   |
+LL |     cmd.stdin(pipe);
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: a value of type `std::io::PipeReader` is passed by value to `std::process::Command::stdin`, which neither returns nor stores it, so it may drop it; `std::process::Command::stdin`'s claims cover what it does, not the destructors of the types it is given
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `std::io::PipeReader::drop` out on purpose, so its claims stay unknown: it closes a pipe's end, and the other end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"std::io::PipeReader::drop" = "effects(process)"`
+   = help: otherwise, if `to_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = help: if `to_pipe` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: `from_fd` is declared `pure` but calls `<std::process::Stdio as std::convert::From<std::os::fd::OwnedFd>>::from`, which has no `#[warrant]` claim or table entry
+  --> $DIR/stdio_fail.rs:55:5
+   |
+LL |     Stdio::from(fd)
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `<std::process::Stdio as std::convert::From<std::os::fd::OwnedFd>>::from` out on purpose, so its claims stay unknown: the `Stdio` closes the handle when it, or the `Command` it is given to, is dropped, and the type doesn't say what the handle is (a file, a socket, a pipe or a child's pipe); convert it into the type it is (`File::from`) and make the `Stdio` from that, so the conversion is charged as that type's
+   = help: otherwise, if `from_fd` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `from_raw` is declared `pure` but calls `std::process::Stdio::from_raw_fd`, which has no `#[warrant]` claim or table entry
+  --> $DIR/stdio_fail.rs:61:14
+   |
+LL |     unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `std::process::Stdio::from_raw_fd` out on purpose, so its claims stay unknown: the `Stdio` takes the descriptor and closes it when it, or the `Command` it is given to, is dropped, and a raw descriptor doesn't say what it is (a file, a socket, a pipe or a child's pipe); make the type it is first (`File::from_raw_fd`) and the `Stdio` from that, so the conversion is charged as that type's
+   = help: otherwise, if `from_raw` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `from_stdout` is declared `deterministic` but calls `<std::process::Stdio as std::convert::From<std::io::Stdout>>::from`, which is not
+  --> $DIR/stdio_fail.rs:68:5
+   |
+LL |     Stdio::from(out)
+   |     ^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `<std::process::Stdio as std::convert::From<std::io::Stdout>>::from` come from the built-in table: `"<std::process::Stdio as std::convert::From<std::io::Stdout>>::from" = "pure"`
+   = note: `<std::process::Stdio as std::convert::From<std::io::Stdout>>::from` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: the built-in table leaves `<std::process::Stdio as std::convert::From<std::io::Stdout>>::from` without `deterministic` on purpose: it describes a process to start with the platform's paths, arguments and environment; build it outside the code that must be deterministic
+   = help: if `from_stdout` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = note: `#[deny(warrant_deterministic)]` on by default
+
+error: aborting due to 11 previous errors
+

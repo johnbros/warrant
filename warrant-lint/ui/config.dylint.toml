@@ -18,6 +18,16 @@
 # `serde_json::Value::<method>` entry says otherwise.
 "serde_json::Value::*" = "pure, deterministic"
 "serde_json::Error::*" = "pure, deterministic"
+# Every pipe this project makes leads to a child process: the built-in table
+# leaves pipes unknown on purpose (#78), and these entries say what they do.
+"std::io::pipe" = "effects(process)"
+"std::io::PipeWriter::*" = "effects(process)"
+# A destructor the built-in table leaves out needs an exact entry: the
+# `::*` entry above does not cover it.
+"std::io::PipeReader::drop" = "effects(process)"
+"std::io::PipeWriter::drop" = "effects(process)"
+# One impl's method, written as `<Type as Trait<Args>>::method` (#78).
+"<std::process::Stdio as std::convert::From<std::io::PipeReader>>::from" = "effects(process)"
 # Functions written in the crate being checked: these entries match, but
 # don't apply, since such functions can carry a `#[warrant]` (#22).
 "config::hand_written" = "pure"

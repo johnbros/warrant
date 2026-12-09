@@ -106,10 +106,10 @@ use rustc_mir_dataflow::move_paths::{LookupResult, MoveData};
 use rustc_mir_dataflow::{Analysis, on_all_children_bits};
 use rustc_session::Session;
 
-use rustc_span::{DesugaringKind, ExpnKind, MacroKind, Span};
+use rustc_span::{DesugaringKind, ExpnKind, MacroKind, Span, sym};
 use warrant_core::implicit::{ImplicitPanics, PanicKind};
 use warrant_core::widths::{self, PointerWidths};
-use warrant_core::{Claims, Effect, Entry, Property};
+use warrant_core::{Claims, Effect, Entry, Found, Property};
 
 use crate::config::{Config, Divisor, Origin};
 
@@ -1225,7 +1225,7 @@ impl Warrant {
         let Reach {
             found: reached,
             vouched,
-        } = self.reached(cx, typing_env, vec![clause], &[], &[]);
+        } = self.reached(cx, typing_env, vec![clause], &[], &[], None);
         self.note_reached(site.caller, &reached);
         let through = Through::Dyn {
             source: source.to_string(),
@@ -2180,6 +2180,48 @@ impl Warrant {
             .filter(|ty| paths::is_foreign_type(*ty))
             .and_then(|ty| paths::type_path(tcx, ty))
             .map(|ty| format!("{ty}::{}", tcx.item_name(def_id)));
+        // A method of one impl of a generic trait has a key of its own
+        // (#78), `<std::process::Stdio as std::convert::From<std::fs::File>>::from`,
+        // whose entry decides alone.
+        let impl_key = args.and_then(|args| impl_key_of_call(cx, def_id, args));
+        if let Some(key) = &impl_key
+            && let Some(entry) = self.config.table.lookup(key)
+        {
+            let withheld = (entry.source != Origin::DylintToml)
+                .then(|| self.config.withheld(key))
+                .flatten()
+                .map(|(reason, _)| reason);
+            return Callee {
+                def_id,
+                name: key.clone(),
+                claims: Some((Cow::Borrowed(&entry.claims), Source::Table(vec![entry]))),
+                keys: Vec::new(),
+                impl_fn,
+                exceeds_default: None,
+                hand_written_entry: None,
+                unlisted_stream: None,
+                withheld,
+            };
+        }
+        // Left out on purpose (#64, #78): neither the type's prefix entry
+        // nor the trait's entry vouches for it.
+        if let Some((key, reason)) = [&impl_key, &typed]
+            .into_iter()
+            .flatten()
+            .find_map(|key| self.left_out(key).map(|reason| (key, reason)))
+        {
+            return Callee {
+                def_id,
+                name: key.clone(),
+                claims: None,
+                keys: vec![key.clone()],
+                impl_fn,
+                exceeds_default: None,
+                hand_written_entry: None,
+                unlisted_stream: None,
+                withheld: Some(reason),
+            };
+        }
 
         if let Some(found) = self
             .config
@@ -2197,6 +2239,21 @@ impl Warrant {
                 && !self.wraps_stream(cx, def_id, args, impl_fn)
             {
                 let type_key = typed.rsplit_once("::").map_or(typed.as_str(), |(ty, _)| ty);
+                // A stream left out on purpose (#78: a pipe's ends): the
+                // reason, not the lines to add.
+                if let Some((reason, true)) = self.config.withheld(&format!("{type_key}::*")) {
+                    return Callee {
+                        def_id,
+                        name: typed.clone(),
+                        claims: None,
+                        keys: vec![typed.clone()],
+                        impl_fn,
+                        exceeds_default: None,
+                        hand_written_entry: None,
+                        unlisted_stream: None,
+                        withheld: Some(reason),
+                    };
+                }
                 return Callee {
                     def_id,
                     name: typed.clone(),
@@ -2247,6 +2304,24 @@ impl Warrant {
             hand_written_entry: None,
             unlisted_stream: None,
             withheld,
+        }
+    }
+
+    /// The built-in table's reason for leaving `key`, the type-qualified
+    /// key of a trait method (`std::process::Stdio::from`) or an impl key
+    /// (#78), out on purpose: an exact reason in `[warrant_lint.withheld]`
+    /// for a key with no exact entry. The call is then unknown, whatever
+    /// prefix entry for the type or entry for the trait would otherwise
+    /// vouch for it, as dropping a value with such a `::drop` key is (#64).
+    /// `None` if one of the project's own entries matches the key: the
+    /// decision is then the project's.
+    fn left_out(&self, key: &str) -> Option<&str> {
+        let Some((reason, true)) = self.config.withheld(key) else {
+            return None;
+        };
+        match self.config.table.lookup(key) {
+            Some(entry) if entry.source == Origin::DylintToml || !entry.pattern.is_prefix() => None,
+            _ => Some(reason),
         }
     }
 
@@ -2325,6 +2400,8 @@ impl Warrant {
         else {
             return Reach::default();
         };
+        let called = def_id;
+        let given_args = args;
         let (def_id, args) = match ty::Instance::try_resolve(tcx, typing_env, def_id, args) {
             Ok(Some(instance)) => match instance.def {
                 ty::InstanceKind::Item(item) => (item, instance.args),
@@ -2332,6 +2409,22 @@ impl Warrant {
             },
             _ => (def_id, args),
         };
+        // A blanket impl's method (`impl<T, U: From<T>> Into<U> for T`)
+        // hands what it is given on through its bounds (`Stdio:
+        // From<PipeReader>`): name the type given, not the bound's.
+        let given = tcx
+            .impl_of_assoc(def_id)
+            .filter(|&impl_id| {
+                def_id != called
+                    && matches!(
+                        tcx.type_of(impl_id)
+                            .instantiate_identity()
+                            .skip_normalization()
+                            .kind(),
+                        ty::Param(_)
+                    )
+            })
+            .and_then(|_| given_args.first()?.as_type());
         let clauses = tcx
             .clauses_of(def_id)
             .instantiate(tcx, args)
@@ -2357,7 +2450,7 @@ impl Warrant {
         } else {
             Vec::new()
         };
-        let reach = self.reached(cx, typing_env, clauses, &exclude, &returned);
+        let reach = self.reached(cx, typing_env, clauses, &exclude, &returned, given);
         self.note_reached(caller, &reach.found);
         reach
     }
@@ -2369,7 +2462,9 @@ impl Warrant {
     /// more than the table's entry for the trait method they implement, or,
     /// with no claim, do more than it (see [`Self::table_default`]). In the
     /// order found, each impl method once, leaving out those in `exclude`
-    /// and the impls of the types in `returned`.
+    /// and the impls of the types in `returned`. `given`, for the bounds of
+    /// a blanket impl's method, is the type the call was given, which the
+    /// notes name as passed (#78).
     ///
     /// A generic callee is assumed to call any method of the impls its
     /// bounds select. That over-approximates (`size_hint` on an iterator
@@ -2382,6 +2477,7 @@ impl Warrant {
         clauses: Vec<ty::Clause<'tcx>>,
         exclude: &[DefId],
         returned: &[Ty<'tcx>],
+        given: Option<Ty<'tcx>>,
     ) -> Reach {
         /// How many impls deep to follow bounds (`Rev<Filter<Map<..>>>`).
         const DEPTH: usize = 8;
@@ -2389,12 +2485,15 @@ impl Warrant {
         let mut found: Vec<Reached> = Vec::new();
         let mut vouched: Vec<Vouch> = Vec::new();
         let mut seen: Vec<ty::TraitRef<'tcx>> = Vec::new();
-        let mut work: Vec<(ty::Clause<'tcx>, usize)> = clauses
+        // Each bound with its depth and, for one a blanket impl hands on
+        // (`impl<T, U: From<T>> Into<U> for T`), the type that was given:
+        // `File` for `Stdio: From<File>` reached from `File: Into<Stdio>`.
+        let mut work: Vec<(ty::Clause<'tcx>, usize, Option<Ty<'tcx>>)> = clauses
             .into_iter()
             .rev()
-            .map(|clause| (clause, 0))
+            .map(|clause| (clause, 0, given))
             .collect();
-        while let Some((clause, depth)) = work.pop() {
+        while let Some((clause, depth, given)) = work.pop() {
             for clause in ty::elaborate::elaborate(tcx, [clause]) {
                 let Some(predicate) = clause
                     .as_trait_clause()
@@ -2430,7 +2529,7 @@ impl Warrant {
                 else {
                     continue;
                 };
-                let reach = self.impl_excess(cx, data.impl_def_id, trait_ref.self_ty());
+                let reach = self.impl_excess(cx, data.impl_def_id, trait_ref);
                 for excess in reach.found {
                     if exclude.contains(&excess.impl_fn)
                         || found.iter().any(|known| known.impl_fn == excess.impl_fn)
@@ -2438,7 +2537,7 @@ impl Warrant {
                         continue;
                     }
                     found.push(Reached {
-                        ty: trait_ref.self_ty().to_string(),
+                        ty: given.unwrap_or(trait_ref.self_ty()).to_string(),
                         ..excess
                     });
                 }
@@ -2452,9 +2551,17 @@ impl Warrant {
                     }
                 }
                 if depth < DEPTH {
+                    let blanket = matches!(
+                        tcx.type_of(data.impl_def_id)
+                            .instantiate_identity()
+                            .skip_normalization()
+                            .kind(),
+                        ty::Param(_)
+                    );
+                    let given = blanket.then(|| given.unwrap_or(trait_ref.self_ty()));
                     let nested = tcx.clauses_of(data.impl_def_id).instantiate(tcx, data.args);
                     for clause in nested.clauses.into_iter().rev() {
-                        work.push((clause.skip_normalization(), depth + 1));
+                        work.push((clause.skip_normalization(), depth + 1, given));
                     }
                 }
             }
@@ -2485,9 +2592,10 @@ impl Warrant {
         &self,
         cx: &LateContext<'tcx>,
         impl_id: DefId,
-        self_ty: Ty<'tcx>,
+        trait_ref: ty::TraitRef<'tcx>,
     ) -> Reach {
         let tcx = cx.tcx;
+        let self_ty = trait_ref.self_ty();
         let mut found = Vec::new();
         let mut vouched = Vec::new();
         let mut foreign: Option<Reached> = None;
@@ -2558,13 +2666,45 @@ impl Warrant {
                     let Some(ty) = type_key.as_ref().filter(|_| !delegates) else {
                         continue;
                     };
-                    let key = format!("{ty}::{}", tcx.item_name(impl_fn));
-                    match self
-                        .config
-                        .table
-                        .lookup_method(Some(&key), Some(&bound.name))
-                    {
-                        Some(typed) if typed.typed => {
+                    let method = tcx.item_name(impl_fn);
+                    let typed_key = format!("{ty}::{method}");
+                    // This impl's own key (#78) decides alone; one left
+                    // out on purpose is unknown.
+                    let impl_key = paths::impl_key(tcx, trait_ref, method.as_str());
+                    let exact = impl_key
+                        .as_ref()
+                        .and_then(|key| Some((key, self.config.table.lookup(key)?)));
+                    let withheld = [impl_key.as_ref(), Some(&typed_key)]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|key| self.left_out(key).map(|reason| (key, reason)))
+                        .filter(|_| exact.is_none());
+                    let (key, found) = match exact {
+                        Some((key, entry)) => (
+                            key.clone(),
+                            Some(Found {
+                                claims: Cow::Borrowed(&entry.claims),
+                                entries: vec![entry],
+                                typed: true,
+                            }),
+                        ),
+                        None => (
+                            typed_key.clone(),
+                            self.config
+                                .table
+                                .lookup_method(Some(&typed_key), Some(&bound.name)),
+                        ),
+                    };
+                    match (withheld, found) {
+                        (Some((key, reason)), _) => (
+                            None,
+                            ReachedKind::Withheld {
+                                key: key.clone(),
+                                reason: reason.to_owned(),
+                            },
+                            None,
+                        ),
+                        (None, Some(typed)) if typed.typed => {
                             // A documented panic is one the generic code
                             // would trigger, and std's keeps the trait's
                             // contract; an implicit one (#57: overflow, an
@@ -2599,10 +2739,23 @@ impl Warrant {
                                 Some(note),
                             )
                         }
-                        _ if is_io_trait(tcx, tcx.parent(trait_fn))
-                            && !is_stream_wrapper(tcx, impl_id) =>
+                        (None, _)
+                            if is_io_trait(tcx, tcx.parent(trait_fn))
+                                && !is_stream_wrapper(tcx, impl_id) =>
                         {
-                            (None, ReachedKind::Unlisted { key }, None)
+                            // A stream left out on purpose (#78: a pipe's
+                            // ends) has a reason instead of keys to add.
+                            match self.config.withheld(&format!("{ty}::*")) {
+                                Some((reason, true)) => (
+                                    None,
+                                    ReachedKind::Withheld {
+                                        key,
+                                        reason: reason.to_owned(),
+                                    },
+                                    None,
+                                ),
+                                _ => (None, ReachedKind::Unlisted { key }, None),
+                            }
                         }
                         _ => {
                             vouch(impl_fn, trait_fn, table_claims);
@@ -2623,7 +2776,9 @@ impl Warrant {
             };
             if !matches!(
                 reached.kind,
-                ReachedKind::Table { .. } | ReachedKind::Unlisted { .. }
+                ReachedKind::Table { .. }
+                    | ReachedKind::Unlisted { .. }
+                    | ReachedKind::Withheld { .. }
             ) {
                 found.push(reached);
                 continue;
@@ -3328,7 +3483,10 @@ impl Warrant {
                     // pipe's end): the built-in table leaves its `drop` out
                     // on purpose, with a reason in `[warrant_lint.withheld]`,
                     // and it is unknown, not vouched for by the trait's
-                    // entry (#64).
+                    // entry (#64). Only an exact `::drop` entry (above)
+                    // says what it does: a prefix entry for the type
+                    // (`"std::io::PipeWriter::*"`) does not, since std's
+                    // fields aren't walked and nothing else would charge it.
                     if let Some(key) = &key
                         && let Some((reason, true)) = self.config.withheld(key)
                     {
@@ -5686,6 +5844,11 @@ enum ReachedKind {
     /// the table has no entry for its type under this key, so what it does
     /// with the stream is unknown.
     Unlisted { key: String },
+    /// None: it is in another crate, and the built-in table leaves it out
+    /// on purpose under this key, for this reason (#78: an impl key such as
+    /// `<std::process::Stdio as std::convert::From<std::io::PipeWriter>>::from`,
+    /// or a pipe's end as a stream), so what it does is unknown.
+    Withheld { key: String, reason: String },
 }
 
 /// How a function reaches trait impls it does not call by name.
@@ -6015,9 +6178,58 @@ fn check_reached(
         );
     }
 
+    // Left out of the built-in table on purpose (#78): the reason, and no
+    // line to add.
+    let withheld: Vec<(&Reached, &str, &str)> = reached
+        .iter()
+        .filter_map(|r| match &r.kind {
+            ReachedKind::Withheld { key, reason } if r.claims.is_none() => {
+                Some((r, key.as_str(), reason.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    if !withheld.is_empty() {
+        let by: Vec<&Reached> = withheld.iter().map(|(reached, _, _)| *reached).collect();
+        let context = context_for(&by);
+        let help = withheld
+            .iter()
+            .map(|(_, key, reason)| {
+                format!(
+                    "the built-in table leaves `{key}` out on purpose, so its claims stay \
+                     unknown: {reason}"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        report_unknown_call(
+            cx,
+            site,
+            site.span,
+            context,
+            UnknownCall {
+                what: format!(
+                    "{}, which the built-in table leaves out on purpose, so what {} is unknown",
+                    through.phrase(&by),
+                    if by.len() == 1 { "it does" } else { "they do" },
+                ),
+                notes: Vec::new(),
+                help,
+                callee: join_names(by.iter().map(|reached| reached.name.as_str())),
+            },
+            None,
+        );
+    }
+
     let unknown: Vec<&Reached> = reached
         .iter()
-        .filter(|r| r.claims.is_none() && !matches!(r.kind, ReachedKind::Unlisted { .. }))
+        .filter(|r| {
+            r.claims.is_none()
+                && !matches!(
+                    r.kind,
+                    ReachedKind::Unlisted { .. } | ReachedKind::Withheld { .. }
+                )
+        })
         .collect();
     if let Some(first) = unknown.first() {
         let context = context_for(&unknown);
@@ -6067,6 +6279,9 @@ fn reached_has(cx: &LateContext<'_>, reached: &Reached) -> String {
             format!("has `{claims}` from a default, with no `#[warrant]` of its own")
         }
         (Some(claims), ReachedKind::Declared) => format!("declares `{claims}`"),
+        (Some(claims), ReachedKind::Table { key, .. }) if *key == reached.name => {
+            format!("has `{claims}` from the table")
+        }
         (Some(claims), ReachedKind::Table { key, .. }) => {
             format!("has `{claims}` from the table, under `{key}`")
         }
@@ -6083,6 +6298,12 @@ fn reached_has(cx: &LateContext<'_>, reached: &Reached) -> String {
         (None, ReachedKind::Unlisted { key }) => format!(
             "has no table entry for its type (`{key}`), so what it does with the stream is \
              unknown"
+        ),
+        (None, ReachedKind::Withheld { key, .. }) if *key == reached.name => {
+            "is left out of the built-in table on purpose, so what it does is unknown".into()
+        }
+        (None, ReachedKind::Withheld { key, .. }) => format!(
+            "is left out of the built-in table on purpose (`{key}`), so what it does is unknown"
         ),
         (None, ReachedKind::Quiet { may: true, .. }) => {
             "has no `#[warrant]` claim and may do more (see the warning on it)".into()
@@ -8077,6 +8298,54 @@ fn impl_of_call<'tcx>(
     }
 }
 
+/// For a call to trait method `def_id` with generic arguments `args`, the
+/// impl key of the method that runs (#78, [`paths::impl_key`]), if the
+/// trait has generic arguments and they are known here.
+fn impl_key_of_call<'tcx>(
+    cx: &LateContext<'tcx>,
+    def_id: DefId,
+    args: GenericArgsRef<'tcx>,
+) -> Option<String> {
+    let tcx = cx.tcx;
+    if !is_trait_method(cx, def_id)
+        || args.len() != tcx.generics_of(def_id).count()
+        || args.has_escaping_bound_vars()
+    {
+        return None;
+    }
+    let trait_id = tcx.parent(def_id);
+    if tcx.generics_of(trait_id).count() < 2 {
+        return None;
+    }
+    let typing_env = cx.typing_env().with_post_analysis_normalized(tcx);
+    let args = tcx
+        .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new_wip(args))
+        .ok()?;
+    let trait_ref = ty::TraitRef::from_assoc(tcx, trait_id, args);
+    if trait_ref.has_param() {
+        return None;
+    }
+    let trait_ref = reveal_self(tcx, typing_env, trait_ref);
+    // `file.into()` runs std's blanket `impl<T, U: From<T>> Into<U> for T`,
+    // which is `U::from(file)`: its key is the `From` impl's, so the type's
+    // own prefix entry (`std::fs::*`) does not decide what the conversion
+    // does.
+    if tcx.is_diagnostic_item(sym::Into, trait_id)
+        && let Some(from) = tcx.get_diagnostic_item(sym::From)
+        && let Ok(Some(instance)) = ty::Instance::try_resolve(tcx, typing_env, def_id, args)
+        && let ty::InstanceKind::Item(item) = instance.def
+        && let Some(impl_id) = tcx.impl_of_assoc(item)
+        && matches!(tcx.type_of(impl_id).skip_binder().kind(), ty::Param(_))
+    {
+        let [this, target] = trait_ref.args.as_slice() else {
+            return None;
+        };
+        let from = ty::TraitRef::new(tcx, from, [*target, *this]);
+        return paths::impl_key(tcx, from, "from");
+    }
+    paths::impl_key(tcx, trait_ref, tcx.item_name(def_id).as_str())
+}
+
 fn is_trait_method(cx: &LateContext<'_>, def_id: DefId) -> bool {
     cx.tcx.def_kind(def_id) == DefKind::AssocFn
         && cx.tcx.def_kind(cx.tcx.parent(def_id)) == DefKind::Trait
@@ -8204,6 +8473,9 @@ mod tests {
             "fmt_fail",
             "drop_pass",
             "drop_fail",
+            // `Stdio` made from a handle, charged at the conversion (#78).
+            "stdio_pass",
+            "stdio_fail",
             // Local helpers with no claims, followed from functions with
             // claims (#66).
             "helpers_pass",

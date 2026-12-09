@@ -1,5 +1,5 @@
 error: `pure_but_writes_json` is declared `pure` but calls `serde_json::to_writer`, which has effect `fs`
-  --> $DIR/config.rs:29:13
+  --> $DIR/config.rs:31:13
    |
 LL |     let _ = serde_json::to_writer(out, &qty);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -8,7 +8,7 @@ LL |     let _ = serde_json::to_writer(out, &qty);
    = note: `#[deny(warrant_effects)]` on by default
 
 error: `reload` is declared `idempotent` but calls `std::fs::write`, which is not
-  --> $DIR/config.rs:37:13
+  --> $DIR/config.rs:39:13
    |
 LL |     let _ = std::fs::write(path, &text);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -19,7 +19,7 @@ LL |     let _ = std::fs::write(path, &text);
    = note: `#[deny(warrant_idempotent)]` on by default
 
 error: `to_json_strictly` is declared `deterministic` but calls `serde_json::to_string`, which is not
-  --> $DIR/config.rs:52:5
+  --> $DIR/config.rs:54:5
    |
 LL |     serde_json::to_string(&qty).unwrap_or_default()
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -34,7 +34,7 @@ LL |     serde_json::to_string(&qty).unwrap_or_default()
    = note: `#[deny(warrant_deterministic)]` on by default
 
 error: `has_cause` is declared `deterministic` but calls `serde_json::Error::source`, which is not
-  --> $DIR/config.rs:61:5
+  --> $DIR/config.rs:63:5
    |
 LL |     std::error::Error::source(error).is_some()
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -48,13 +48,13 @@ LL |     std::error::Error::source(error).is_some()
    = help: if `has_cause` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `uses_local_helpers` is declared `pure` but calls `hand_written`, which calls `std::io::_print`, which has effect `console`
-  --> $DIR/config.rs:98:5
+  --> $DIR/config.rs:100:5
    |
 LL |     hand_written(x) + generated_here(x)
    |     ^^^^^^^^^^^^^^^
    |
 note: here `hand_written` calls `std::io::_print`, which has effect `console`
-  --> $DIR/config.rs:81:5
+  --> $DIR/config.rs:83:5
    |
 LL |     println!("{x}");
    |     ^^^^^^^^^^^^^^^
@@ -63,13 +63,13 @@ LL |     println!("{x}");
    = note: the claims on `std::io::_print` come from the built-in table: `"std::io::_print" = "effects(console)"`
 
 error: `uses_local_helpers` is declared `pure` but calls `generated_here`, which calls `std::io::_eprint`, which has effect `console`
-  --> $DIR/config.rs:98:23
+  --> $DIR/config.rs:100:23
    |
 LL |     hand_written(x) + generated_here(x)
    |                       ^^^^^^^^^^^^^^^^^
    |
 note: here `generated_here` calls `std::io::_eprint`, which has effect `console`
-  --> $DIR/config.rs:94:1
+  --> $DIR/config.rs:96:1
    |
 LL | make_helper!();
    | ^^^^^^^^^^^^^^
@@ -77,5 +77,23 @@ LL | make_helper!();
    = note: `generated_here` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `uses_local_helpers`, which calls it
    = note: the claims on `std::io::_eprint` come from the built-in table: `"std::io::_eprint" = "effects(console)"`
 
-error: aborting due to 6 previous errors
+error: `pipe_to_stdio` is declared `pure` but calls `<std::process::Stdio as std::convert::From<std::io::PipeReader>>::from`, which has effect `process`
+  --> $DIR/config.rs:118:5
+   |
+LL |     Stdio::from(reader)
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the claims on `<std::process::Stdio as std::convert::From<std::io::PipeReader>>::from` come from `dylint.toml`: `"<std::process::Stdio as std::convert::From<std::io::PipeReader>>::from" = "effects(process)"`
+
+error: `closes_a_pipe` is declared `pure` but drops a value of type `std::io::PipeWriter`, running `std::io::PipeWriter::drop`, which has effect `process`
+  --> $DIR/config.rs:123:18
+   |
+LL | fn closes_a_pipe(writer: io::PipeWriter) -> bool {
+   |                  ^^^^^^
+   |
+   = note: a value of type `std::io::PipeWriter` is dropped in `closes_a_pipe`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = note: the claims on `std::io::PipeWriter::drop` come from `dylint.toml`: `"std::io::PipeWriter::drop" = "effects(process)"`
+   = help: if `closes_a_pipe` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: aborting due to 8 previous errors
 

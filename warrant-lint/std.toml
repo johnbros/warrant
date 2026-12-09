@@ -22,6 +22,10 @@
 # entry on a type can't hide a trait entry's `may_panic`, and a trait entry
 # can't hide a type's effect; to give one method on one type other claims,
 # write its exact type-qualified key.
+# A method of one impl of a generic trait can also be keyed by the impl
+# (#78): `<std::process::Stdio as std::convert::From<std::fs::File>>::from`,
+# the type named as in other keys and the trait's arguments written out in
+# full. Such a key is always exact, and its entry decides alone.
 #
 # How this table is written:
 #   - Unknown is not pure. A function is listed only when its claim is clear.
@@ -113,8 +117,17 @@
 #   - Dropping a handle whose kind the type doesn't say: `OwnedFd`,
 #     Windows's `OwnedHandle`, `HandleOrNull` and `HandleOrInvalid`, and a
 #     pipe's ends, `PipeReader` and `PipeWriter` (#64; see Destructors).
+#   - Anonymous pipes as a whole (#78): `std::io::pipe`, `try_clone` and
+#     the reads, writes and flushes on a `PipeReader` or `PipeWriter`, as
+#     well as their drops. The other end may be held by a child process
+#     (`process`) or by this one (`pure`), and the type doesn't say which.
+#   - Making a `Stdio` from a handle whose kind the type doesn't say or from
+#     a pipe's end, and from anything else this table has no `From` impl
+#     key for (#78; see Processes).
 # Each has a reason in `[warrant_lint.withheld]`, so the help for a call to
-# one says why and what to use instead, not which line to add (#71).
+# one says why and what to use instead, not which line to add (#71). For a
+# key of a trait method on a type, the reason is also what keeps it unknown:
+# no prefix entry for the type or entry for the trait vouches for it.
 
 [warrant_lint.claims]
 
@@ -409,9 +422,10 @@
 # its inner stream's `write`, which the lint charges through the `W: Write`
 # bound of its `Drop` impl; `LineWriter` has no `Drop` impl and flushes
 # through the `BufWriter` it holds, which the lint walks into (#64).
-# Not caught: a handle moved into a `Stdio` (`Stdio::from(file)`), closed
-# when the `Stdio` or its `Command` is dropped; listing `Stdio` would charge
-# `Stdio::piped()` handed to `Command::stdout` the same.
+# A handle moved into a `Stdio` (`Stdio::from(file)`) is closed when the
+# `Stdio` or its `Command` is dropped, which is `pure`, since listing
+# `Stdio` would charge `Stdio::piped()` handed to `Command::stdout` the
+# same; the conversion is charged instead (#78; see Processes).
 "std::ops::Drop::drop" = "pure, deterministic"
 "std::fs::DirEntry::drop" = "effects(fs)"
 "std::fs::File::drop" = "effects(fs)"
@@ -1760,6 +1774,31 @@
 "std::process::ExitStatusError::*" = "pure, deterministic"
 "std::process::Output::*" = "pure, deterministic"
 "std::process::Stdio::*" = "pure"
+# A `Stdio` made from a handle owns it, and closes it when the `Stdio`, or
+# the `Command` it is given to, is dropped; that drop is `Stdio::*`'s
+# `pure`, since listing `Stdio`'s drop would charge `Stdio::piped()` the
+# same. So the conversion is charged instead, as a value converted to `dyn`
+# is, with the effect of closing what it takes (#78; the `::drop` entries
+# under Destructors): one key for each of std's `From` impls for `Stdio`
+# (the pinned nightly's, on every platform), naming the handle.
+# `handle.into()` is keyed as the `From` impl it calls, and
+# `Command::stdout`/`stdin`/`stderr`, which take any `T: Into<Stdio>`,
+# reach these impls through their bounds. `io::Stdout` and `io::Stderr`
+# hold no handle: on Unix the `Stdio` borrows the descriptor (`StaticFd`),
+# on Windows it names the stream (`InheritSpecific`), and dropping either
+# closes nothing (the descriptor is duplicated only at `spawn`), so they
+# are `pure`, as `Stdio::inherit()` is. A handle whose kind the type
+# doesn't say (`OwnedFd`, `OwnedHandle`) and a pipe's ends are left out,
+# with reasons in `[warrant_lint.withheld]`, as is `Stdio::from` for an impl
+# this table doesn't list, so none of them is `Stdio::*`'s `pure`.
+"<std::process::Stdio as std::convert::From<std::fs::File>>::from" = "effects(fs)"
+"<std::process::Stdio as std::convert::From<std::io::Stderr>>::from" = "pure"
+"<std::process::Stdio as std::convert::From<std::io::Stdout>>::from" = "pure"
+"<std::process::Stdio as std::convert::From<std::process::ChildStderr>>::from" = "effects(process)"
+"<std::process::Stdio as std::convert::From<std::process::ChildStdin>>::from" = "effects(process)"
+"<std::process::Stdio as std::convert::From<std::process::ChildStdout>>::from" = "effects(process)"
+# `From<T> for T`, which converts nothing.
+"<std::process::Stdio as std::convert::From<std::process::Stdio>>::from" = "pure"
 
 # --- Hashing (#22 follow-up) ---------------------------------------------------
 # `Hash` and `Hasher` describe each method apart from the hasher and the value
@@ -1972,10 +2011,16 @@
 # whose result differs between runs or machines, or a key left unlisted so
 # that calls stay unknown (the header's "Deliberately not listed"). For a
 # `<type>::drop` key, the exact reason is also what keeps the drop unknown:
-# an unlisted one would be vouched for by `Drop::drop`'s entry (#64). A
-# diagnostic that would offer a `dylint.toml` line saying the opposite
-# ("if `HashMap::values` really is deterministic, say so") gives the
-# reason and the alternative instead: the line would override a decision,
+# an unlisted one would be vouched for by `Drop::drop`'s entry (#64). So it
+# is for any key of a trait method on a type, or of one impl, with no exact
+# entry (#78: `std::process::Stdio::from`, `<std::process::Stdio as
+# std::convert::From<std::io::PipeWriter>>::from`): neither the type's
+# prefix entry nor the trait's entry vouches for it, unless the project's
+# own entry matches the key. A stream's `<type>::*` reason (a pipe's ends)
+# keeps reads and writes on it unknown with that reason instead of the
+# lines to add. A diagnostic that would offer a `dylint.toml` line saying
+# the opposite ("if `HashMap::values` really is deterministic, say so")
+# gives the reason and the alternative instead: the line would override a decision,
 # not fill a gap. Keys are matched as table keys are, an exact key over the
 # longest `prefix::*`; an unlisted key needs an exact one. A prefix covers
 # only what the table decided under it: `f32::*`/`f64::*` stay out, since
@@ -2027,8 +2072,25 @@
 "std::os::windows::io::HandleOrInvalid::drop" = "it closes a handle whose kind the type doesn't say (a file, a socket, a pipe or a child's pipe), so the table can't say what closing it does; convert it into the type it is (`File::from`, `TcpStream::from`) and drop that, so the drop is charged as that type's"
 "std::os::windows::io::HandleOrNull::drop" = "it closes a handle whose kind the type doesn't say (a file, a socket, a pipe or a child's pipe), so the table can't say what closing it does; convert it into the type it is (`File::from`, `TcpStream::from`) and drop that, so the drop is charged as that type's"
 "std::os::windows::io::OwnedHandle::drop" = "it closes a handle whose kind the type doesn't say (a file, a socket, a pipe or a child's pipe), so the table can't say what closing it does; convert it into the type it is (`File::from`, `TcpStream::from`) and drop that, so the drop is charged as that type's"
-"std::io::PipeReader::drop" = "a pipe's other end may be held by a child process or by this one, and the table doesn't say which (`std::io::pipe` and the pipe's reads and writes are unlisted too); if every pipe the project makes leads to a child process, say so in `dylint.toml`: `\"std::io::PipeReader::drop\" = \"effects(process)\"`"
-"std::io::PipeWriter::drop" = "a pipe's other end may be held by a child process or by this one, and the table doesn't say which (`std::io::pipe` and the pipe's reads and writes are unlisted too); if every pipe the project makes leads to a child process, say so in `dylint.toml`: `\"std::io::PipeWriter::drop\" = \"effects(process)\"`"
+"std::io::PipeReader::drop" = "it closes a pipe's end, and the other end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `\"std::io::PipeReader::drop\" = \"effects(process)\"`"
+"std::io::PipeWriter::drop" = "it closes a pipe's end, and the other end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `\"std::io::PipeWriter::drop\" = \"effects(process)\"`"
+"std::io::pipe" = "it makes a pipe whose other end may be held by a child process (`process`) or by this one (`pure`), which the pipe's types don't say, so the table leaves the pipe's use unknown as a whole; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `\"std::io::pipe\" = \"effects(process)\"`"
+"std::io::PipeReader::*" = "it reads what the pipe's other end wrote, and that end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `\"std::io::PipeReader::*\" = \"effects(process)\"`"
+"std::io::PipeWriter::*" = "it writes to whatever holds the pipe's other end, a child process (`process`) or this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `\"std::io::PipeWriter::*\" = \"effects(process)\"`"
+"std::io::PipeReader::try_clone" = "it makes another handle to a pipe's end, whose other end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `\"std::io::PipeReader::*\" = \"effects(process)\"`"
+"std::io::PipeWriter::try_clone" = "it makes another handle to a pipe's end, whose other end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `\"std::io::PipeWriter::*\" = \"effects(process)\"`"
+"std::io::PipeReader::fmt" = "it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first"
+"std::io::PipeWriter::fmt" = "it shows the platform's representation (an OS message or code, a clock reading, a file mode or descriptor, an exit status), which differs between machines and runs; map it to values the program defines first"
+"<std::process::Stdio as std::convert::From<std::io::PipeReader>>::from" = "the `Stdio` closes the pipe's end when it, or the `Command` it is given to, is dropped, and the other end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `\"<std::process::Stdio as std::convert::From<std::io::PipeReader>>::from\" = \"effects(process)\"`"
+"<std::process::Stdio as std::convert::From<std::io::PipeWriter>>::from" = "the `Stdio` closes the pipe's end when it, or the `Command` it is given to, is dropped, and the other end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `\"<std::process::Stdio as std::convert::From<std::io::PipeWriter>>::from\" = \"effects(process)\"`"
+"<std::process::Stdio as std::convert::From<std::os::fd::OwnedFd>>::from" = "the `Stdio` closes the handle when it, or the `Command` it is given to, is dropped, and the type doesn't say what the handle is (a file, a socket, a pipe or a child's pipe); convert it into the type it is (`File::from`) and make the `Stdio` from that, so the conversion is charged as that type's"
+"<std::process::Stdio as std::convert::From<std::os::windows::io::OwnedHandle>>::from" = "the `Stdio` closes the handle when it, or the `Command` it is given to, is dropped, and the type doesn't say what the handle is (a file, a socket, a pipe or a child's pipe); convert it into the type it is (`File::from`) and make the `Stdio` from that, so the conversion is charged as that type's"
+"<std::process::Stdio as std::convert::From<std::io::Stderr>>::from" = "it describes a process to start with the platform's paths, arguments and environment; build it outside the code that must be deterministic"
+"<std::process::Stdio as std::convert::From<std::io::Stdout>>::from" = "it describes a process to start with the platform's paths, arguments and environment; build it outside the code that must be deterministic"
+"<std::process::Stdio as std::convert::From<std::process::Stdio>>::from" = "it describes a process to start with the platform's paths, arguments and environment; build it outside the code that must be deterministic"
+"std::process::Stdio::from" = "a `Stdio` made from a handle closes it when it, or the `Command` it is given to, is dropped, so the table lists each of std's `From` impls for `Stdio` by what it takes (`<std::process::Stdio as std::convert::From<std::fs::File>>::from`), and this one is not among them; make the `Stdio` from a type the table lists, such as a `File` or a child's pipe"
+"std::process::Stdio::from_raw_fd" = "the `Stdio` takes the descriptor and closes it when it, or the `Command` it is given to, is dropped, and a raw descriptor doesn't say what it is (a file, a socket, a pipe or a child's pipe); make the type it is first (`File::from_raw_fd`) and the `Stdio` from that, so the conversion is charged as that type's"
+"std::process::Stdio::from_raw_handle" = "the `Stdio` takes the handle and closes it when it, or the `Command` it is given to, is dropped, and a raw handle doesn't say what it is (a file, a socket, a pipe or a child's pipe); make the type it is first (`File::from_raw_handle`) and the `Stdio` from that, so the conversion is charged as that type's"
 "std::process::Command::*" = "it describes a process to start with the platform's paths, arguments and environment; build it outside the code that must be deterministic"
 "std::process::Stdio::*" = "it describes a process to start with the platform's paths, arguments and environment; build it outside the code that must be deterministic"
 "std::ffi::*" = "paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes"

@@ -1381,11 +1381,18 @@ mod tests {
 
     /// The built-in tables compiled in from warrant-lint parse, and are the
     /// ones the lint ships: `HashMap::values` is not `deterministic`, and
-    /// the implicit panics charge `i32::pow`.
+    /// the implicit panics charge `i32::pow`, and the key of one impl's
+    /// method (#78) is read as itself, not as `std::process::Stdio::*`.
     #[test]
     fn the_built_in_table() {
         let builtin = builtin().unwrap();
         assert!(builtin.table.len() > 100, "{}", builtin.table.len());
+        let stdio_file = "<std::process::Stdio as std::convert::From<std::fs::File>>::from";
+        let entry = builtin.table.lookup(stdio_file).unwrap();
+        assert_eq!(
+            (entry.pattern.to_string().as_str(), entry.text.as_str()),
+            (stdio_file, "effects(fs)")
+        );
         assert_eq!(
             builtin
                 .table

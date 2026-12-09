@@ -158,39 +158,83 @@ LL |     let _ = sink.write(b"x");
    = help: add a `#[warrant(...)]` claim to `<Unclaimed as std::io::Write>::write` saying what it does
    = note: `#[warn(warrant_unknown_callee)]` on by default
 
-error: `reads_a_pipe` is declared `pure` but calls `std::io::PipeReader::read_to_string`, which has no table entry for its type
-  --> $DIR/io_fail.rs:162:13
+error: `reads_a_pipe` is declared `pure` but calls `std::io::PipeReader::read_to_string`, which has no `#[warrant]` claim or table entry
+  --> $DIR/io_fail.rs:164:13
    |
 LL |     let _ = pipe.read_to_string(&mut text);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the entry `"std::io::Read::read_to_string" = "pure, deterministic"` in the built-in table describes the method apart from the stream it is called on; `std::io::PipeReader` reads or writes something itself (it wraps no other stream), and the table has no entry saying what
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: if you know what it does, declare it in `dylint.toml`, written as in `#[warrant(...)]`:
-           [warrant_lint.claims]
-           "std::io::PipeReader::*" = "..."
-           "std::io::PipeReader::read_to_string" = "..."
-           (the first line covers every method on the type; the second only this one)
+   = help: the built-in table leaves `std::io::PipeReader::read_to_string` out on purpose, so its claims stay unknown: it reads what the pipe's other end wrote, and that end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"std::io::PipeReader::*" = "effects(process)"`
    = help: otherwise, if `reads_a_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
    = note: `#[deny(warrant_unverified)]` on by default
 
-error: `reads_a_pipe` is declared `pure` but calls `slurp`, which may call `<std::io::PipeReader as std::io::Read>::read`, which has no table entry for its type, so what it does with the stream is unknown
-  --> $DIR/io_fail.rs:163:13
+error: `reads_a_pipe` is declared `pure` but calls `slurp`, which may call `<std::io::PipeReader as std::io::Read>::read`, which the built-in table leaves out on purpose, so what it does is unknown
+  --> $DIR/io_fail.rs:165:13
    |
 LL |     text + &slurp(pipe)
    |             ^^^^^^^^^^^
    |
-   = note: `std::io::PipeReader` is passed to `slurp`, whose claims hold for implementations of `std::io::Read::read` that keep to the table's; `<std::io::PipeReader as std::io::Read>::read` has no table entry for its type (`std::io::PipeReader::read`), so what it does with the stream is unknown
+   = note: `std::io::PipeReader` is passed to `slurp`, whose claims hold for implementations of `std::io::Read::read` that keep to the table's; `<std::io::PipeReader as std::io::Read>::read` is left out of the built-in table on purpose (`std::io::PipeReader::read`), so what it does is unknown
    = note: the claims on `std::io::Read::read` come from the built-in table: `"std::io::Read::read" = "pure, deterministic"`
-   = note: the table's entries for `std::io::Read`, `Write`, `BufRead` and `Seek` describe each method apart from the stream; a type that reads or writes something itself needs an entry saying what
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: if you know what it does with the stream, declare it in `dylint.toml`, written as in `#[warrant(...)]`:
-           [warrant_lint.claims]
-           "std::io::PipeReader::*" = "..."
+   = help: the built-in table leaves `std::io::PipeReader::read` out on purpose, so its claims stay unknown: it reads what the pipe's other end wrote, and that end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"std::io::PipeReader::*" = "effects(process)"`
    = help: otherwise, if `reads_a_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
+error: `writes_a_pipe` is declared `pure` but calls `std::io::PipeWriter::write_all`, which has no `#[warrant]` claim or table entry
+  --> $DIR/io_fail.rs:170:5
+   |
+LL |     pipe.write_all(b"x")?;
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `std::io::PipeWriter::write_all` out on purpose, so its claims stay unknown: it writes to whatever holds the pipe's other end, a child process (`process`) or this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"std::io::PipeWriter::*" = "effects(process)"`
+   = help: otherwise, if `writes_a_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `writes_a_pipe` is declared `pure` but calls `std::io::PipeWriter::flush`, which has no `#[warrant]` claim or table entry
+  --> $DIR/io_fail.rs:171:5
+   |
+LL |     pipe.flush()?;
+   |     ^^^^^^^^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `std::io::PipeWriter::flush` out on purpose, so its claims stay unknown: it writes to whatever holds the pipe's other end, a child process (`process`) or this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"std::io::PipeWriter::*" = "effects(process)"`
+   = help: otherwise, if `writes_a_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `writes_a_pipe` is declared `pure` but calls `dump`, which may call `<std::io::PipeWriter as std::io::Write>::write`, which the built-in table leaves out on purpose, so what it does is unknown
+  --> $DIR/io_fail.rs:172:5
+   |
+LL |     dump(pipe, b"y")
+   |     ^^^^^^^^^^^^^^^^
+   |
+   = note: `std::io::PipeWriter` is passed to `dump`, whose claims hold for implementations of `std::io::Write::write` that keep to the table's; `<std::io::PipeWriter as std::io::Write>::write` is left out of the built-in table on purpose (`std::io::PipeWriter::write`), so what it does is unknown
+   = note: the claims on `std::io::Write::write` come from the built-in table: `"std::io::Write::write" = "pure, deterministic"`
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `std::io::PipeWriter::write` out on purpose, so its claims stay unknown: it writes to whatever holds the pipe's other end, a child process (`process`) or this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"std::io::PipeWriter::*" = "effects(process)"`
+   = help: otherwise, if `writes_a_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `makes_a_pipe` is declared `pure` but calls `std::io::pipe`, which has no `#[warrant]` claim or table entry
+  --> $DIR/io_fail.rs:177:5
+   |
+LL |     io::pipe()
+   |     ^^^^^^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `std::io::pipe` out on purpose, so its claims stay unknown: it makes a pipe whose other end may be held by a child process (`process`) or by this one (`pure`), which the pipe's types don't say, so the table leaves the pipe's use unknown as a whole; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"std::io::pipe" = "effects(process)"`
+   = help: otherwise, if `makes_a_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `clones_a_pipe` is declared `pure` but calls `std::io::PipeWriter::try_clone`, which has no `#[warrant]` claim or table entry
+  --> $DIR/io_fail.rs:182:5
+   |
+LL |     pipe.try_clone()
+   |     ^^^^^^^^^^^^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `std::io::PipeWriter::try_clone` out on purpose, so its claims stay unknown: it makes another handle to a pipe's end, whose other end may be held by a child process (`process`) or by this one (`pure`), which the type doesn't say; if every pipe the project makes leads to a child process, say so in `dylint.toml`: `"std::io::PipeWriter::*" = "effects(process)"`
+   = help: otherwise, if `clones_a_pipe` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
 error: `writes_hidden` is declared `pure` but calls `std::fs::File::write`, which has effect `fs`
-  --> $DIR/io_fail.rs:175:13
+  --> $DIR/io_fail.rs:194:13
    |
 LL |     let _ = hide(file).write(b"x");
    |             ^^^^^^^^^^^^^^^^^^^^^^
@@ -198,7 +242,7 @@ LL |     let _ = hide(file).write(b"x");
    = note: the claims on `std::fs::File::write` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Write::write" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
 error: `render` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::collections::HashSet<T, S, A> as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/io_fail.rs:182:5
+  --> $DIR/io_fail.rs:201:5
    |
 LL |     write!(w, "{seen:?}")
    |     ^^^^^^^^^^^^^^^^^^^^^
@@ -211,12 +255,12 @@ LL |     write!(w, "{seen:?}")
    = note: `#[deny(warrant_deterministic)]` on by default
 
 error: `position` is declared `pure` but calls `std::io::BufReader::stream_position`, which has effect `may_panic`
-  --> $DIR/io_fail.rs:189:5
+  --> $DIR/io_fail.rs:208:5
    |
 LL |     reader.stream_position().unwrap_or(0)
    |     ^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: the claims on `std::io::BufReader::stream_position` come from the built-in table: `"std::io::BufReader::stream_position" = "deterministic, effects(may_panic)"`
 
-error: aborting due to 17 previous errors; 2 warnings emitted
+error: aborting due to 22 previous errors; 2 warnings emitted
 

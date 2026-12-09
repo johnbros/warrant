@@ -55,7 +55,8 @@ Don't start later milestones without being asked.
   functions with claims (`helpers_*`, #66), the `deterministic` claim
   (`det_*`; `as` casts whose result depends on the pointer width, under
   `pointer_widths = [32, 64]`, in `det_width_*`, #72), I/O streams (`io_*`), formatting (`fmt_*`), destructors run
-  where values are dropped (`drop_*`), default claims for a crate or module from
+  where values are dropped (`drop_*`), a `Stdio` made from a handle, charged at
+  the conversion (`stdio_*`, #78), default claims for a crate or module from
   `[warrant_lint.default]` (`default_*`; the fixture's crate is named after
   the file, e.g. `default_fail`), std's implicit panics charged under
   `implicit_panics = "charge"` (`implicit_*`, #57), and anonymous constants

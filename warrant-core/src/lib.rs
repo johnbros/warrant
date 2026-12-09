@@ -52,7 +52,10 @@ pub use snapshot::{
     Marks, ReadError, ReadErrorKind, SNAPSHOT_MARKS, SNAPSHOT_OLDEST_READ, SNAPSHOT_SEPARATOR,
     SNAPSHOT_VERSION, Snapshot, SnapshotFile, SnapshotLine, parse_snapshot_line,
 };
-pub use table::{Entry, EntryError, EntryErrorKind, Found, Pattern, PatternError, Table};
+pub use table::{
+    Entry, EntryError, EntryErrorKind, Found, Pattern, PatternError, Table, impl_key,
+    impl_type_key, key_crate,
+};
 pub use widths::PointerWidths;
 
 /// Something a function does besides returning a value.

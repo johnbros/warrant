@@ -2,6 +2,8 @@
 // passes as the workspace's `dylint.toml`).
 
 use std::collections::HashMap;
+use std::io::{self, Write};
+use std::process::{Command, Stdio};
 
 use warrant_macros::warrant;
 
@@ -98,6 +100,31 @@ fn uses_local_helpers(x: u32) -> u32 {
     hand_written(x) + generated_here(x)
 }
 
+// The project says its pipes lead to child processes (#78), so making one,
+// writing to it, handing its reading end to a `Command` (the conversion to
+// `Stdio` and the drop `Command::stdin` may run) and closing the writing end
+// are `process`, from `dylint.toml`.
+#[warrant(effects(process))]
+fn feeds_a_child(cmd: &mut Command) -> io::Result<()> {
+    let (reader, mut writer) = io::pipe()?;
+    cmd.stdin(reader);
+    writer.write_all(b"x")
+}
+
+// The `dylint.toml` entry for one impl's method is the claim it is checked
+// against: `process`, which `pure` does not allow.
+#[warrant(pure)]
+fn pipe_to_stdio(reader: io::PipeReader) -> Stdio {
+    Stdio::from(reader)
+}
+
+// Closing the writing end is `process`, from the exact `::drop` entry.
+#[warrant(pure)]
+fn closes_a_pipe(writer: io::PipeWriter) -> bool {
+    let _ = &writer;
+    true
+}
+
 fn main() {
     let _ = index(&["a"]);
     let _ = to_json("a", 1);
@@ -110,4 +137,9 @@ fn main() {
         let _ = has_cause(&error);
     }
     let _ = uses_local_helpers(1);
+    let _ = feeds_a_child(&mut Command::new("true"));
+    if let Ok((reader, writer)) = io::pipe() {
+        let _ = pipe_to_stdio(reader);
+        let _ = closes_a_pipe(writer);
+    }
 }

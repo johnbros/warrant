@@ -81,6 +81,90 @@ pub fn type_path(tcx: TyCtxt<'_>, ty: Ty<'_>) -> Option<String> {
     Some(name.to_owned())
 }
 
+/// The impl key (#78) of method `method` in the impl `trait_ref` selects,
+/// `<std::process::Stdio as std::convert::From<std::fs::File>>::from`: the
+/// type called on named as in its other keys (without references and
+/// generic arguments), the trait by its visible path, and the trait's
+/// generic arguments after `Self` written out in full ([`full_type`]).
+/// `None` if the trait has no generic arguments (the type's key names the
+/// impl already), if the type is the crate's own, or if an argument can't
+/// be written out.
+pub fn impl_key<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    trait_ref: ty::TraitRef<'tcx>,
+    method: &str,
+) -> Option<String> {
+    let self_ty = trait_ref.self_ty().peel_refs();
+    if !is_foreign_type(self_ty) {
+        return None;
+    }
+    let ty = type_path(tcx, self_ty)?;
+    let mut args = Vec::new();
+    for arg in trait_ref.args.iter().skip(1) {
+        match arg.kind() {
+            ty::GenericArgKind::Lifetime(_) => {}
+            ty::GenericArgKind::Type(arg) => args.push(full_type(tcx, arg)?),
+            ty::GenericArgKind::Const(_) => return None,
+        }
+    }
+    if args.is_empty() {
+        return None;
+    }
+    Some(warrant_core::impl_key(
+        &ty,
+        &item_path(tcx, trait_ref.def_id),
+        &args,
+        method,
+    ))
+}
+
+/// A type written out in full, as an impl key's trait arguments are
+/// (`warrant_core::impl_key`): an ADT's or foreign type's visible path with
+/// its generic arguments (lifetimes and arguments left at their defaults
+/// left out, `std::vec::Vec<u8>`), a primitive's name, `&T`, `&mut T`,
+/// `[T]` and tuples. `None` for anything else (a type parameter, `dyn`, a
+/// pointer, an array, a closure), which has no impl key.
+pub fn full_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<String> {
+    let text = match *ty.kind() {
+        ty::Adt(adt, args) => {
+            let path = item_path(tcx, adt.did());
+            let mut written = Vec::new();
+            for arg in tcx.generics_of(adt.did()).own_args_no_defaults(tcx, args) {
+                match arg.kind() {
+                    ty::GenericArgKind::Lifetime(_) => {}
+                    ty::GenericArgKind::Type(arg) => written.push(full_type(tcx, arg)?),
+                    ty::GenericArgKind::Const(_) => return None,
+                }
+            }
+            if written.is_empty() {
+                path
+            } else {
+                format!("{path}<{}>", written.join(", "))
+            }
+        }
+        ty::Foreign(def_id) => item_path(tcx, def_id),
+        ty::Bool | ty::Char | ty::Str | ty::Int(_) | ty::Uint(_) | ty::Float(_) => {
+            type_path(tcx, ty)?
+        }
+        ty::Ref(_, inner, mutability) => {
+            format!("&{}{}", mutability.prefix_str(), full_type(tcx, inner)?)
+        }
+        ty::Slice(inner) => format!("[{}]", full_type(tcx, inner)?),
+        ty::Tuple(items) => {
+            let items: Vec<String> = items
+                .iter()
+                .map(|item| full_type(tcx, item))
+                .collect::<Option<_>>()?;
+            match items.as_slice() {
+                [one] => format!("({one},)"),
+                _ => format!("({})", items.join(", ")),
+            }
+        }
+        _ => return None,
+    };
+    Some(text)
+}
+
 /// Whether `ty` is defined outside the crate being checked. Primitives are.
 pub fn is_foreign_type(ty: Ty<'_>) -> bool {
     match ty.kind() {
