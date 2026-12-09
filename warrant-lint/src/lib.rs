@@ -70,6 +70,7 @@ extern crate rustc_session;
 extern crate rustc_span;
 extern crate rustc_structures;
 
+mod asserts;
 mod config;
 mod eval;
 mod facts;
@@ -104,6 +105,7 @@ use rustc_mir_dataflow::{Analysis, on_all_children_bits};
 use rustc_session::Session;
 
 use rustc_span::{DesugaringKind, ExpnKind, MacroKind, Span};
+use warrant_core::implicit::{ImplicitPanics, PanicKind};
 use warrant_core::{Claims, Effect, Entry, Property};
 
 use crate::config::{Config, Origin};
@@ -668,6 +670,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         if cx.tcx.typeck_root_def_id(owner) == owner {
             if let Some(governing) = self.governing(cx, owner) {
                 self.check_drops(cx, owner, &governing, &self.out);
+                self.check_asserts(cx, owner, &governing, &self.out);
             }
             self.flush(cx, Some(owner));
             self.drops_reported
@@ -1509,6 +1512,7 @@ impl Warrant {
             .retain(|(caller, _)| *caller != def_id);
         walker.visit_body(body);
         self.check_drops(&inner, def_id, governing, &sink);
+        self.check_asserts(&inner, def_id, governing, &sink);
         match sink {
             Sink::Collect(quiet) => quiet.into_inner(),
             Sink::Emit(_) => unreachable!("the sink collects"),
@@ -2102,7 +2106,11 @@ impl Warrant {
         // by the type it hides (`File::write` for `fn log() -> impl
         // Write`), which a direct call on it would have.
         let post_analysis = cx.typing_env().with_post_analysis_normalized(tcx);
+        // A division or remainder by a `NonZero` can't panic, but the
+        // integer's own key (`u32::div`) is `may_panic` under
+        // `implicit_panics`: such a call is keyed by the trait alone.
         let typed = self_ty
+            .filter(|_| !args.is_some_and(|args| divides_by_non_zero(tcx, def_id, args)))
             .map(|ty| reveal(tcx, post_analysis, ty).peel_refs())
             .filter(|ty| paths::is_foreign_type(*ty))
             .and_then(|ty| paths::type_path(tcx, ty))
@@ -3311,6 +3319,276 @@ impl Warrant {
             );
             self.check_drop_glue(cx, site, *given_ty, &does, &why);
         }
+    }
+}
+
+impl Warrant {
+    /// Charges the run-time checks rustc builds into the body of `caller`
+    /// (and the closures and `async` blocks in it) for built-in operators,
+    /// where `implicit_panics` selects their kind (#70; see [`asserts`]):
+    /// each one that may fail panics, so it is `may_panic`, at the
+    /// operator, against `governing`, its claims. In a helper a check
+    /// follows into (#54, #66), what is found here is reported at the call,
+    /// with the chain, like anything else the helper does.
+    fn check_asserts(
+        &self,
+        cx: &LateContext<'_>,
+        caller: DefId,
+        governing: &Governing<'_>,
+        sink: &Sink,
+    ) {
+        let implicit = &self.config.implicit_panics;
+        if ![PanicKind::Bounds, PanicKind::Division, PanicKind::Overflow]
+            .into_iter()
+            .any(|kind| implicit.charges(kind))
+        {
+            return;
+        }
+        let tcx = cx.tcx;
+        let Some(local) = caller.as_local() else {
+            return;
+        };
+        if implicit_panic_claims()
+            .excess_in_body_of(&governing.claims)
+            .effects
+            .is_empty()
+        {
+            return;
+        }
+        let mut found = Vec::new();
+        for body in tcx.nested_bodies_within(local).iter().chain([local]) {
+            found.extend(asserts::asserts_in(tcx, body, implicit));
+        }
+        if found.is_empty() {
+            return;
+        }
+        found.sort_by_key(|assert| (assert.span.lo(), assert.span.hi()));
+        // One diagnostic per operator: `/` on a signed type checks both
+        // that its divisor is not zero and that it is not `MIN / -1`.
+        let mut operators: Vec<(asserts::Assert<'_>, Vec<asserts::Check<'_>>)> = Vec::new();
+        for assert in found {
+            match operators.last_mut() {
+                Some((first, checks)) if first.span == assert.span => checks.push(assert.check),
+                _ => operators.push((assert, vec![assert.check])),
+            }
+        }
+        let bases = index_bases(tcx, local);
+        let caller_name = fn_name(tcx, caller);
+        for (assert, checks) in operators {
+            let site = Site {
+                caller,
+                caller_name: &caller_name,
+                caller_claims: &governing.claims,
+                inherited: governing.inherited.as_ref(),
+                default: governing.default,
+                span: report_span(cx, assert.span),
+                hir_id: assert.hir_id,
+                macro_call: bang_macro_call(assert.span),
+                choice: None,
+                sink,
+                calls: "calls",
+                implicit: None,
+                help: None,
+                secondary: false,
+            };
+            report_assert(cx, &site, assert.span, &checks, &bases, implicit);
+        }
+    }
+}
+
+/// The claims a run-time check that may fail has: it panics, and does
+/// nothing else.
+fn implicit_panic_claims() -> Claims {
+    Claims::parse("deterministic, effects(may_panic)").expect("valid claims")
+}
+
+/// The built-in index expressions in the body of `def` and the closures in
+/// it, each with the expression indexed (`ARRAY` in `ARRAY[i]`), so that a
+/// bounds check can name what it indexes.
+fn index_bases(tcx: TyCtxt<'_>, def: rustc_hir::def_id::LocalDefId) -> Vec<(Span, Span)> {
+    let mut bases = Vec::new();
+    let Some(body) = tcx.hir_maybe_body_owned_by(def) else {
+        return bases;
+    };
+    let mut walker = BodyWalker {
+        tcx,
+        visit: |expr: &Expr<'_>| {
+            if let ExprKind::Index(base, ..) = expr.kind {
+                bases.push((expr.span, base.span));
+            }
+        },
+    };
+    walker.visit_body(body);
+    bases
+}
+
+/// Reports the operator at `site`, whose run-time `checks` may fail, if
+/// the claims there do not allow `may_panic`: under `warrant_effects`, in
+/// the words of a call that has effect `may_panic`, saying what may panic
+/// and why, that `implicit_panics` charges it, and the rewrite that can't
+/// panic.
+fn report_assert(
+    cx: &LateContext<'_>,
+    site: &Site<'_>,
+    span: Span,
+    checks: &[asserts::Check<'_>],
+    bases: &[(Span, Span)],
+    implicit: &ImplicitPanics,
+) {
+    use asserts::Check;
+    let undeclared = implicit_panic_claims()
+        .excess_in_body_of(site.caller_claims)
+        .effects;
+    if undeclared.is_empty() {
+        return;
+    }
+    let first = checks[0];
+    let kind = first.kind();
+    let (phrase, checked, help) = match first {
+        Check::Bounds => {
+            let snippet = bases
+                .iter()
+                .find(|(index, _)| *index == span)
+                .and_then(|(_, base)| cx.sess().source_map().span_to_snippet(*base).ok())
+                .filter(|text| text.len() <= 40 && !text.contains('\n'));
+            let what = snippet.map_or_else(|| "an array or slice".to_owned(), |s| format!("`{s}`"));
+            (
+                format!("indexes {what} with an index not known to be in bounds"),
+                "rustc checks the index against the length when this runs, and panics if it is \
+                 out of bounds; an index known to be in bounds (a constant below an array's \
+                 length, or `i % N` or `i & M` that is) leaves no check to charge"
+                    .to_owned(),
+                "if the index can be out of bounds, look it up with `get` (or `get_mut`), which \
+                 returns `None` instead of panicking"
+                    .to_owned(),
+            )
+        }
+        Check::NonZero { rem, ty } | Check::NotMinByMinusOne { rem, ty } => {
+            let zero = checks
+                .iter()
+                .any(|check| matches!(check, Check::NonZero { .. }));
+            let min = checks
+                .iter()
+                .any(|check| matches!(check, Check::NotMinByMinusOne { .. }));
+            let (divides, op, method) = if rem {
+                ("takes a remainder by", "%", "checked_rem")
+            } else {
+                ("divides by", "/", "checked_div")
+            };
+            let phrase = match (zero, min) {
+                (true, true) => format!(
+                    "{divides} a value not known to be non-zero (or `{ty}::MIN` by `-1`, an \
+                     overflow)"
+                ),
+                (true, false) => format!("{divides} a value not known to be non-zero"),
+                _ => format!("may compute `{ty}::MIN {op} -1` (an overflow)"),
+            };
+            let help = if ty.is_signed() {
+                format!(
+                    "use `{method}`, which returns `None` for a zero divisor and for \
+                     `{ty}::MIN {op} -1` instead of panicking"
+                )
+            } else {
+                format!(
+                    "use `{method}`, which returns `None` for a zero divisor instead of \
+                     panicking, or make the divisor a `NonZero<{ty}>`: `{ty} {op} \
+                     NonZero<{ty}>` can't panic"
+                )
+            };
+            (
+                phrase,
+                format!(
+                    "rustc checks the divisor when this runs, and panics if it is zero{}, in \
+                     every build",
+                    if ty.is_signed() {
+                        format!(" or the division is `{ty}::MIN {op} -1`")
+                    } else {
+                        String::new()
+                    }
+                ),
+                help,
+            )
+        }
+        Check::NoOverflow { op, ty } => {
+            let (symbol, name, saturates) = match op {
+                mir::BinOp::Add => ("+", "add", true),
+                mir::BinOp::Sub => ("-", "sub", true),
+                mir::BinOp::Mul => ("*", "mul", true),
+                mir::BinOp::Shl => ("<<", "shl", false),
+                _ => (">>", "shr", false),
+            };
+            let phrase = if saturates {
+                format!("may overflow `{ty}` in `{symbol}`")
+            } else {
+                let article = if ty.to_string().starts_with('i') {
+                    "an"
+                } else {
+                    "a"
+                };
+                format!("may shift {article} `{ty}` by its width or more in `{symbol}`")
+            };
+            (phrase, overflow_checked(), overflow_help(name, saturates))
+        }
+        Check::NoNegOverflow { ty } => (
+            format!("may negate `{ty}::MIN` (an overflow)"),
+            overflow_checked(),
+            overflow_help("neg", true),
+        ),
+    };
+    let effects = list_effects(&undeclared);
+    let strict = strict_property(site.caller_claims, &undeclared);
+    let mut context = inherited_context(cx, site);
+    context.notes.push(checked);
+    context.notes.push(format!(
+        "it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects \
+         `{kind}`: `implicit_panics = {implicit}`"
+    ));
+    if strict == Some(Property::Deterministic) {
+        context.notes.push(DETERMINISTIC_ALLOWS_NO_EFFECTS.into());
+    }
+    let headline_kind = strict.map_or(Headline::Lacks, Headline::Breaks);
+    let does = format!("{phrase}, which has {effects}");
+    emit(
+        cx,
+        site,
+        WARRANT_EFFECTS,
+        site.span,
+        ClaimDiag {
+            message: headline(site, headline_kind, &does),
+            span_notes: context.span_notes,
+            notes: context.notes,
+            helps: vec![help],
+        },
+        does,
+        Grouping {
+            problem: Some(effects),
+            ..Grouping::default()
+        },
+        headline_kind,
+    );
+}
+
+/// The note on an overflow check: what it is, and when it exists.
+fn overflow_checked() -> String {
+    "rustc checks this for overflow when it runs, because overflow checks are on in this build \
+     (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it \
+     wraps instead, there is no check, and nothing is charged"
+        .to_owned()
+}
+
+/// The help on an overflow check of the operator whose methods are named
+/// after `name` (`add`): the methods that say what overflow does.
+fn overflow_help(name: &str, saturates: bool) -> String {
+    if saturates {
+        format!(
+            "say what overflow does here: `checked_{name}` returns `None`, `wrapping_{name}` \
+             wraps, `saturating_{name}` stops at the bound"
+        )
+    } else {
+        format!(
+            "say what too far a shift does here: `checked_{name}` returns `None`, \
+             `wrapping_{name}` masks the amount"
+        )
     }
 }
 
@@ -5946,6 +6224,29 @@ fn is_lazy_trait(tcx: TyCtxt<'_>, trait_id: DefId) -> bool {
     ) || is_io_trait(tcx, trait_id)
 }
 
+/// Whether `def_id` with generic arguments `args` is `Div::div`, `Rem::rem`,
+/// `DivAssign::div_assign` or `RemAssign::rem_assign` with a `NonZero`
+/// right-hand side (`u32 / NonZero<u32>`), which can't divide by zero and,
+/// std implementing it only for unsigned integers, can't overflow either.
+fn divides_by_non_zero<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, args: GenericArgsRef<'tcx>) -> bool {
+    let Some(trait_id) = tcx.trait_of_assoc(def_id) else {
+        return false;
+    };
+    let items = tcx.lang_items();
+    let division = [
+        items.div_trait(),
+        items.rem_trait(),
+        items.div_assign_trait(),
+        items.rem_assign_trait(),
+    ];
+    if !division.contains(&Some(trait_id)) || args.len() < 2 {
+        return false;
+    }
+    args.type_at(1)
+        .ty_adt_def()
+        .is_some_and(|adt| tcx.is_diagnostic_item(rustc_span::sym::NonZero, adt.did()))
+}
+
 /// Whether `trait_id` is `std::io::Read`, `Write`, `BufRead` or `Seek`, whose
 /// table entries describe each method apart from the stream it is called
 /// on: what the stream does comes from its type.
@@ -7040,6 +7341,18 @@ mod tests {
             .run();
         Test::example(NAME, "implicit_fail")
             .dylint_toml(include_str!("../ui/implicit_fail.dylint.toml"))
+            .run();
+        // The run-time checks of built-in operators, charged (#70).
+        Test::example(NAME, "implicit_ops_pass")
+            .dylint_toml(include_str!("../ui/implicit_ops_pass.dylint.toml"))
+            .run();
+        Test::example(NAME, "implicit_ops_fail")
+            .dylint_toml(include_str!("../ui/implicit_ops_fail.dylint.toml"))
+            .run();
+        // With overflow checks off, `overflow` has nothing to charge.
+        Test::example(NAME, "implicit_wrap_pass")
+            .dylint_toml(include_str!("../ui/implicit_wrap_pass.dylint.toml"))
+            .rustc_flags(["-C", "overflow-checks=off"])
             .run();
     }
 }

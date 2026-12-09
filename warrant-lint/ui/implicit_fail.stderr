@@ -4,7 +4,7 @@ error: `overflows` is declared `pure` but calls `i32::pow`, which has effect `ma
 LL |     let a = x.pow(3);
    |             ^^^^^^^^
    |
-   = note: the claims on `i32::pow` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"i32::pow" = "deterministic, effects(may_panic)"`
+   = note: the claims on `i32::pow` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i32::pow" = "deterministic, effects(may_panic)"`
    = note: `#[deny(warrant_effects)]` on by default
 
 error: `overflows` is declared `pure` but calls `i64::abs`, which has effect `may_panic`
@@ -13,7 +13,7 @@ error: `overflows` is declared `pure` but calls `i64::abs`, which has effect `ma
 LL |     let b = y.abs();
    |             ^^^^^^^
    |
-   = note: the claims on `i64::abs` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"i64::abs" = "deterministic, effects(may_panic)"`
+   = note: the claims on `i64::abs` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::abs" = "deterministic, effects(may_panic)"`
 
 error: `overflows` is declared `pure` but calls `u32::next_power_of_two`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:20:13
@@ -21,7 +21,7 @@ error: `overflows` is declared `pure` but calls `u32::next_power_of_two`, which 
 LL |     let c = n.next_power_of_two();
    |             ^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `u32::next_power_of_two` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"u32::next_power_of_two" = "deterministic, effects(may_panic)"`
+   = note: the claims on `u32::next_power_of_two` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u32::next_power_of_two" = "deterministic, effects(may_panic)"`
 
 error: `overflows` is declared `pure` but calls `i32::strict_add`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:21:13
@@ -29,7 +29,7 @@ error: `overflows` is declared `pure` but calls `i32::strict_add`, which has eff
 LL |     let d = x.strict_add(1);
    |             ^^^^^^^^^^^^^^^
    |
-   = note: the claims on `i32::strict_add` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"i32::strict_add" = "deterministic, effects(may_panic)"`
+   = note: the claims on `i32::strict_add` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i32::strict_add" = "deterministic, effects(may_panic)"`
 
 error: `divides` is declared `pure` but calls `i64::div_euclid`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:29:5
@@ -37,7 +37,7 @@ error: `divides` is declared `pure` but calls `i64::div_euclid`, which has effec
 LL |     a.div_euclid(b) + a.rem_euclid(b) + a.wrapping_div(b) + a.saturating_div(b)
    |     ^^^^^^^^^^^^^^^
    |
-   = note: the claims on `i64::div_euclid` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"i64::div_euclid" = "deterministic, effects(may_panic)"`
+   = note: the claims on `i64::div_euclid` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::div_euclid" = "deterministic, effects(may_panic)"`
 
 error: `divides` is declared `pure` but calls `i64::rem_euclid`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:29:23
@@ -45,7 +45,7 @@ error: `divides` is declared `pure` but calls `i64::rem_euclid`, which has effec
 LL |     a.div_euclid(b) + a.rem_euclid(b) + a.wrapping_div(b) + a.saturating_div(b)
    |                       ^^^^^^^^^^^^^^^
    |
-   = note: the claims on `i64::rem_euclid` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"i64::rem_euclid" = "deterministic, effects(may_panic)"`
+   = note: the claims on `i64::rem_euclid` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::rem_euclid" = "deterministic, effects(may_panic)"`
 
 error: `divides` is declared `pure` but calls `i64::wrapping_div`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:29:41
@@ -53,7 +53,7 @@ error: `divides` is declared `pure` but calls `i64::wrapping_div`, which has eff
 LL |     a.div_euclid(b) + a.rem_euclid(b) + a.wrapping_div(b) + a.saturating_div(b)
    |                                         ^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `i64::wrapping_div` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"i64::wrapping_div" = "deterministic, effects(may_panic)"`
+   = note: the claims on `i64::wrapping_div` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::wrapping_div" = "deterministic, effects(may_panic)"`
 
 error: `divides` is declared `pure` but calls `i64::saturating_div`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:29:61
@@ -61,7 +61,7 @@ error: `divides` is declared `pure` but calls `i64::saturating_div`, which has e
 LL |     a.div_euclid(b) + a.rem_euclid(b) + a.wrapping_div(b) + a.saturating_div(b)
    |                                                             ^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `i64::saturating_div` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"i64::saturating_div" = "deterministic, effects(may_panic)"`
+   = note: the claims on `i64::saturating_div` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i64::saturating_div" = "deterministic, effects(may_panic)"`
 
 error: `shifts` is declared `pure` but calls `u32::shl`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:35:5
@@ -69,7 +69,7 @@ error: `shifts` is declared `pure` but calls `u32::shl`, which has effect `may_p
 LL |     x.shl(n)
    |     ^^^^^^^^
    |
-   = note: the claims on `u32::shl` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"u32::shl" = "deterministic, effects(may_panic)"`
+   = note: the claims on `u32::shl` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u32::shl" = "deterministic, effects(may_panic)"`
 
 error: `adds` is declared `pure` but calls `i32::add`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:40:5
@@ -77,7 +77,7 @@ error: `adds` is declared `pure` but calls `i32::add`, which has effect `may_pan
 LL |     a.add(b)
    |     ^^^^^^^^
    |
-   = note: the claims on `i32::add` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"i32::add" = "deterministic, effects(may_panic)"`
+   = note: the claims on `i32::add` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i32::add" = "deterministic, effects(may_panic)"`
 
 error: `adds_generic` is declared `pure` but calls `add`, which may call `<i32 as std::ops::Add>::add`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:53:5
@@ -86,7 +86,7 @@ LL |     add(a, b)
    |     ^^^^^^^^^
    |
    = note: `i32` is passed to `add`, whose claims hold for implementations of `std::ops::Add::add` that keep to the table's; `<i32 as std::ops::Add>::add` has `deterministic, effects(may_panic)` from the table, under `i32::add`
-   = note: the claims on `i32::add` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"i32::add" = "deterministic, effects(may_panic)"`
+   = note: the claims on `i32::add` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i32::add" = "deterministic, effects(may_panic)"`
 
 error: `totals` is declared `pure` but calls `std::iter::Iterator::sum`, which may call `<u8 as std::iter::Sum<&'a u8>>::sum`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:60:5
@@ -95,7 +95,7 @@ LL |     xs.iter().sum::<u8>() + xs.iter().copied().product::<u8>()
    |     ^^^^^^^^^^^^^^^^^^^^^
    |
    = note: `u8` is passed to `std::iter::Iterator::sum`, whose claims hold for implementations of `std::iter::Sum::sum` that keep to the table's; `<u8 as std::iter::Sum<&'a u8>>::sum` has `deterministic, effects(may_panic)` from the table, under `u8::sum`
-   = note: the claims on `u8::sum` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"u8::sum" = "deterministic, effects(may_panic)"`
+   = note: the claims on `u8::sum` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u8::sum" = "deterministic, effects(may_panic)"`
 
 error: `totals` is declared `pure` but calls `std::iter::Iterator::product`, which may call `<u8 as std::iter::Product>::product`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:60:29
@@ -104,7 +104,7 @@ LL |     xs.iter().sum::<u8>() + xs.iter().copied().product::<u8>()
    |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: `u8` is passed to `std::iter::Iterator::product`, whose claims hold for implementations of `std::iter::Product::product` that keep to the table's; `<u8 as std::iter::Product>::product` has `deterministic, effects(may_panic)` from the table, under `u8::product`
-   = note: the claims on `u8::product` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"u8::product" = "deterministic, effects(may_panic)"`
+   = note: the claims on `u8::product` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u8::product" = "deterministic, effects(may_panic)"`
 
 error: `indexes` is declared `pure` but calls `std::collections::VecDeque::index`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:76:12
@@ -112,7 +112,7 @@ error: `indexes` is declared `pure` but calls `std::collections::VecDeque::index
 LL |     v[i] = deque[i];
    |            ^^^^^^^^
    |
-   = note: the claims on `std::collections::VecDeque::index` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::collections::VecDeque::index" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::collections::VecDeque::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::collections::VecDeque::index" = "deterministic, effects(may_panic)"`
 
 error: `indexes` is declared `pure` but calls `std::vec::Vec::index_mut`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:76:5
@@ -120,7 +120,7 @@ error: `indexes` is declared `pure` but calls `std::vec::Vec::index_mut`, which 
 LL |     v[i] = deque[i];
    |     ^^^^
    |
-   = note: the claims on `std::vec::Vec::index_mut` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::vec::Vec::index_mut" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::vec::Vec::index_mut` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::vec::Vec::index_mut" = "deterministic, effects(may_panic)"`
 
 error: `indexes` is declared `pure` but calls `slice::index`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:77:17
@@ -128,7 +128,7 @@ error: `indexes` is declared `pure` but calls `slice::index`, which has effect `
 LL |     let rest = &s[1..];
    |                 ^^^^^^
    |
-   = note: the claims on `slice::index` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"slice::index" = "deterministic, effects(may_panic)"`
+   = note: the claims on `slice::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"slice::index" = "deterministic, effects(may_panic)"`
 
 error: `indexes` is declared `pure` but calls `array::index`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:78:17
@@ -136,7 +136,7 @@ error: `indexes` is declared `pure` but calls `array::index`, which has effect `
 LL |     let tail = &a[2..];
    |                 ^^^^^^
    |
-   = note: the claims on `array::index` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"array::index" = "deterministic, effects(may_panic)"`
+   = note: the claims on `array::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"array::index" = "deterministic, effects(may_panic)"`
 
 error: `indexes` is declared `pure` but calls `str::index`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:79:17
@@ -144,7 +144,7 @@ error: `indexes` is declared `pure` but calls `str::index`, which has effect `ma
 LL |     let head = &text[..i];
    |                 ^^^^^^^^^
    |
-   = note: the claims on `str::index` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"str::index" = "deterministic, effects(may_panic)"`
+   = note: the claims on `str::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"str::index" = "deterministic, effects(may_panic)"`
 
 error: `indexes` is declared `pure` but calls `std::vec::Vec::index`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:80:17
@@ -152,7 +152,7 @@ error: `indexes` is declared `pure` but calls `std::vec::Vec::index`, which has 
 LL |     usize::from(v[i] + map[&0] + tree[&1]) + rest.len() + tail.len() + head.len()
    |                 ^^^^
    |
-   = note: the claims on `std::vec::Vec::index` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::vec::Vec::index" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::vec::Vec::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::vec::Vec::index" = "deterministic, effects(may_panic)"`
 
 error: `indexes` is declared `pure` but calls `std::collections::HashMap::index`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:80:24
@@ -160,7 +160,7 @@ error: `indexes` is declared `pure` but calls `std::collections::HashMap::index`
 LL |     usize::from(v[i] + map[&0] + tree[&1]) + rest.len() + tail.len() + head.len()
    |                        ^^^^^^^
    |
-   = note: the claims on `std::collections::HashMap::index` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::collections::HashMap::index" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::collections::HashMap::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::collections::HashMap::index" = "deterministic, effects(may_panic)"`
 
 error: `indexes` is declared `pure` but calls `std::collections::BTreeMap::index`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:80:34
@@ -168,7 +168,7 @@ error: `indexes` is declared `pure` but calls `std::collections::BTreeMap::index
 LL |     usize::from(v[i] + map[&0] + tree[&1]) + rest.len() + tail.len() + head.len()
    |                                  ^^^^^^^^
    |
-   = note: the claims on `std::collections::BTreeMap::index` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::collections::BTreeMap::index" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::collections::BTreeMap::index` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::collections::BTreeMap::index" = "deterministic, effects(may_panic)"`
 
 error: `wrapping` is declared `pure` but calls `std::num::Wrapping::div`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:86:5
@@ -176,7 +176,7 @@ error: `wrapping` is declared `pure` but calls `std::num::Wrapping::div`, which 
 LL |     a / b
    |     ^^^^^
    |
-   = note: the claims on `std::num::Wrapping::div` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::num::Wrapping::div" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::num::Wrapping::div` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::num::Wrapping::div" = "deterministic, effects(may_panic)"`
 
 error: `durations` is declared `pure` but calls `std::iter::Iterator::sum`, which may call `<std::time::Duration as std::iter::Sum<&'a std::time::Duration>>::sum`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:93:27
@@ -185,7 +185,7 @@ LL |     let total: Duration = all.iter().sum();
    |                           ^^^^^^^^^^^^^^^^
    |
    = note: `std::time::Duration` is passed to `std::iter::Iterator::sum`, whose claims hold for implementations of `std::iter::Sum::sum` that keep to the table's; `<std::time::Duration as std::iter::Sum<&'a std::time::Duration>>::sum` has `deterministic, effects(may_panic)` from the table, under `std::time::Duration::sum`
-   = note: the claims on `std::time::Duration::sum` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::time::Duration::sum" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::time::Duration::sum` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::time::Duration::sum" = "deterministic, effects(may_panic)"`
 
 error: `durations` is declared `pure` but calls `std::time::Instant::add`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:94:5
@@ -193,7 +193,7 @@ error: `durations` is declared `pure` but calls `std::time::Instant::add`, which
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `std::time::Instant::add` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::time::Instant::add" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::time::Instant::add` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::time::Instant::add" = "deterministic, effects(may_panic)"`
 
 error: `durations` is declared `pure` but calls `std::time::Duration::add`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:94:13
@@ -201,7 +201,7 @@ error: `durations` is declared `pure` but calls `std::time::Duration::add`, whic
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `std::time::Duration::add` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::time::Duration::add" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::time::Duration::add` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::time::Duration::add" = "deterministic, effects(may_panic)"`
 
 error: `durations` is declared `pure` but calls `std::time::Duration::add`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:94:14
@@ -209,7 +209,7 @@ error: `durations` is declared `pure` but calls `std::time::Duration::add`, whic
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |              ^^^^^^^^^^^^^
    |
-   = note: the claims on `std::time::Duration::add` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::time::Duration::add" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::time::Duration::add` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::time::Duration::add" = "deterministic, effects(may_panic)"`
 
 error: `durations` is declared `pure` but calls `std::time::Duration::mul`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:94:14
@@ -217,7 +217,7 @@ error: `durations` is declared `pure` but calls `std::time::Duration::mul`, whic
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |              ^^^^^
    |
-   = note: the claims on `std::time::Duration::mul` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::time::Duration::mul" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::time::Duration::mul` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::time::Duration::mul" = "deterministic, effects(may_panic)"`
 
 error: `durations` is declared `pure` but calls `std::time::Duration::from_mins`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:94:30
@@ -225,7 +225,7 @@ error: `durations` is declared `pure` but calls `std::time::Duration::from_mins`
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = note: the claims on `std::time::Duration::from_mins` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::time::Duration::from_mins" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::time::Duration::from_mins` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::time::Duration::from_mins" = "deterministic, effects(may_panic)"`
 
 error: `counts_from` is declared `pure` but calls `std::iter::Iterator::next`, which may call `<std::ops::RangeFrom<u8> as std::iter::Iterator>::next`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:102:19
@@ -234,7 +234,7 @@ LL |     for (i, _) in (start..).zip(items) {
    |                   ^^^^^^^^^^^^^^^^^^^^
    |
    = note: `std::ops::RangeFrom<u8>` is passed to `std::iter::Iterator::next`, whose claims hold for implementations of `std::iter::Iterator::next` that keep to the table's; `<std::ops::RangeFrom<u8> as std::iter::Iterator>::next` has `deterministic, effects(may_panic)` from the table, under `std::ops::RangeFrom::next`
-   = note: the claims on `std::ops::RangeFrom::next` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::ops::RangeFrom::next" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::ops::RangeFrom::next` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::ops::RangeFrom::next" = "deterministic, effects(may_panic)"`
 
 error: `counts_from` is declared `pure` but calls `std::ops::RangeFrom::next`, which has effect `may_panic`
   --> $DIR/implicit_fail.rs:106:21
@@ -242,7 +242,7 @@ error: `counts_from` is declared `pure` but calls `std::ops::RangeFrom::next`, w
 LL |     n + usize::from(from.next().unwrap_or_default())
    |                     ^^^^^^^^^^^
    |
-   = note: the claims on `std::ops::RangeFrom::next` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"std::ops::RangeFrom::next" = "deterministic, effects(may_panic)"`
+   = note: the claims on `std::ops::RangeFrom::next` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::ops::RangeFrom::next" = "deterministic, effects(may_panic)"`
 
 error: `deterministic_power` calls `u64::pow`, which has effect `may_panic` that `deterministic_power` does not declare
   --> $DIR/implicit_fail.rs:112:5
@@ -250,7 +250,7 @@ error: `deterministic_power` calls `u64::pow`, which has effect `may_panic` that
 LL |     x.pow(2)
    |     ^^^^^^^^
    |
-   = note: the claims on `u64::pow` come from the built-in table's implicit panics (`implicit_panics = "charge"`): `"u64::pow" = "deterministic, effects(may_panic)"`
+   = note: the claims on `u64::pow` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u64::pow" = "deterministic, effects(may_panic)"`
 
 error: aborting due to 31 previous errors
 

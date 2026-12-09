@@ -1,0 +1,197 @@
+error: `table` is declared `pure` but indexes `ARRAY` with an index not known to be in bounds, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:21:5
+   |
+LL |     ARRAY[kind as usize]
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks the index against the length when this runs, and panics if it is out of bounds; an index known to be in bounds (a constant below an array's length, or `i % N` or `i & M` that is) leaves no check to charge
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `bounds`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: if the index can be out of bounds, look it up with `get` (or `get_mut`), which returns `None` instead of panicking
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `slices` is declared `pure` but indexes `s` with an index not known to be in bounds, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:27:5
+   |
+LL |     s[i] & s[0]
+   |     ^^^^
+   |
+   = note: rustc checks the index against the length when this runs, and panics if it is out of bounds; an index known to be in bounds (a constant below an array's length, or `i % N` or `i & M` that is) leaves no check to charge
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `bounds`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: if the index can be out of bounds, look it up with `get` (or `get_mut`), which returns `None` instead of panicking
+
+error: `slices` is declared `pure` but indexes `s` with an index not known to be in bounds, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:27:12
+   |
+LL |     s[i] & s[0]
+   |            ^^^^
+   |
+   = note: rustc checks the index against the length when this runs, and panics if it is out of bounds; an index known to be in bounds (a constant below an array's length, or `i % N` or `i & M` that is) leaves no check to charge
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `bounds`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: if the index can be out of bounds, look it up with `get` (or `get_mut`), which returns `None` instead of panicking
+
+error: `store` is declared `pure` but indexes `v` with an index not known to be in bounds, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:33:5
+   |
+LL |     v[i] = x;
+   |     ^^^^
+   |
+   = note: rustc checks the index against the length when this runs, and panics if it is out of bounds; an index known to be in bounds (a constant below an array's length, or `i % N` or `i & M` that is) leaves no check to charge
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `bounds`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: if the index can be out of bounds, look it up with `get` (or `get_mut`), which returns `None` instead of panicking
+
+error: `divides` is declared `pure` but may overflow `i64` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:40:5
+   |
+LL |     i64::from(a / b) + i64::from(c % d)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+
+error: `divides` is declared `pure` but divides by a value not known to be non-zero, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:40:15
+   |
+LL |     i64::from(a / b) + i64::from(c % d)
+   |               ^^^^^
+   |
+   = note: rustc checks the divisor when this runs, and panics if it is zero, in every build
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: use `checked_div`, which returns `None` for a zero divisor instead of panicking, or make the divisor a `NonZero<u32>`: `u32 / NonZero<u32>` can't panic
+
+error: `divides` is declared `pure` but takes a remainder by a value not known to be non-zero (or `i32::MIN` by `-1`, an overflow), which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:40:34
+   |
+LL |     i64::from(a / b) + i64::from(c % d)
+   |                                  ^^^^^
+   |
+   = note: rustc checks the divisor when this runs, and panics if it is zero or the division is `i32::MIN % -1`, in every build
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: use `checked_rem`, which returns `None` for a zero divisor and for `i32::MIN % -1` instead of panicking
+
+error: `negated` is declared `pure` but may compute `i32::MIN / -1` (an overflow), which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:46:5
+   |
+LL |     x / -1
+   |     ^^^^^^
+   |
+   = note: rustc checks the divisor when this runs, and panics if it is zero or the division is `i32::MIN / -1`, in every build
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: use `checked_div`, which returns `None` for a zero divisor and for `i32::MIN / -1` instead of panicking
+
+error: `assigns` is declared `pure` but divides by a value not known to be non-zero, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:52:5
+   |
+LL |     total /= parts;
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: rustc checks the divisor when this runs, and panics if it is zero, in every build
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: use `checked_div`, which returns `None` for a zero divisor instead of panicking, or make the divisor a `NonZero<u64>`: `u64 / NonZero<u64>` can't panic
+
+error: `assigns` is declared `pure` but may overflow `u64` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:53:5
+   |
+LL |     total += 1;
+   |     ^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+
+error: `arithmetic` is declared `pure` but may overflow `i32` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:60:15
+   |
+LL |     let sum = a + b;
+   |               ^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+
+error: `arithmetic` is declared `pure` but may overflow `i32` in `*`, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:61:19
+   |
+LL |     let product = sum * 3;
+   |                   ^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_mul` returns `None`, `wrapping_mul` wraps, `saturating_mul` stops at the bound
+
+error: `arithmetic` is declared `pure` but may negate `i32::MIN` (an overflow), which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:62:5
+   |
+LL |     -(product - a) << n
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_neg` returns `None`, `wrapping_neg` wraps, `saturating_neg` stops at the bound
+
+error: `arithmetic` is declared `pure` but may shift an `i32` by its width or more in `<<`, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:62:5
+   |
+LL |     -(product - a) << n
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: say what too far a shift does here: `checked_shl` returns `None`, `wrapping_shl` masks the amount
+
+error: `arithmetic` is declared `pure` but may overflow `i32` in `-`, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:62:6
+   |
+LL |     -(product - a) << n
+   |      ^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_sub` returns `None`, `wrapping_sub` wraps, `saturating_sub` stops at the bound
+
+error: `through_helpers` is declared `pure` but calls `helper`, which calls `middle`, which indexes `s` with an index not known to be in bounds, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:77:5
+   |
+LL |     helper(s, 2)
+   |     ^^^^^^^^^^^^
+   |
+note: here `middle` indexes `s` with an index not known to be in bounds, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:68:5
+   |
+LL |     s[i]
+   |     ^^^^
+   = note: `helper` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `through_helpers`, which calls it
+   = note: rustc checks the index against the length when this runs, and panics if it is out of bounds; an index known to be in bounds (a constant below an array's length, or `i % N` or `i & M` that is) leaves no check to charge
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `bounds`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: if the index can be out of bounds, look it up with `get` (or `get_mut`), which returns `None` instead of panicking
+
+error: `closure` is declared `pure` but calls `u32::div`, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:87:34
+   |
+LL |         .chain(xs.iter().map(|x| x / d))
+   |                                  ^^^^^
+   |
+   = note: the claims on `u32::div` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u32::div" = "deterministic, effects(may_panic)"`
+
+error: `closure` is declared `pure` but divides by a value not known to be non-zero, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:86:19
+   |
+LL |         .map(|&x| x / d)
+   |                   ^^^^^
+   |
+   = note: rustc checks the divisor when this runs, and panics if it is zero, in every build
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: use `checked_div`, which returns `None` for a zero divisor instead of panicking, or make the divisor a `NonZero<u32>`: `u32 / NonZero<u32>` can't panic
+
+error: `only_deterministic` takes a remainder by a value not known to be non-zero, which has effect `may_panic` that `only_deterministic` does not declare
+  --> $DIR/implicit_ops_fail.rs:94:5
+   |
+LL |     a % b
+   |     ^^^^^
+   |
+   = note: rustc checks the divisor when this runs, and panics if it is zero, in every build
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: use `checked_rem`, which returns `None` for a zero divisor instead of panicking, or make the divisor a `NonZero<usize>`: `usize % NonZero<usize>` can't panic
+
+error: aborting due to 19 previous errors
+

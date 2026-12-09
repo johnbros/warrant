@@ -24,6 +24,8 @@
 //! - What `cargo warrant check` reports from the facts: impls vouched for
 //!   beyond what they do, and a stale snapshot: [`check`].
 //! - Which members `cargo warrant check --since <base>` checks: [`since`].
+//! - Which implicit panics `[warrant_lint] implicit_panics` charges:
+//!   [`implicit`].
 
 pub mod check;
 pub mod consumers;
@@ -31,6 +33,7 @@ mod defaults;
 pub mod diff;
 pub mod facts;
 mod grammar;
+pub mod implicit;
 pub mod since;
 mod snapshot;
 mod table;
@@ -40,6 +43,7 @@ use std::fmt;
 
 pub use defaults::{DefaultError, DefaultErrorKind, Defaults};
 pub use grammar::{ClaimsBuilder, SyntaxError};
+pub use implicit::{ImplicitPanics, PanicKind};
 pub use snapshot::{
     Marks, ReadError, ReadErrorKind, SNAPSHOT_MARKS, SNAPSHOT_OLDEST_READ, SNAPSHOT_SEPARATOR,
     SNAPSHOT_VERSION, Snapshot, SnapshotFile, SnapshotLine, parse_snapshot_line,
@@ -67,9 +71,11 @@ pub enum Effect {
     Fs,
     /// Panics explicitly: the `panic!` family, an `unwrap`/`expect`-style
     /// method, or a library function documented to panic on its arguments.
-    /// Not the implicit panics of built-in indexing and integer arithmetic
-    /// (an index out of range, an overflow, a division by zero), which would
-    /// make `pure` unusable.
+    /// By default not the implicit panics of built-in indexing and integer
+    /// arithmetic (an index out of range, an overflow, a division by zero),
+    /// which would make `pure` unusable for most code; a workspace that
+    /// needs them ruled out selects them with `implicit_panics` (#57, #70,
+    /// [`implicit`]).
     MayPanic,
     /// Performs network I/O.
     Network,

@@ -1217,6 +1217,12 @@
 "std::num::Saturating::*" = "pure, deterministic"
 "std::num::Wrapping::*" = "pure, deterministic"
 
+# A `NonZero` divisor is how a division is shown not to divide by zero
+# (#70): `u32 / NonZero<u32>` can't panic, and `implicit_panics` doesn't
+# charge it. `new` returns `None` for zero.
+"std::num::NonZero::get" = "pure, deterministic"
+"std::num::NonZero::new" = "pure, deterministic"
+
 # --- Collections -----------------------------------------------------------------
 "std::collections::BTreeMap::append" = "pure, deterministic"
 "std::collections::BTreeMap::clear" = "pure, deterministic"

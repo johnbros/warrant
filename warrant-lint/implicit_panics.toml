@@ -1,9 +1,9 @@
 # Implicit panics in the standard library (#57), built into warrant-lint.
 #
-# Read only when a workspace's `dylint.toml` says
+# Read only when a workspace's `dylint.toml` selects the `calls` kind:
 #
 #     [warrant_lint]
-#     implicit_panics = "charge"
+#     implicit_panics = "charge"          # or a list naming "calls"
 #
 # and then layered over `std.toml` (an entry here replaces the one there with
 # the same key) and under the project's own `[warrant_lint.claims]` (an entry
@@ -16,10 +16,17 @@
 # missing key, and `Duration`/`Instant` arithmetic that overflows. Each such
 # function is listed here, with `may_panic`, so with the setting on a
 # function without `may_panic` calls none of them. Built-in operators and
-# indexing in the crate's own code are not calls: Clippy's
-# `arithmetic_side_effects` and `indexing_slicing` cover most of those, and
-# the three together make `pure` mean "can't panic", with the exceptions
-# DESIGN.md lists (*Implicit panics of built-in operators*).
+# indexing in the crate's own code are not calls: the setting's other kinds
+# (`bounds`, `division`, `overflow`, #70) charge the checks rustc puts in
+# for them, and DESIGN.md lists what is left (*Implicit panics of built-in
+# operators*).
+#
+# Without `calls`, the `bounds`, `division` and `overflow` kinds read the
+# entries here for their operators when they are calls of std's code: `&a /
+# b` (std's impl for references does the built-in `/`), `Wrapping(a) /
+# Wrapping(b)`, `&s[1..]`, `v[i]` on a `Vec`. `operator_kind` in
+# `warrant-core/src/implicit.rs` says which entry is whose; maps' missing
+# keys, the integer methods and `Duration` are `calls` only.
 #
 # How this table is written:
 #   - Every entry is `deterministic, effects(may_panic)`: each replaces a
@@ -39,8 +46,8 @@
 #     that way. Division and remainder by zero, `MIN / -1` and the `strict_*`
 #     methods panic in every build.
 #   - Keys name the impl's `Self` type, not its arguments, so a few entries
-#     charge a call that can't panic: `u32 / NonZero<u32>` is `u32::div`,
-#     `Instant - Instant` (which saturates) is `std::time::Instant::sub`,
+#     charge a call that can't panic: `Instant - Instant` (which
+#     saturates) is `std::time::Instant::sub`,
 #     `&v[..]` is `std::vec::Vec::index`. Rewrite those (`n.get()`,
 #     `saturating_duration_since`, `as_slice`) or declare `may_panic`.
 #   - Unstable methods that exist on the pinned nightly are listed too
@@ -61,7 +68,7 @@
 #   - Panics only a trait impl that breaks its contract causes (an `Ord`
 #     that is not a total order), as in `std.toml`.
 #   - Functions `std.toml` doesn't list: they are unknown and reported
-#     already (`NonZero`, `std::range`'s iterators, `CStr` indexing).
+#     already (`std::range`'s iterators, `CStr` indexing).
 #   - Floats: their arithmetic and methods don't panic (`f32::clamp`, which
 #     does, is `may_panic` in `std.toml` already).
 
@@ -710,7 +717,7 @@
 # --- Indexing --------------------------------------------------------------------
 # `v[i]`, `&s[a..b]`, `map[&k]`: an index out of range, a range out of order
 # or off a `char` boundary, a missing key. (On a slice or an array a `usize`
-# index is built in, not a call; Clippy's `indexing_slicing` covers it.)
+# index is built in, not a call: the `bounds` kind charges rustc's check.)
 "array::index" = "deterministic, effects(may_panic)"
 "array::index_mut" = "deterministic, effects(may_panic)"
 "slice::index" = "deterministic, effects(may_panic)"

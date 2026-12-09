@@ -2,7 +2,7 @@ error: warrant_lint: in `dylint.toml`, `[warrant_lint]` has an unknown key `clai
 
 error: warrant_lint: in `dylint.toml`, `warrant_lint.snapshot` must be relative to the workspace root, not absolute, e.g. `snapshot = "warrant"`; found `"/srv/claims"`
 
-error: warrant_lint: in `dylint.toml`, `warrant_lint.implicit_panics` must be `"charge"` or `"ignore"` (the default), e.g. `implicit_panics = "charge"`; found `true`
+error: warrant_lint: in `dylint.toml`, `warrant_lint.implicit_panics` must be `"charge"`, `"ignore"` (the default) or a list of the kinds to charge, from `"calls"`, `"bounds"`, `"division"` and `"overflow"`, e.g. `implicit_panics = "charge"`; found `true`
 
 error: warrant_lint: in `dylint.toml`, `[warrant_lint.default]` has an invalid entry `"bad_config::*" = "pure"`: invalid path: a default covers the module it names and everything in it, so write the module's path without `::*`, e.g. `"bad_config"`
 

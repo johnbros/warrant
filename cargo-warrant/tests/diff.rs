@@ -433,11 +433,12 @@ fn fails_before_the_build() {
     }
 }
 
-/// `[warrant_lint] implicit_panics` (#57) is read from each side's
+/// `[warrant_lint] implicit_panics` (#57, #70) is read from each side's
 /// `dylint.toml`: turned off (set to `"ignore"`, removed, or the file gone
 /// with `--dir`) it voids the lines without `may_panic`, reported once,
 /// before the files; turned on it is strengthened; `"ignore"` and unset are
-/// the same; a bad value is an error.
+/// the same, and so are `"charge"` and its list; a kind dropped from a list
+/// is voided, naming it; a bad value is an error.
 #[test]
 fn implicit_panics_setting() {
     let repo = Repo::new("implicit_panics_setting");
@@ -462,8 +463,10 @@ fn implicit_panics_setting() {
 dylint.toml
   voided:
     [warrant_lint] implicit_panics = {old} -> {new}  (6 functions)
-      implicit panics no longer charged: a line without `may_panic` no longer rules out std's \
-overflow, division by zero and indexing out of range
+      implicit panics no longer charged: `calls`, `bounds`, `division`; a line without \
+`may_panic` no longer rules out the panics of std functions that overflow, divide by zero or \
+index out of range; indexing an array or slice out of bounds; or integer division or remainder \
+by zero and `MIN / -1`
       lines without `may_panic`: sim (lib) 2, store (lib) 4
 "
             ),
@@ -506,8 +509,10 @@ overflow, division by zero and indexing out of range
 dylint.toml
   strengthened:
     [warrant_lint] implicit_panics = unset (\"ignore\") -> \"charge\"  (6 functions)
-      implicit panics now charged: a line without `may_panic` now rules out std's overflow, \
-division by zero and indexing out of range
+      implicit panics now charged: `calls`, `bounds`, `division`; a line without `may_panic` \
+now rules out the panics of std functions that overflow, divide by zero or index out of range; \
+indexing an array or slice out of bounds; or integer division or remainder by zero and \
+`MIN / -1`
       lines without `may_panic`: sim (lib) 2, store (lib) 4
 store (lib)
   strengthened:
@@ -523,7 +528,7 @@ store (lib)
     );
 
     // What is charged is unchanged: `"ignore"` against unset, `"charge"`
-    // against `"charge"`.
+    // against `"charge"` and against its list.
     repo.write(
         "ws/warrant/store.lib.claims",
         &(header(7, "store", "lib") + STORE),
@@ -533,6 +538,33 @@ store (lib)
     assert_eq!(repo.warrant("ws", &["diff", "HEAD"]), unchanged);
     repo.write("ws/dylint.toml", charge);
     assert_eq!(repo.warrant("ws", &["diff", "HEAD~1"]), unchanged);
+    let listed = |kinds: &str| {
+        format!("[warrant_lint]\nsnapshot = \"warrant\"\nimplicit_panics = [{kinds}]\n")
+    };
+    repo.write(
+        "ws/dylint.toml",
+        &listed("\"calls\", \"bounds\", \"division\""),
+    );
+    assert_eq!(repo.warrant("ws", &["diff", "HEAD~1"]), unchanged);
+
+    // A kind dropped from the list: voided, naming it.
+    repo.write("ws/dylint.toml", &listed("\"calls\", \"division\""));
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD~1"]),
+        (
+            "\
+dylint.toml
+  voided:
+    [warrant_lint] implicit_panics = \"charge\" -> [\"calls\", \"division\"]  (6 functions)
+      implicit panics no longer charged: `bounds`; a line without `may_panic` no longer rules \
+out indexing an array or slice out of bounds
+      lines without `may_panic`: sim (lib) 2, store (lib) 4
+"
+            .to_owned(),
+            String::new(),
+            1
+        )
+    );
 
     // A value the lint rejects, on either side, and under `--consumers`
     // before the build.
@@ -545,7 +577,9 @@ store (lib)
             String::new(),
             format!(
                 "error: `dylint.toml` {place}: `warrant_lint.implicit_panics` must be \
-                 `\"charge\"` or `\"ignore\"`; found a boolean\n"
+                 `\"charge\"`, `\"ignore\"` (the default) or a list of the kinds to charge, \
+                 from `\"calls\"`, `\"bounds\"`, `\"division\"` and `\"overflow\"`; found a \
+                 boolean\n"
             ),
             2,
         )

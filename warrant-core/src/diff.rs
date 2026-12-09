@@ -39,17 +39,18 @@
 //! `dylint.toml` voids the lines it gives claims to.
 //!
 //! A `dylint.toml` setting that changes what lines were checked against
-//! without changing a line, `[warrant_lint] implicit_panics` (#57), is
+//! without changing a line, `[warrant_lint] implicit_panics` (#57, #70), is
 //! compared too when each side's [`Settings`] are given
-//! ([`diff_with_settings`]). It is reported once, in a section headed
-//! `dylint.toml` before the crate files, with the number of lines whose
-//! claims it bears on:
+//! ([`diff_with_settings`]), by the kinds of panic it selects: a kind
+//! dropped is voided, a kind added strengthened. It is reported once, in a
+//! section headed `dylint.toml` before the crate files, with the number of
+//! lines whose claims it bears on:
 //!
 //! ```text
 //! dylint.toml
 //!   voided:
-//!     [warrant_lint] implicit_panics = "charge" -> unset ("ignore")  (4 functions)
-//!       implicit panics no longer charged: a line without `may_panic` no longer rules out std's overflow, division by zero and indexing out of range
+//!     [warrant_lint] implicit_panics = ["bounds", "division"] -> ["bounds"]  (4 functions)
+//!       implicit panics no longer charged: `division`; a line without `may_panic` no longer rules out integer division or remainder by zero and `MIN / -1`
 //!       lines without `may_panic`: app (bin) 1, store (lib) 3
 //! ```
 //!
@@ -77,34 +78,7 @@ use crate::{
     Claims, Defaults, Effect, Marks, Property, ReadError, SnapshotFile, SnapshotLine, Table,
 };
 
-/// Whether std's implicit panics are charged: `[warrant_lint]
-/// implicit_panics` in `dylint.toml` (#57).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ImplicitPanics {
-    /// `"ignore"`, the default: the built-in table as it is.
-    Ignore,
-    /// `"charge"`: `implicit_panics.toml` layered over the built-in table.
-    Charge,
-}
-
-impl ImplicitPanics {
-    /// The setting's value as `dylint.toml` spells it, if it is one.
-    pub fn parse(value: &str) -> Option<ImplicitPanics> {
-        match value {
-            "ignore" => Some(ImplicitPanics::Ignore),
-            "charge" => Some(ImplicitPanics::Charge),
-            _ => None,
-        }
-    }
-
-    /// How `dylint.toml` spells it.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            ImplicitPanics::Ignore => "ignore",
-            ImplicitPanics::Charge => "charge",
-        }
-    }
-}
+pub use crate::implicit::{ImplicitPanics, PanicKind};
 
 /// What one revision's `dylint.toml` says that the diff compares besides
 /// the snapshot files: settings that change what its lines were checked
@@ -121,9 +95,9 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Whether std's implicit panics were charged: set to `"charge"`.
-    pub fn charges_implicit_panics(&self) -> bool {
-        self.implicit_panics == Some(ImplicitPanics::Charge)
+    /// The implicit panics that were charged: `"ignore"` if unset.
+    pub fn implicit(&self) -> ImplicitPanics {
+        self.implicit_panics.clone().unwrap_or_default()
     }
 }
 
@@ -146,31 +120,37 @@ impl Builtin {
     /// without the project's entry ([`Table::lookup`] of the pattern, so an
     /// exact key overrides the most specific built-in prefix that covers
     /// it, and a prefix key one with the same pattern or a shorter one).
-    /// With `charged`, the implicit panics are layered over `std.toml` as
-    /// the lint layers them: the most specific pattern wins, and on the
-    /// same pattern the implicit panics' entry.
+    /// The implicit panics `implicit` selects are layered over `std.toml`
+    /// as the lint layers them ([`ImplicitPanics::layers`]): the most
+    /// specific pattern wins, and on the same pattern the implicit panics'
+    /// entry.
     ///
     /// A type-qualified key for a trait method (`i64::clamp`) also replaces
     /// the trait's entry for calls on that type (#17), which can't be told
     /// from the key alone, so only the entries that match the key are
     /// compared.
     ///
-    /// Returns the entry and whether it is one of the implicit panics.
-    fn overridden(&self, key: &str, charged: bool) -> Option<(&crate::Entry<()>, bool)> {
+    /// Returns the entry and, if it is one of the implicit panics, the kind
+    /// that layers it.
+    fn overridden(
+        &self,
+        key: &str,
+        implicit: &ImplicitPanics,
+    ) -> Option<(&crate::Entry<()>, Option<PanicKind>)> {
         let std = self.table.lookup(key);
-        let implicit = if charged {
-            self.implicit_panics.lookup(key)
-        } else {
-            None
-        };
+        let layered = self.implicit_panics.lookup(key).and_then(|entry| {
+            implicit
+                .layers(entry.pattern.as_str())
+                .map(|kind| (entry, kind))
+        });
         let rank = |entry: &crate::Entry<()>| {
             let pattern = entry.pattern.as_str();
             (pattern == key, pattern.len())
         };
-        match (std, implicit) {
-            (Some(std), Some(implicit)) if rank(std) > rank(implicit) => Some((std, false)),
-            (_, Some(implicit)) => Some((implicit, true)),
-            (Some(std), None) => Some((std, false)),
+        match (std, layered) {
+            (Some(std), Some((entry, _))) if rank(std) > rank(entry) => Some((std, None)),
+            (_, Some((entry, kind))) => Some((entry, Some(kind))),
+            (Some(std), None) => Some((std, None)),
             (None, None) => None,
         }
     }
@@ -324,8 +304,8 @@ pub(crate) enum What {
     /// how many lines it bears on.
     Setting {
         key: &'static str,
-        old: Option<&'static str>,
-        new: Option<&'static str>,
+        old: Option<String>,
+        new: Option<String>,
         default: &'static str,
         count: String,
     },
@@ -454,8 +434,8 @@ impl fmt::Display for What {
                 default,
                 count,
             } => {
-                let value = |value: &Option<&str>| match value {
-                    Some(value) => format!("\"{value}\""),
+                let value = |value: &Option<String>| match value {
+                    Some(value) => value.clone(),
                     None => format!("unset (\"{default}\")"),
                 };
                 write!(
@@ -632,35 +612,50 @@ pub fn diff_with_settings(
     })
 }
 
-/// The entry for `[warrant_lint] implicit_panics`, if whether std's
-/// implicit panics are charged changed. Turned off, it is voided: a line
-/// without `may_panic` was checked to rule them out, and no longer is, so
-/// its lines are counted at base. Turned on, it is strengthened, counted at
-/// head. Lines marked `table` are not counted: nothing checked their
-/// claims either way. A change between `"ignore"` and unset is none.
+/// The entry for `[warrant_lint] implicit_panics`, if the kinds of
+/// implicit panic it charges changed (#57, #70). A kind dropped is voided:
+/// a line without `may_panic` was checked to rule those panics out, and no
+/// longer is, so the lines are counted at base. A kind added, and none
+/// dropped, is strengthened, counted at head. Lines marked `table` are not
+/// counted: nothing checked their claims either way. A change in how the
+/// same kinds are written (`"ignore"`, unset or `[]`; `"charge"` or its
+/// list) is none.
 fn implicit_panics_entry(
     base: &BTreeMap<String, SnapshotFile>,
     head: &BTreeMap<String, SnapshotFile>,
     base_settings: &Settings,
     head_settings: &Settings,
 ) -> Option<Entry> {
-    let (class, files, text) = match (
-        base_settings.charges_implicit_panics(),
-        head_settings.charges_implicit_panics(),
-    ) {
-        (true, false) => (
+    let (old, new) = (base_settings.implicit(), head_settings.implicit());
+    let dropped: Vec<PanicKind> = old.kinds().filter(|&kind| !new.charges(kind)).collect();
+    let added: Vec<PanicKind> = new.kinds().filter(|&kind| !old.charges(kind)).collect();
+    let mut changes = Vec::new();
+    if !dropped.is_empty() {
+        let (names, described) = kind_list(&dropped);
+        changes.push(Change::affecting(
             Class::Voided,
-            base,
-            "implicit panics no longer charged: a line without `may_panic` no longer rules out \
-             std's overflow, division by zero and indexing out of range",
-        ),
-        (false, true) => (
+            format!(
+                "implicit panics no longer charged: {names}; a line without `may_panic` no \
+                 longer rules out {described}"
+            ),
+            Affects::Callers,
+        ));
+    }
+    if !added.is_empty() {
+        let (names, described) = kind_list(&added);
+        changes.push(Change::affecting(
             Class::Strengthened,
-            head,
-            "implicit panics now charged: a line without `may_panic` now rules out std's \
-             overflow, division by zero and indexing out of range",
-        ),
-        _ => return None,
+            format!(
+                "implicit panics now charged: {names}; a line without `may_panic` now rules out \
+                 {described}"
+            ),
+            Affects::Callers,
+        ));
+    }
+    let (class, files) = match (dropped.is_empty(), added.is_empty()) {
+        (true, true) => return None,
+        (false, _) => (Class::Voided, base),
+        (true, false) => (Class::Strengthened, head),
     };
     let mut total = 0;
     let mut per_file = Vec::new();
@@ -677,7 +672,6 @@ fn implicit_panics_entry(
             per_file.push(format!("{} ({}) {count}", file.crate_name, file.kind));
         }
     }
-    let mut changes = vec![Change::affecting(class, text.to_owned(), Affects::Callers)];
     if !per_file.is_empty() {
         changes.push(Change::affecting(
             class,
@@ -685,7 +679,12 @@ fn implicit_panics_entry(
             Affects::Callers,
         ));
     }
-    let value = |settings: &Settings| settings.implicit_panics.map(ImplicitPanics::as_str);
+    let value = |settings: &Settings| {
+        settings
+            .implicit_panics
+            .as_ref()
+            .map(|value| value.written().to_owned())
+    };
     Some(Entry {
         class,
         key: (SETTING, "implicit_panics".to_owned()),
@@ -693,12 +692,29 @@ fn implicit_panics_entry(
             key: "implicit_panics",
             old: value(base_settings),
             new: value(head_settings),
-            default: ImplicitPanics::Ignore.as_str(),
+            default: "ignore",
             count: plural(total, "function", "functions"),
         },
         changes,
         consumers: None,
     })
+}
+
+/// The kinds of implicit panic, by name ("`bounds`, `division`"), and
+/// what they charge, completing "rules out ...".
+fn kind_list(kinds: &[PanicKind]) -> (String, String) {
+    let names = kinds
+        .iter()
+        .map(|kind| format!("`{kind}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let described: Vec<&str> = kinds.iter().map(|kind| kind.describes()).collect();
+    let described = match described.as_slice() {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{}; or {last}", rest.join("; ")),
+    };
+    (names, described)
 }
 
 /// The entries for the project's `[warrant_lint.claims]` entries that
@@ -727,7 +743,7 @@ fn claims_entries(
             .collect()
     };
     let (old, new) = (claims(old_table), claims(new_table));
-    let charged = head_settings.charges_implicit_panics();
+    let implicit = head_settings.implicit();
     let keys: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
     let mut entries = Vec::new();
     for key in keys {
@@ -736,7 +752,7 @@ fn claims_entries(
             continue;
         };
         if let Some(new) = new
-            && let Some((built_in, implicit)) = builtin.overridden(key, charged)
+            && let Some((built_in, layer)) = builtin.overridden(key, &implicit)
         {
             let already = old.map(|old| beyond(old, &built_in.claims));
             let more: Vec<String> = beyond(new, &built_in.claims)
@@ -744,11 +760,9 @@ fn claims_entries(
                 .filter(|item| !already.as_ref().is_some_and(|old| old.contains(item)))
                 .collect();
             if !more.is_empty() {
-                let layer = if implicit {
-                    " (one of its implicit panics, `implicit_panics = \"charge\"`)"
-                } else {
-                    ""
-                };
+                let layer = layer.map_or_else(String::new, |kind| {
+                    format!(" (one of its implicit panics, `{kind}` in `implicit_panics`)")
+                });
                 entry.class = Class::Voided;
                 entry.changes.push(Change::affecting(
                     Class::Voided,
@@ -1643,8 +1657,13 @@ store (lib)
         .unwrap()
     }
 
-    const CHARGE: Option<ImplicitPanics> = Some(ImplicitPanics::Charge);
-    const IGNORE: Option<ImplicitPanics> = Some(ImplicitPanics::Ignore);
+    fn charge() -> Option<ImplicitPanics> {
+        Some(ImplicitPanics::charge())
+    }
+
+    fn ignore() -> Option<ImplicitPanics> {
+        Some(ImplicitPanics::ignore())
+    }
 
     /// Turning `implicit_panics` off voids every line without `may_panic`
     /// (`table` lines aside), reported once, before the files, with the
@@ -1664,48 +1683,63 @@ legacy::e = pure  # table
             file("store.lib", store),
         ];
         let run = |base, head| with_settings(&files, &files, implicit(base), implicit(head));
-        let off = run(CHARGE, None);
+        let off = run(charge(), None);
         assert_eq!(
             off.to_string(),
             "\
 dylint.toml
   voided:
     [warrant_lint] implicit_panics = \"charge\" -> unset (\"ignore\")  (4 functions)
-      implicit panics no longer charged: a line without `may_panic` no longer rules out std's \
-overflow, division by zero and indexing out of range
+      implicit panics no longer charged: `calls`, `bounds`, `division`; a line without \
+`may_panic` no longer rules out the panics of std functions that overflow, divide by zero or \
+index out of range; indexing an array or slice out of bounds; or integer division or remainder \
+by zero and `MIN / -1`
       lines without `may_panic`: app (bin) 1, store (lib) 3
 "
         );
         assert!(off.is_voided());
         assert_eq!(off.count(Class::Voided), 1);
         assert_eq!(
-            run(CHARGE, IGNORE).to_string().lines().nth(2),
+            run(charge(), ignore()).to_string().lines().nth(2),
             Some("    [warrant_lint] implicit_panics = \"charge\" -> \"ignore\"  (4 functions)")
         );
 
-        let on = run(IGNORE, CHARGE);
+        let on = run(ignore(), charge());
         assert_eq!(
             on.to_string(),
             "\
 dylint.toml
   strengthened:
     [warrant_lint] implicit_panics = \"ignore\" -> \"charge\"  (4 functions)
-      implicit panics now charged: a line without `may_panic` now rules out std's overflow, \
-division by zero and indexing out of range
+      implicit panics now charged: `calls`, `bounds`, `division`; a line without `may_panic` \
+now rules out the panics of std functions that overflow, divide by zero or index out of range; \
+indexing an array or slice out of bounds; or integer division or remainder by zero and \
+`MIN / -1`
       lines without `may_panic`: app (bin) 1, store (lib) 3
 "
         );
         assert!(!on.is_voided());
         assert_eq!(on.count(Class::Strengthened), 1);
 
-        // What is charged is unchanged: nothing to report.
+        // What is charged is unchanged: nothing to report, however it is
+        // written.
+        let empty = Some(ImplicitPanics::list(&[]));
+        let charge_list = Some(ImplicitPanics::list(&[
+            PanicKind::Division,
+            PanicKind::Bounds,
+            PanicKind::Calls,
+        ]));
         for (base, head) in [
-            (None, IGNORE),
-            (IGNORE, None),
-            (CHARGE, CHARGE),
+            (None, ignore()),
+            (ignore(), None),
+            (charge(), charge()),
             (None, None),
+            (empty.clone(), None),
+            (ignore(), empty),
+            (charge(), charge_list.clone()),
+            (charge_list, charge()),
         ] {
-            let report = run(base, head);
+            let report = run(base.clone(), head.clone());
             assert!(report.is_empty(), "{base:?} -> {head:?}");
             assert_eq!(report.to_string(), "no claims changed\n");
         }
@@ -1715,6 +1749,76 @@ division by zero and indexing out of range
         );
     }
 
+    /// With a list of kinds (#70), dropping one voids exactly the lines
+    /// without `may_panic`, naming the kinds dropped; adding one is
+    /// strengthened; both at once is voided, and says both.
+    #[test]
+    fn implicit_panics_kinds() {
+        let files = [file("store.lib", "a = pure\nb = effects(may_panic)\n")];
+        let run = |base: &[PanicKind], head: &[PanicKind]| {
+            with_settings(
+                &files,
+                &files,
+                implicit(Some(ImplicitPanics::list(base))),
+                implicit(Some(ImplicitPanics::list(head))),
+            )
+        };
+        use PanicKind::{Bounds, Calls, Division, Overflow};
+        let dropped = run(&[Calls, Bounds, Division, Overflow], &[Calls, Bounds]);
+        assert_eq!(
+            dropped.to_string(),
+            "\
+dylint.toml
+  voided:
+    [warrant_lint] implicit_panics = [\"calls\", \"bounds\", \"division\", \"overflow\"] -> \
+[\"calls\", \"bounds\"]  (1 function)
+      implicit panics no longer charged: `division`, `overflow`; a line without `may_panic` no \
+longer rules out integer division or remainder by zero and `MIN / -1`; or integer overflow in \
+`+`, `-`, `*` and negation, and shifts too far
+      lines without `may_panic`: store (lib) 1
+"
+        );
+        assert!(dropped.is_voided());
+
+        let added = with_settings(
+            &files,
+            &files,
+            implicit(charge()),
+            implicit(Some(ImplicitPanics::list(&[
+                Calls, Bounds, Division, Overflow,
+            ]))),
+        );
+        assert_eq!(
+            added.to_string(),
+            "\
+dylint.toml
+  strengthened:
+    [warrant_lint] implicit_panics = \"charge\" -> [\"calls\", \"bounds\", \"division\", \
+\"overflow\"]  (1 function)
+      implicit panics now charged: `overflow`; a line without `may_panic` now rules out integer \
+overflow in `+`, `-`, `*` and negation, and shifts too far
+      lines without `may_panic`: store (lib) 1
+"
+        );
+        assert!(!added.is_voided());
+
+        let swapped = run(&[Bounds], &[Division]);
+        assert_eq!(
+            swapped.to_string(),
+            "\
+dylint.toml
+  voided:
+    [warrant_lint] implicit_panics = [\"bounds\"] -> [\"division\"]  (1 function)
+      implicit panics no longer charged: `bounds`; a line without `may_panic` no longer rules \
+out indexing an array or slice out of bounds
+      implicit panics now charged: `division`; a line without `may_panic` now rules out integer \
+division or remainder by zero and `MIN / -1`
+      lines without `may_panic`: store (lib) 1
+"
+        );
+        assert_eq!(swapped.count(Class::Voided), 1);
+    }
+
     /// The lines counted are each side's own: those at base when turned
     /// off, at head when turned on; the section comes before the files'
     /// changes, and none counted leaves no list.
@@ -1722,15 +1826,17 @@ division by zero and indexing out of range
     fn implicit_panics_with_other_changes() {
         let base = [file("store.lib", "a = pure\nb = effects(may_panic)\n")];
         let head = [file("store.lib", "a = effects(may_panic)\n")];
-        let report = with_settings(&base, &head, implicit(CHARGE), implicit(None));
+        let report = with_settings(&base, &head, implicit(charge()), implicit(None));
         assert_eq!(
             report.to_string(),
             "\
 dylint.toml
   voided:
     [warrant_lint] implicit_panics = \"charge\" -> unset (\"ignore\")  (1 function)
-      implicit panics no longer charged: a line without `may_panic` no longer rules out std's \
-overflow, division by zero and indexing out of range
+      implicit panics no longer charged: `calls`, `bounds`, `division`; a line without \
+`may_panic` no longer rules out the panics of std functions that overflow, divide by zero or \
+index out of range; indexing an array or slice out of bounds; or integer division or remainder \
+by zero and `MIN / -1`
       lines without `may_panic`: store (lib) 1
 store (lib)
   voided:
@@ -1743,23 +1849,22 @@ store (lib)
 "
         );
         assert_eq!(report.count(Class::Voided), 2);
-        let report = with_settings(&base, &head, implicit(None), implicit(CHARGE));
+        let report = with_settings(&base, &head, implicit(None), implicit(charge()));
         assert!(
             report.to_string().starts_with(
                 "\
 dylint.toml
   strengthened:
     [warrant_lint] implicit_panics = unset (\"ignore\") -> \"charge\"  (0 functions)
-      implicit panics now charged: a line without `may_panic` now rules out std's \
-overflow, division by zero and indexing out of range
+      implicit panics now charged: `calls`, `bounds`, `division`; a line without `may_panic` \
+now rules out the panics of std functions that overflow, divide by zero or index out of range; \
+indexing an array or slice out of bounds; or integer division or remainder by zero and \
+`MIN / -1`
 store (lib)
 "
             ),
             "{report}"
         );
-        assert_eq!(ImplicitPanics::parse("charge"), CHARGE);
-        assert_eq!(ImplicitPanics::parse("ignore"), IGNORE);
-        assert_eq!(ImplicitPanics::parse("true"), None);
     }
 
     /// The settings of a `dylint.toml` with these `[warrant_lint.claims]`
@@ -1794,7 +1899,10 @@ store (lib)
                 ("std::collections::HashMap::values", "pure"),
                 ("std::fs::*", "effects(fs)"),
             ]),
-            implicit_panics: table(&[("i32::pow", "deterministic, effects(may_panic)")]),
+            implicit_panics: table(&[
+                ("i32::div", "deterministic, effects(may_panic)"),
+                ("i32::pow", "deterministic, effects(may_panic)"),
+            ]),
         }
     }
 
@@ -2007,7 +2115,7 @@ dylint.toml
     fn claims_entries_over_implicit_panics() {
         let pow = entries(&[("i32::pow", "pure, deterministic")], &[]);
         let charged = |mut settings: Settings| {
-            settings.implicit_panics = CHARGE;
+            settings.implicit_panics = charge();
             settings
         };
         let report = entries_report(charged(Settings::default()), charged(pow.clone()));
@@ -2018,7 +2126,7 @@ dylint.toml
   voided:
     added: [warrant_lint.claims] \"i32::pow\" = \"deterministic, pure\"
       overrides the built-in table's \"i32::pow\" = \"deterministic, effects(may_panic)\" (one \
-of its implicit panics, `implicit_panics = \"charge\"`)
+of its implicit panics, `calls` in `implicit_panics`)
       beyond the built-in entry: effect removed: may_panic
       beyond the built-in entry: property added: pure
 "
@@ -2030,6 +2138,48 @@ of its implicit panics, `implicit_panics = \"charge\"`)
 dylint.toml
   warrant weakened:
     added: [warrant_lint.claims] \"i32::pow\" = \"deterministic, pure\"
+"
+        );
+    }
+
+    /// Without `calls`, a kind layers only its operators' implicit panics
+    /// (#70): `division` layers `i32::div`, not `i32::pow`, and `overflow`
+    /// neither.
+    #[test]
+    fn claims_entries_over_operator_kinds() {
+        let with = |kinds: &[PanicKind], keys: &[&str]| {
+            let claims: Vec<(&str, &str)> = keys
+                .iter()
+                .map(|key| (*key, "pure, deterministic"))
+                .collect();
+            let mut head = entries(&claims, &[]);
+            head.implicit_panics = Some(ImplicitPanics::list(kinds));
+            let base = Settings {
+                implicit_panics: Some(ImplicitPanics::list(kinds)),
+                ..Settings::default()
+            };
+            entries_report(base, head).to_string()
+        };
+        assert_eq!(
+            with(&[PanicKind::Division], &["i32::div", "i32::pow"]),
+            "\
+dylint.toml
+  voided:
+    added: [warrant_lint.claims] \"i32::div\" = \"deterministic, pure\"
+      overrides the built-in table's \"i32::div\" = \"deterministic, effects(may_panic)\" (one \
+of its implicit panics, `division` in `implicit_panics`)
+      beyond the built-in entry: effect removed: may_panic
+      beyond the built-in entry: property added: pure
+  warrant weakened:
+    added: [warrant_lint.claims] \"i32::pow\" = \"deterministic, pure\"
+"
+        );
+        assert_eq!(
+            with(&[PanicKind::Overflow], &["i32::div"]),
+            "\
+dylint.toml
+  warrant weakened:
+    added: [warrant_lint.claims] \"i32::div\" = \"deterministic, pure\"
 "
         );
     }
@@ -2151,7 +2301,7 @@ sim (lib)
     fn config_entries_in_order() {
         let base = entries(&[], &[]);
         let mut head = entries(&[("a::f", "pure")], &[("a", "pure")]);
-        head.implicit_panics = CHARGE;
+        head.implicit_panics = charge();
         let report = entries_report(base, head);
         assert_eq!(
             report.to_string(),
@@ -2162,13 +2312,15 @@ dylint.toml
     added: [warrant_lint.default] \"a\" = \"pure\"
   strengthened:
     [warrant_lint] implicit_panics = unset (\"ignore\") -> \"charge\"  (1 function)
-      implicit panics now charged: a line without `may_panic` now rules out std's \
-overflow, division by zero and indexing out of range
+      implicit panics now charged: `calls`, `bounds`, `division`; a line without `may_panic` \
+now rules out the panics of std functions that overflow, divide by zero or index out of range; \
+indexing an array or slice out of bounds; or integer division or remainder by zero and \
+`MIN / -1`
       lines without `may_panic`: store (lib) 1
 "
         );
         let mut base = entries(&[("a::f", "pure")], &[]);
-        base.implicit_panics = CHARGE;
+        base.implicit_panics = charge();
         let report = entries_report(base, entries(&[("a::f", "effects(fs)")], &[]));
         assert_eq!(
             report.to_string(),
@@ -2176,8 +2328,10 @@ overflow, division by zero and indexing out of range
 dylint.toml
   voided:
     [warrant_lint] implicit_panics = \"charge\" -> unset (\"ignore\")  (1 function)
-      implicit panics no longer charged: a line without `may_panic` no longer rules out std's \
-overflow, division by zero and indexing out of range
+      implicit panics no longer charged: `calls`, `bounds`, `division`; a line without \
+`may_panic` no longer rules out the panics of std functions that overflow, divide by zero or \
+index out of range; indexing an array or slice out of bounds; or integer division or remainder \
+by zero and `MIN / -1`
       lines without `may_panic`: store (lib) 1
   strengthened:
     [warrant_lint.claims] \"a::f\" = \"pure\" -> \"effects(fs)\"

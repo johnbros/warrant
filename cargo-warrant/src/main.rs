@@ -6,7 +6,7 @@
 //! Nothing is built: each side's files are read with `git`, from the
 //! directory that side's own `dylint.toml` names (`[warrant_lint]
 //! snapshot`), relative to the workspace root, so the diff runs anywhere,
-//! on stable. Each side's `[warrant_lint] implicit_panics` (#57) is read from
+//! on stable. Each side's `[warrant_lint] implicit_panics` (#57, #70) is read from
 //! the same file and compared too, and so are its `[warrant_lint.claims]`
 //! and `[warrant_lint.default]` entries (#71), the claims entries against
 //! warrant-lint's built-in table, compiled in here from the lint's own
@@ -39,7 +39,8 @@ use std::process::{Command, ExitCode};
 
 use warrant_core::check::Diagnostic;
 use warrant_core::consumers::Graph;
-use warrant_core::diff::{Builtin, Class, ImplicitPanics, Settings};
+use warrant_core::diff::{Builtin, Class, Settings};
+use warrant_core::implicit::{self, ImplicitPanics};
 use warrant_core::{Defaults, Table};
 
 const USAGE: &str = "\
@@ -723,22 +724,17 @@ fn snapshot_dir(text: &str) -> Result<String, String> {
 }
 
 /// The settings in a `dylint.toml`'s text that `diff` compares: `[warrant_lint]
-/// implicit_panics`, which must be `"charge"` or `"ignore"`, and the entries
+/// implicit_panics`, which must be `"charge"`, `"ignore"` or a list of kinds
+/// ([`implicit_panics`]), and the entries
 /// of `[warrant_lint.claims]` and `[warrant_lint.default]`, each read as the
 /// lint reads it (`warrant-lint/src/config.rs`), so what it rejects is an
 /// error here too.
 fn settings(text: &str) -> Result<Settings, String> {
     let table: toml::Table = text.parse().map_err(|error| format!("{error}"))?;
     let section = table.get("warrant_lint");
-    const MUST: &str = "`warrant_lint.implicit_panics` must be `\"charge\"` or `\"ignore\"`";
     let implicit_panics = match section.and_then(|section| section.get("implicit_panics")) {
         None => None,
-        Some(value) => match value.as_str() {
-            Some(text) => Some(
-                ImplicitPanics::parse(text).ok_or_else(|| format!("{MUST}; found `\"{text}\"`"))?,
-            ),
-            None => return Err(format!("{MUST}; found a {}", value.type_str())),
-        },
+        Some(value) => Some(implicit_panics(value)?),
     };
     let mut claims = Table::new();
     for (key, value) in entries(section, "claims")? {
@@ -770,6 +766,49 @@ fn settings(text: &str) -> Result<Settings, String> {
     })
 }
 
+/// `[warrant_lint] implicit_panics`, read as the lint reads it (#57, #70):
+/// `"charge"`, `"ignore"` or a list of kinds, each once.
+fn implicit_panics(value: &toml::Value) -> Result<ImplicitPanics, String> {
+    let items: Vec<Result<&str, &str>>;
+    let read = match value {
+        toml::Value::String(text) => implicit::Value::Str(text),
+        toml::Value::Array(array) => {
+            items = array
+                .iter()
+                .map(|item| item.as_str().ok_or(item.type_str()))
+                .collect();
+            implicit::Value::List(&items)
+        }
+        other => implicit::Value::Other(other.type_str()),
+    };
+    ImplicitPanics::parse(read).map_err(|problem| {
+        let found = match value {
+            toml::Value::String(text) => format!("`\"{text}\"`"),
+            toml::Value::Array(array) => {
+                let items: Vec<String> = array
+                    .iter()
+                    .map(|item| match item.as_str() {
+                        Some(text) => format!("\"{text}\""),
+                        None => item.type_str().to_owned(),
+                    })
+                    .collect();
+                format!("`[{}]`", items.join(", "))
+            }
+            other => format!("{} {}", article(other.type_str()), other.type_str()),
+        };
+        format!("`warrant_lint.implicit_panics` {problem}; found {found}")
+    })
+}
+
+/// "a" or "an", for a TOML type's name.
+fn article(word: &str) -> &'static str {
+    if word.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    }
+}
+
 /// The `"key" = "claims"` entries of `[warrant_lint.<name>]` in `section`
 /// (`[warrant_lint]`, if there is one), which must be a table of strings.
 fn entries<'t>(
@@ -789,11 +828,7 @@ fn entries<'t>(
                 format!(
                     "`[warrant_lint.{name}]` entry `\"{key}\"` must be a string of claims; found \
                      {} {}",
-                    if value.type_str().starts_with(['a', 'e', 'i', 'o', 'u']) {
-                        "an"
-                    } else {
-                        "a"
-                    },
+                    article(value.type_str()),
                     value.type_str()
                 )
             })
@@ -881,6 +916,7 @@ fn utf8(bytes: Vec<u8>, what: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use warrant_core::implicit::PanicKind;
 
     fn parse(args: &[&str]) -> Result<Option<Subcommand>, String> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -1156,25 +1192,45 @@ mod tests {
         );
         assert_eq!(
             settings("[warrant_lint]\nimplicit_panics = \"charge\"\n"),
-            implicit(Some(ImplicitPanics::Charge))
+            implicit(Some(ImplicitPanics::charge()))
         );
         assert_eq!(
             settings("[warrant_lint]\nimplicit_panics = \"ignore\"\n"),
-            implicit(Some(ImplicitPanics::Ignore))
+            implicit(Some(ImplicitPanics::ignore()))
         );
+        let listed = settings("[warrant_lint]\nimplicit_panics = [\"bounds\", \"overflow\"]\n")
+            .unwrap()
+            .implicit_panics
+            .unwrap();
+        assert_eq!(
+            listed,
+            ImplicitPanics::list(&[PanicKind::Bounds, PanicKind::Overflow])
+        );
+        assert_eq!(listed.written(), "[\"bounds\", \"overflow\"]");
+        const MUST: &str = "`warrant_lint.implicit_panics` must be `\"charge\"`, `\"ignore\"` (the \
+                            default) or a list of the kinds to charge, from `\"calls\"`, \
+                            `\"bounds\"`, `\"division\"` and `\"overflow\"`";
         assert_eq!(
             settings("[warrant_lint]\nimplicit_panics = \"yes\"\n"),
+            Err(format!("{MUST}; found `\"yes\"`"))
+        );
+        assert_eq!(
+            settings("[warrant_lint]\nimplicit_panics = true\n"),
+            Err(format!("{MUST}; found a boolean"))
+        );
+        assert_eq!(
+            settings("[warrant_lint]\nimplicit_panics = [\"bounds\", \"bounds\"]\n"),
             Err(
-                "`warrant_lint.implicit_panics` must be `\"charge\"` or `\"ignore\"`; found \
-                 `\"yes\"`"
+                "`warrant_lint.implicit_panics` lists `\"bounds\"` more than once; found \
+                 `[\"bounds\", \"bounds\"]`"
                     .to_owned()
             )
         );
         assert_eq!(
-            settings("[warrant_lint]\nimplicit_panics = true\n"),
+            settings("[warrant_lint]\nimplicit_panics = [\"index\"]\n"),
             Err(
-                "`warrant_lint.implicit_panics` must be `\"charge\"` or `\"ignore\"`; found a \
-                 boolean"
+                "`warrant_lint.implicit_panics` lists an unknown kind `\"index\"`; the kinds are \
+                 `\"calls\"`, `\"bounds\"`, `\"division\"` and `\"overflow\"`; found `[\"index\"]`"
                     .to_owned()
             )
         );

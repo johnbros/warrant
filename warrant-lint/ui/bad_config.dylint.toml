@@ -4,7 +4,7 @@
 claim = "a typo for `claims`"
 # Must be relative to the workspace root; nothing is written.
 snapshot = "/srv/claims"
-# `"charge"` or `"ignore"`, not a bool; nothing is charged.
+# `"charge"`, `"ignore"` or a list of kinds, not a bool; nothing is charged.
 implicit_panics = true
 
 [warrant_lint.claims]

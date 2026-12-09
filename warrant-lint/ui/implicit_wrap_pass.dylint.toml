@@ -1,0 +1,5 @@
+# Passed to the `implicit_wrap_pass` UI test as the workspace's `dylint.toml`;
+# the test builds the fixture with overflow checks off.
+
+[warrant_lint]
+implicit_panics = ["overflow"]

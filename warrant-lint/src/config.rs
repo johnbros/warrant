@@ -30,27 +30,33 @@
 //! "sim::debug" = "effects(console)"
 //! ```
 //!
-//! And it can charge the standard library's implicit panics (#57): with
-//! `implicit_panics = "charge"`, the entries in `implicit_panics.toml`
-//! (integer methods that overflow or divide by zero, indexing std's
-//! containers, `Duration` arithmetic, ...) are layered over the built-in
-//! table, before the user's own entries, so those functions are
-//! `may_panic`. The default, `"ignore"`, leaves them as `std.toml` says:
+//! And it can charge implicit panics (#57, #70), by kind
+//! (`warrant_core::implicit`). With `calls`, the entries in
+//! `implicit_panics.toml` (integer methods that overflow or divide by zero,
+//! indexing std's containers, `Duration` arithmetic, ...) are layered over
+//! the built-in table, before the user's own entries, so those functions
+//! are `may_panic`; `bounds`, `division` and `overflow` charge rustc's own
+//! checks on built-in operators in the bodies the lint walks. `"charge"` is
+//! `["calls", "bounds", "division"]`; the default, `"ignore"`, charges
+//! none:
 //!
 //! ```toml
 //! [warrant_lint]
 //! implicit_panics = "charge"
+//! # or: implicit_panics = ["calls", "bounds", "division", "overflow"]
 //! ```
 
 use std::fmt;
 
+use warrant_core::implicit::{self, ImplicitPanics, PanicKind};
 use warrant_core::{Defaults, Table};
 
 /// The built-in table, compiled into the lint.
 pub const BUILTIN: &str = include_str!("../std.toml");
 
 /// The built-in entries that charge implicit panics, layered over
-/// [`BUILTIN`] when `dylint.toml` says `implicit_panics = "charge"`.
+/// [`BUILTIN`] when `dylint.toml`'s `implicit_panics` selects `calls` (and
+/// the operators' entries when it selects their kind, [`implicit::operator_kind`]).
 pub const IMPLICIT_PANICS: &str = include_str!("../implicit_panics.toml");
 
 /// The library's section in `dylint.toml`.
@@ -66,13 +72,9 @@ const SNAPSHOT: &str = "snapshot";
 /// The key for default claims. Only the user's `dylint.toml` may set them.
 const DEFAULT: &str = "default";
 
-/// The key that turns on [`IMPLICIT_PANICS`]. Only the user's `dylint.toml`
-/// may set it.
+/// The key that selects the implicit panics charged, [`IMPLICIT_PANICS`]
+/// among them. Only the user's `dylint.toml` may set it.
 const IMPLICIT: &str = "implicit_panics";
-
-/// `implicit_panics`'s values: the default, and the one that charges them.
-const IGNORE: &str = "ignore";
-const CHARGE: &str = "charge";
 
 /// Where a table entry came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +82,8 @@ pub enum Origin {
     /// `warrant-lint/std.toml`, shipped with the lint.
     Builtin,
     /// `warrant-lint/implicit_panics.toml`, shipped with the lint and read
-    /// when `dylint.toml` says `implicit_panics = "charge"`.
+    /// when `dylint.toml`'s `implicit_panics` selects a kind: all of it for
+    /// `calls`, the entries [`implicit::operator_kind`] gives the kind otherwise.
     ImplicitPanics,
     /// The user's `dylint.toml`.
     DylintToml,
@@ -91,7 +94,7 @@ impl fmt::Display for Origin {
         f.write_str(match self {
             Origin::Builtin => "the built-in table",
             Origin::ImplicitPanics => {
-                "the built-in table's implicit panics (`implicit_panics = \"charge\"`)"
+                "the built-in table's implicit panics (`implicit_panics` in `dylint.toml`)"
             }
             Origin::DylintToml => "`dylint.toml`",
         })
@@ -109,9 +112,9 @@ pub struct Config {
     /// Where to write the claims snapshot, relative to the workspace root.
     /// `None` (the default) writes nothing.
     pub snapshot: Option<String>,
-    /// Whether `dylint.toml` says `implicit_panics = "charge"`, which added
-    /// [`IMPLICIT_PANICS`] to `table`.
-    pub charges_implicit_panics: bool,
+    /// The implicit panics `dylint.toml` selects; [`IMPLICIT_PANICS`], or
+    /// the part of it they select, was added to `table`.
+    pub implicit_panics: ImplicitPanics,
     pub errors: Vec<String>,
 }
 
@@ -151,9 +154,9 @@ impl Config {
     }
 
     /// Adds the entries in a `[warrant_lint]` section. Entries added later
-    /// replace earlier ones with the same pattern. A section that says
-    /// `implicit_panics = "charge"` adds [`IMPLICIT_PANICS`] before its own
-    /// entries, so those replace them.
+    /// replace earlier ones with the same pattern. A section whose
+    /// `implicit_panics` selects `calls` adds [`IMPLICIT_PANICS`] before its
+    /// own entries, so those replace them.
     pub fn add_section(&mut self, section: &toml::Value, origin: Origin) {
         let Some(section) = section.as_table() else {
             self.errors
@@ -246,25 +249,63 @@ impl Config {
         }
     }
 
-    /// Reads `implicit_panics = "charge"` or `"ignore"`, and on `"charge"`
-    /// adds [`IMPLICIT_PANICS`] (once).
+    /// Reads `implicit_panics`: `"charge"`, `"ignore"` or a list of kinds
+    /// (`warrant_core::implicit`), and if it selects `calls` adds
+    /// [`IMPLICIT_PANICS`] (once).
     fn set_implicit_panics(&mut self, value: &toml::Value, origin: Origin) {
-        let problem = match value.as_str() {
-            _ if origin != Origin::DylintToml => "can only be set in `dylint.toml`",
-            Some(IGNORE) => return,
-            Some(CHARGE) => {
-                if !self.charges_implicit_panics {
-                    self.charges_implicit_panics = true;
-                    self.add_file(IMPLICIT_PANICS, Origin::ImplicitPanics);
+        let problem = if origin != Origin::DylintToml {
+            "can only be set in `dylint.toml`".to_owned()
+        } else {
+            let items: Vec<Result<&str, &str>>;
+            let read = match value {
+                toml::Value::String(text) => implicit::Value::Str(text),
+                toml::Value::Array(array) => {
+                    items = array
+                        .iter()
+                        .map(|item| item.as_str().ok_or(item.type_str()))
+                        .collect();
+                    implicit::Value::List(&items)
                 }
-                return;
+                other => implicit::Value::Other(other.type_str()),
+            };
+            match ImplicitPanics::parse(read) {
+                Ok(implicit) => {
+                    if self.implicit_panics.is_ignore() && !implicit.is_ignore() {
+                        self.add_implicit_panics(&implicit);
+                    }
+                    self.implicit_panics = implicit;
+                    return;
+                }
+                Err(problem) => problem,
             }
-            _ => "must be `\"charge\"` or `\"ignore\"` (the default)",
         };
         self.errors.push(format!(
-            "in {origin}, `{SECTION}.{IMPLICIT}` {problem}, e.g. `{IMPLICIT} = \"{CHARGE}\"`; \
+            "in {origin}, `{SECTION}.{IMPLICIT}` {problem}, e.g. `{IMPLICIT} = \"charge\"`; \
              found `{value}`"
         ));
+    }
+
+    /// Adds the entries of [`IMPLICIT_PANICS`] that `implicit` selects: all
+    /// of them with `calls`, and otherwise those for the operators of the
+    /// kinds it selects ([`implicit::operator_kind`]).
+    fn add_implicit_panics(&mut self, implicit: &ImplicitPanics) {
+        if implicit.charges(PanicKind::Calls) {
+            self.add_file(IMPLICIT_PANICS, Origin::ImplicitPanics);
+            return;
+        }
+        let Ok(mut file) = IMPLICIT_PANICS.parse::<toml::Table>() else {
+            return self.add_file(IMPLICIT_PANICS, Origin::ImplicitPanics);
+        };
+        if let Some(claims) = file
+            .get_mut(SECTION)
+            .and_then(|section| section.get_mut(CLAIMS))
+            .and_then(toml::Value::as_table_mut)
+        {
+            claims.retain(|key, _| implicit.layers(key).is_some());
+        }
+        if let Some(section) = file.get(SECTION) {
+            self.add_section(section, Origin::ImplicitPanics);
+        }
     }
 
     /// Reads `snapshot = "dir"`: a relative path, so the snapshot lands in
@@ -416,7 +457,7 @@ mod tests {
         };
         let mut config = Config::default();
         config.add_builtin();
-        assert!(!config.charges_implicit_panics);
+        assert!(config.implicit_panics.is_ignore());
         assert_eq!(
             claims(&config, "i32::pow"),
             (
@@ -435,7 +476,7 @@ mod tests {
             Origin::DylintToml,
         );
         assert!(config.errors.is_empty(), "{:?}", config.errors);
-        assert!(!config.charges_implicit_panics);
+        assert!(config.implicit_panics.is_ignore());
         assert_eq!(
             config.table.lookup("i32::pow").unwrap().source,
             Origin::Builtin
@@ -456,7 +497,7 @@ mod tests {
             Origin::DylintToml,
         );
         assert!(config.errors.is_empty(), "{:?}", config.errors);
-        assert!(config.charges_implicit_panics);
+        assert_eq!(config.implicit_panics, ImplicitPanics::charge());
         assert_eq!(
             claims(&config, "i32::pow"),
             (
@@ -543,9 +584,85 @@ mod tests {
         }
     }
 
+    /// A list selects kinds; `calls` layers the whole implicit table, and
+    /// `bounds`, `division` and `overflow` only the entries of their
+    /// operators (`&a / b` calls std's `u32::div`); the lint charges the
+    /// rest at rustc's checks.
+    #[test]
+    fn implicit_panics_by_kind() {
+        let read = |value: &str| {
+            let mut config = Config::default();
+            config.add_builtin();
+            config.add_section(
+                &section(&format!("[warrant_lint]\nimplicit_panics = {value}")),
+                Origin::DylintToml,
+            );
+            assert!(config.errors.is_empty(), "{:?}", config.errors);
+            config
+        };
+        let ops = read("[\"bounds\", \"division\", \"overflow\"]");
+        assert!(ops.implicit_panics.charges(PanicKind::Overflow));
+        assert!(!ops.implicit_panics.charges(PanicKind::Calls));
+        assert_eq!(
+            ops.table.lookup("i32::pow").unwrap().source,
+            Origin::Builtin
+        );
+        let source = |config: &Config, key: &str| config.table.lookup(key).unwrap().source;
+        let division = read("[\"division\"]");
+        for key in ["u32::div", "i8::rem_assign", "std::num::Wrapping::div"] {
+            assert_eq!(source(&division, key), Origin::ImplicitPanics, "{key}");
+        }
+        for key in ["u32::add", "u32::div_euclid", "slice::index", "u8::sum"] {
+            assert_eq!(source(&division, key), Origin::Builtin, "{key}");
+        }
+        for key in ["u32::add", "i64::neg", "usize::shl_assign"] {
+            assert_eq!(source(&ops, key), Origin::ImplicitPanics, "{key}");
+        }
+        for key in ["slice::index", "std::vec::Vec::index_mut", "str::index"] {
+            assert_eq!(source(&ops, key), Origin::ImplicitPanics, "{key}");
+        }
+        assert_eq!(
+            source(&ops, "std::collections::HashMap::index"),
+            Origin::Builtin
+        );
+        let calls = read("[\"calls\"]");
+        assert_eq!(
+            calls.table.lookup("i32::pow").unwrap().source,
+            Origin::ImplicitPanics
+        );
+        assert!(!calls.implicit_panics.charges(PanicKind::Bounds));
+        assert!(read("[]").implicit_panics.is_ignore());
+        assert_eq!(
+            read("[\"division\", \"bounds\", \"calls\"]").implicit_panics,
+            ImplicitPanics::charge()
+        );
+    }
+
     #[test]
     fn bad_implicit_panics_are_errors() {
-        for value in ["true", "\"Charge\"", "[\"charge\"]"] {
+        const MUST: &str = "must be `\"charge\"`, `\"ignore\"` (the default) or a list of the \
+                            kinds to charge, from `\"calls\"`, `\"bounds\"`, `\"division\"` and \
+                            `\"overflow\"`";
+        for (value, problem) in [
+            ("true", MUST.to_owned()),
+            ("\"Charge\"", MUST.to_owned()),
+            (
+                "[\"charge\"]",
+                "lists an unknown kind `\"charge\"`; the kinds are `\"calls\"`, `\"bounds\"`, \
+                 `\"division\"` and `\"overflow\"`"
+                    .to_owned(),
+            ),
+            (
+                "[\"bounds\", \"division\", \"bounds\"]",
+                "lists `\"bounds\"` more than once".to_owned(),
+            ),
+            (
+                "[1]",
+                "must list kinds as strings, from `\"calls\"`, `\"bounds\"`, `\"division\"` and \
+                 `\"overflow\"`; found an integer in the list"
+                    .to_owned(),
+            ),
+        ] {
             let mut config = Config::default();
             config.add_section(
                 &section(&format!("[warrant_lint]\nimplicit_panics = {value}")),
@@ -554,12 +671,11 @@ mod tests {
             assert_eq!(
                 config.errors,
                 [format!(
-                    "in `dylint.toml`, `warrant_lint.implicit_panics` must be `\"charge\"` or \
-                     `\"ignore\"` (the default), e.g. `implicit_panics = \"charge\"`; found \
-                     `{value}`"
+                    "in `dylint.toml`, `warrant_lint.implicit_panics` {problem}, e.g. \
+                     `implicit_panics = \"charge\"`; found `{value}`"
                 )]
             );
-            assert!(!config.charges_implicit_panics);
+            assert!(config.implicit_panics.is_ignore());
             assert!(config.table.is_empty());
         }
         let mut config = Config::default();
@@ -574,7 +690,7 @@ mod tests {
                  `dylint.toml`, e.g. `implicit_panics = \"charge\"`; found `\"charge\"`"
             ]
         );
-        assert!(!config.charges_implicit_panics);
+        assert!(config.implicit_panics.is_ignore());
     }
 
     #[test]

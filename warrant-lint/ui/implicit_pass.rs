@@ -64,12 +64,13 @@ fn looks_up(
     Some(usize::from(sum) + rest.len() + head.len())
 }
 
-// Built-in operators and built-in indexing (a `usize` into a slice) are not
-// calls, so the setting does not charge them: that is Clippy's
-// `arithmetic_side_effects` and `indexing_slicing`, not Warrant's.
+// `"charge"` selects `calls`, `bounds` and `division` (#70), not
+// `overflow`: built-in `+`, `*` and `<<` are not charged, and dividing by a
+// constant other than zero or `-1` can't panic. Indexing with an index known
+// to be in bounds is not charged either; `s[i]` would be.
 #[warrant(pure, deterministic)]
-fn built_in(s: &[i64], i: usize, n: u32) -> i64 {
-    (s[i] + 1) * 2 / 3 % 4 << n
+fn built_in(s: &[i64; 4], x: i64, n: u32) -> i64 {
+    (s[3] + x + 1) * 2 / 3 % 4 << n
 }
 
 // In generic code, `a + b` with `T: Add` is a call to `Add::add`, whose
@@ -134,7 +135,7 @@ fn main() {
         &BTreeMap::new(),
         0,
     );
-    let _ = built_in(&[1, 2], 0, 1);
+    let _ = built_in(&[1, 2, 3, 4], 0, 1);
     let _ = adds_wrapping(Wrapping(1), Wrapping(2));
     let _ = wrapping(Wrapping(1), Wrapping(2));
     let _ = durations(Duration::ZERO, Instant::now(), Instant::now());

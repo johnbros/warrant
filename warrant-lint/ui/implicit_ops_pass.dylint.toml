@@ -1,0 +1,6 @@
+# Passed to the `implicit_ops_pass` UI test as the workspace's `dylint.toml`.
+
+[warrant_lint]
+# Charge the run-time checks of built-in operators (#70), but not the
+# standard library's functions that panic (`calls`).
+implicit_panics = ["bounds", "division", "overflow"]
