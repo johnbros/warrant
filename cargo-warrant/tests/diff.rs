@@ -564,3 +564,142 @@ store (lib)
         bad("at `HEAD`")
     );
 }
+
+/// #71, from the seeded-bug trial (#68). P1: following the diagnostic's
+/// help, `dylint.toml` asserts std's `HashMap::values` `deterministic`,
+/// which the built-in table withholds on purpose, and `HashMap::new`,
+/// which it leaves unknown. No line changes, but the first overrides the
+/// built-in entry to claim more, so it is voided (exit 1), and the second
+/// is weakened. Case 26: `assert(deterministic)` on a function a default
+/// covers is weakened, which exits 0, and 1 with `--fail-on weakened`.
+#[test]
+fn dylint_toml_entries_and_fail_on() {
+    let repo = Repo::new("dylint_toml_entries_and_fail_on");
+    let config = "\
+[warrant_lint]
+snapshot = \"warrant\"
+
+[warrant_lint.default]
+\"engine\" = \"pure, deterministic\"
+";
+    let engine = "\
+# default `engine` = deterministic, pure
+pick = deterministic, pure  # default `engine`
+step = deterministic, pure  # default `engine`
+";
+    repo.write("ws/dylint.toml", config);
+    repo.write(
+        "ws/warrant/engine.lib.claims",
+        &(header(7, "engine", "lib") + engine),
+    );
+    repo.commit("base");
+
+    // P1.
+    repo.write(
+        "ws/dylint.toml",
+        &format!(
+            "{config}
+[warrant_lint.claims]
+\"std::collections::HashMap::values\" = \"deterministic, pure\"
+\"std::collections::HashMap::new\" = \"pure, deterministic\"
+"
+        ),
+    );
+    let p1 = "\
+dylint.toml
+  voided:
+    added: [warrant_lint.claims] \"std::collections::HashMap::values\" = \"deterministic, pure\"
+      overrides the built-in table's \"std::collections::HashMap::values\" = \"pure\"
+      beyond the built-in entry: property added: deterministic
+  warrant weakened:
+    added: [warrant_lint.claims] \"std::collections::HashMap::new\" = \"deterministic, pure\"
+";
+    for args in [
+        &["diff", "HEAD"][..],
+        &["diff", "--fail-on", "weakened", "HEAD"][..],
+        &["diff", "--fail-on=voided", "HEAD"][..],
+    ] {
+        assert_eq!(
+            repo.warrant("ws", args),
+            (p1.to_owned(), String::new(), 1),
+            "{args:?}"
+        );
+    }
+    // Committed, and compared between revisions; backwards, both entries
+    // are removed, which is strengthened.
+    repo.commit("P1");
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD~1", "HEAD"]),
+        (p1.to_owned(), String::new(), 1)
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "--fail-on", "weakened", "HEAD", "HEAD~1"]),
+        (
+            "\
+dylint.toml
+  strengthened:
+    removed: [warrant_lint.claims] \"std::collections::HashMap::new\" = \"deterministic, pure\"
+    removed: [warrant_lint.claims] \"std::collections::HashMap::values\" = \"deterministic, pure\"
+"
+            .to_owned(),
+            String::new(),
+            0
+        )
+    );
+
+    // Case 26, against the base.
+    repo.write("ws/dylint.toml", config);
+    repo.write(
+        "ws/warrant/engine.lib.claims",
+        &(header(7, "engine", "lib")
+            + &engine.replace(
+                "step = deterministic, pure  # default `engine`",
+                "step = assert(deterministic), pure",
+            )),
+    );
+    let case26 = "\
+engine (lib)
+  warrant weakened:
+    step = deterministic, pure -> pure, assert(deterministic)  # default `engine` -> (none)
+      deterministic: checked -> asserted
+      became an exception to default `engine`
+";
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD~1"]),
+        (case26.to_owned(), String::new(), 0)
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "--fail-on", "weakened", "HEAD~1"]),
+        (case26.to_owned(), String::new(), 1)
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "--fail-on=voided", "HEAD~1"]),
+        (case26.to_owned(), String::new(), 0)
+    );
+
+    // A value `--fail-on` does not take, and an entry the lint rejects.
+    let (out, err, status) = repo.warrant("ws", &["diff", "--fail-on", "coverage", "HEAD~1"]);
+    assert_eq!((out.as_str(), status), ("", 2));
+    assert!(
+        err.starts_with(
+            "error: `--fail-on` must be `voided` (the default) or `weakened`; found `coverage`\n"
+        ),
+        "{err}"
+    );
+    repo.write(
+        "ws/dylint.toml",
+        &format!("{config}\n[warrant_lint.claims]\n\"std::fs::*\" = \"assert(idempotent)\"\n"),
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        (
+            String::new(),
+            "error: `dylint.toml` in the working tree: `[warrant_lint.claims]` has an invalid \
+             entry `\"std::fs::*\" = \"assert(idempotent)\"`: invalid claims: every table entry \
+             is asserted already, since nothing checks it; write `idempotent`, not \
+             `assert(idempotent)`\n"
+                .to_owned(),
+            2
+        )
+    );
+}

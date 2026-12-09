@@ -282,7 +282,7 @@ Functions in other crates can't carry your `#[warrant]` attributes. Declare thei
 
 - A key is a path, or a path ending in `::*` for everything below it. The most specific key wins: an exact path beats a prefix, and a longer prefix beats a shorter one.
 - A trait method called on a type from another crate has two keys, the type's (`i64::clamp`) and the trait's (`std::cmp::Ord::clamp`). An exact entry for the type's key decides alone. Otherwise the call keeps to every entry that matches: it has the effects of each and only the properties all of them give. So `"i64::*" = "pure, deterministic"` does not hide `Ord::clamp`'s `may_panic`, and a trait's entry does not hide a type's `effects(env)`. To give one method on one type its own claims, write its exact type-qualified key.
-- Your entries are layered over the built-in table. An entry with the same key replaces the built-in one; above, `HashMap::new` fills a gap the built-in table leaves on purpose, and `std::fs::read_to_string` replaces the claim it would get from the built-in `"std::fs::*" = "effects(fs)"`.
+- Your entries are layered over the built-in table. An entry with the same key replaces the built-in one; above, `HashMap::new` fills a gap the built-in table leaves on purpose, and `std::fs::read_to_string` replaces the claim it would get from the built-in `"std::fs::*" = "effects(fs)"`. [`cargo warrant diff`](#contract-diff) reports every entry added or changed (#71): one that claims more than the built-in entry for its key, as `read_to_string`'s `idempotent` does, overrides what Warrant knows and is voided; one that fills a gap, as `HashMap::new`'s does, is a weakened warrant.
 - Write paths the way the unknown-callee diagnostic prints them: public paths without generic arguments (`std::vec::Vec::new`, not `alloc::vec::Vec::<T>::new`), trait methods under the trait (`std::clone::Clone::clone`), methods on primitives under the primitive (`str::trim`).
 - `#[warrant]` on the function itself always wins, and the table does not apply to functions you wrote in the crate being checked: annotate them instead (an entry that matches one is ignored, and the unknown-callee error says so). The one exception (provisional, #22): a function a macro from *another* crate generated in yours (a derive's or attribute macro's accessor methods), which can't carry a `#[warrant]`, may be given claims by an entry keyed with your crate's name, `"app::receipt::Heading::label" = "pure"`, as the diagnostic prints it. Such an entry is an unchecked assertion about generated code. Your other crates in the same workspace count as "other crates". A function of your workspace that an entry covers, generated in the crate or called from another, gets a line in the [snapshot](#a-snapshot-of-every-claim), marked `table` (#52).
 - A malformed entry is a compile error that names it.
@@ -387,16 +387,34 @@ store (lib)
     added: cart::Cart::clear = pure
 ```
 
-- **voided**: callers that rely on the claim break. An effect added, a property removed (`pure` and `deterministic` each imply `idempotent`, so `idempotent, effects(fs)` becoming `pure` removes nothing), a lint newly silenced with `allow` or `expect`, a parameter added to `apart from`, a default removed, or lines that can't be told apart. A trait method's declaration (marked `trait`) is voided both ways: widening it breaks callers through the trait, narrowing it breaks implementors.
-- **warrant weakened**: a property went from checked to asserted. Callers see the same claim, but nothing proves it any more.
+- **voided**: callers that rely on the claim break. An effect added, a property removed (`pure` and `deterministic` each imply `idempotent`, so `idempotent, effects(fs)` becoming `pure` removes nothing), a lint newly silenced with `allow` or `expect`, a parameter added to `apart from`, a default removed, lines that can't be told apart, or a `dylint.toml` entry that claims more than the built-in table does for its key (below). A trait method's declaration (marked `trait`) is voided both ways: widening it breaks callers through the trait, narrowing it breaks implementors.
+- **warrant weakened**: a property went from checked to asserted, or a `dylint.toml` entry was added or claims more (below). Callers see the same claim, but nothing proves it any more.
 - **strengthened**: the reverse of a voiding change, or a property going from asserted to checked.
 - **coverage**: a line, a default or a crate's file added or removed, a covered function turned exception or the reverse, or claims that came from a claims-table entry now coming from somewhere else, or the reverse.
 
 A line marked `table` is compared like any other, so widening an entry in `dylint.toml` (`"store::legacy::*" = "effects(db_read, network)"`) voids the lines it gives claims to.
 
+Changes to `dylint.toml` itself come first, under a `dylint.toml` heading (#71): `[warrant_lint] implicit_panics` (above), and the `[warrant_lint.claims]` and `[warrant_lint.default]` entries that no line shows (entries for std and other crates' functions, defaults for crates with no snapshot file; an entry that gives a `table` line, or a default for a crate of the workspace, shows through its lines). Nothing checks an entry, so one added, or changed to claim more, is **warrant weakened**, and one removed, or claiming less, **strengthened**. An entry that claims more than the built-in table's entry for its key (the most specific built-in entry that matches it, with the implicit panics layered on when `implicit_panics = "charge"`) is **voided**: it overrides something Warrant decided, which is silencing, not asserting.
+
+```text
+dylint.toml
+  voided:
+    added: [warrant_lint.claims] "std::collections::HashMap::values" = "deterministic, pure"
+      overrides the built-in table's "std::collections::HashMap::values" = "pure"
+      beyond the built-in entry: property added: deterministic
+  warrant weakened:
+    added: [warrant_lint.claims] "std::collections::HashMap::new" = "deterministic, pure"
+```
+
 Each changed line is listed once, under the most severe class among its changes, with one indented line per change. A changed default is listed once, with how many functions carry it; its covered lines are not listed again unless they changed otherwise. The same path at both revisions is the same function, and a rename is a removed line and an added one. The output depends only on the files compared.
 
-Run it anywhere in the workspace. It reads each revision's files with `git`, from the directory that revision's own `dylint.toml` names (`--dir` overrides it), and builds nothing, so it needs neither the nightly nor `cargo dylint`; the working tree's files are as fresh as your last `cargo dylint` run. It reads the current snapshot format and the two before it: v5, from before the `trait` mark, so a diff across that bump reports nothing, and v6, from before the `table` lines, which a diff against v7 lists as added, with a note saying why. The exit status is 0 when nothing is voided, 1 when something is, and 2 when the diff could not be made (a bad revision, a file it can't read), so it can gate a merge; a deliberate widening is accepted by the reviewer who lets it through.
+Run it anywhere in the workspace. It reads each revision's files with `git`, from the directory that revision's own `dylint.toml` names (`--dir` overrides it), and builds nothing, so it needs neither the nightly nor `cargo dylint`; the working tree's files are as fresh as your last `cargo dylint` run. It reads the current snapshot format and the two before it: v5, from before the `trait` mark, so a diff across that bump reports nothing, and v6, from before the `table` lines, which a diff against v7 lists as added, with a note saying why. The exit status is 0 when nothing is voided, 1 when something is, and 2 when the diff could not be made (a bad revision, a file it can't read, an entry in `dylint.toml` the lint would reject), so it can gate a merge; a deliberate widening is accepted by the reviewer who lets it through.
+
+`--fail-on weakened` (#71) exits 1 when a warrant is weakened, too: a property asserted where it was checked, a `dylint.toml` entry added or claiming more. **Use it wherever agents write the code.** An agent that asserts a claim instead of proving it, or adds the table entry a diagnostic suggests, makes the build pass without making the code right, and that is exactly the change a reviewer needs to see. `--fail-on voided` is the default. `cargo warrant check` has no such option: it compares no revisions, so nothing in it is weakened.
+
+```sh
+cargo warrant diff --fail-on weakened origin/main   # a gate for agent-written changes
+```
 
 ### Who a voided claim affects
 
@@ -443,6 +461,8 @@ cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
 cargo install --locked --git https://github.com/johnbros/warrant cargo-warrant
 cargo warrant check                     # or: cargo warrant check -- <dylint args>
 ```
+
+On a pull request, also gate on [`cargo warrant diff`](#contract-diff) against the base branch; where agents write the code, with `--fail-on weakened`, so an assertion or a `dylint.toml` entry that makes the check pass is seen before it merges (`check` passes on both).
 
 It reports an error for each of these, in the lint's style, then `check failed: N errors`:
 

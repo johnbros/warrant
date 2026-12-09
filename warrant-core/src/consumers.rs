@@ -494,7 +494,10 @@ fn voided_paths(what: &What) -> Vec<&str> {
     match what {
         What::Function { path, .. } | What::Duplicates { path } => vec![path.as_str()],
         What::Default { covered, .. } => covered.iter().map(String::as_str).collect(),
-        What::File { .. } | What::Setting { .. } => Vec::new(),
+        // `dylint.toml`'s entries are never in a file's report: the facts
+        // have no edges to functions outside the workspace, which is what
+        // most of them are about.
+        What::File { .. } | What::Setting { .. } | What::Config { .. } => Vec::new(),
     }
 }
 

@@ -7,7 +7,11 @@
 //! directory that side's own `dylint.toml` names (`[warrant_lint]
 //! snapshot`), relative to the workspace root, so the diff runs anywhere,
 //! on stable. Each side's `[warrant_lint] implicit_panics` (#57) is read from
-//! the same file and compared too.
+//! the same file and compared too, and so are its `[warrant_lint.claims]`
+//! and `[warrant_lint.default]` entries (#71), the claims entries against
+//! warrant-lint's built-in table, compiled in here from the lint's own
+//! files ([`builtin`]). With `--fail-on weakened`, a weakened warrant fails
+//! the diff as a voided one does.
 //!
 //! With `--consumers` (M2b, #49), the head must be the working tree: the
 //! workspace is checked with `cargo dylint`, whose diagnostics are printed,
@@ -35,18 +39,25 @@ use std::process::{Command, ExitCode};
 
 use warrant_core::check::Diagnostic;
 use warrant_core::consumers::Graph;
-use warrant_core::diff::{ImplicitPanics, Settings};
+use warrant_core::diff::{Builtin, Class, ImplicitPanics, Settings};
+use warrant_core::{Defaults, Table};
 
 const USAGE: &str = "\
-Usage: cargo warrant diff [--dir <dir>] <base> [<head>]
-       cargo warrant diff --consumers [--dir <dir>] <base> [-- <dylint args>...]
+Usage: cargo warrant diff [--dir <dir>] [--fail-on <class>] <base> [<head>]
+       cargo warrant diff --consumers [--dir <dir>] [--fail-on <class>] <base>
+                          [-- <dylint args>...]
        cargo warrant check [--since <base>] [-- <dylint args>...]
        cargo warrant facts [-- <dylint args>...]
 
 `diff` compares the claims snapshots committed at git revision <base> with
 those at <head>, or in the working tree if <head> is not given, and reports the
 claims each change voids, weakens or strengthens, and what it covers. Run it
-anywhere in a Cargo workspace; nothing is built.
+anywhere in a Cargo workspace; nothing is built. Changes to each side's
+`dylint.toml` are listed first: `[warrant_lint] implicit_panics`, and the
+`[warrant_lint.claims]` and `[warrant_lint.default]` entries no snapshot line
+shows. Nothing checks those entries, so one added or claiming more weakens a
+warrant, and one claiming more than warrant-lint's built-in table for its key
+is voided.
 
 With `--consumers`, it also lists who each voided claim affects: the callers
 at head of each function whose claims it voids, each classified as propagated,
@@ -87,13 +98,19 @@ Options:
                 root. By default, each side's `dylint.toml` names it
                 (`[warrant_lint] snapshot`).
   --consumers   List who each voided claim affects (see above).
+  --fail-on <class>
+                For `diff`: `voided` (the default) exits 1 when something is
+                voided; `weakened` also when a warrant is weakened (a claim
+                asserted rather than checked, a `dylint.toml` entry added or
+                claiming more). Use `weakened` where agents write the code.
   --since <base>
                 For `check`: check what changed since <base> and what may hold
                 claims (see above).
   -h, --help    Print this help.
 
-Exit status: 0 when nothing is voided (for `check`, nothing found), 1 when
-something is, 2 when the diff or check could not be made.
+Exit status: 0 when nothing is voided (for `check`, nothing found; with
+`--fail-on weakened`, nothing voided or weakened), 1 when something is, 2 when
+the diff or check could not be made.
 ";
 
 fn main() -> ExitCode {
@@ -145,9 +162,9 @@ fn main() -> ExitCode {
         }),
     };
     match result {
-        Ok(Exit::Report(report)) => {
+        Ok(Exit::Report(report, fail_on)) => {
             print!("{report}");
-            ExitCode::from(if report.is_voided() { 1 } else { 0 })
+            ExitCode::from(if report.reaches(fail_on) { 1 } else { 0 })
         }
         Ok(Exit::Code(code)) => code,
         Err(error) => {
@@ -159,8 +176,9 @@ fn main() -> ExitCode {
 
 /// What a command ends with, short of an error.
 enum Exit {
-    /// A diff's report, printed, and its exit status.
-    Report(warrant_core::diff::Report),
+    /// A diff's report, printed, and the least severe class that fails it
+    /// (`--fail-on`).
+    Report(warrant_core::diff::Report, Class),
     Code(ExitCode),
 }
 
@@ -191,6 +209,9 @@ struct Diff {
     /// List who each voided claim affects, checking the workspace with
     /// `cargo dylint` and these arguments.
     consumers: Option<Vec<String>>,
+    /// The least severe class that fails the diff (exit 1):
+    /// [`Class::Voided`], or [`Class::Weakened`] with `--fail-on weakened`.
+    fail_on: Class,
 }
 
 /// The command the arguments (after `warrant`) ask for; `None` for help.
@@ -239,10 +260,32 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
     let mut revisions = Vec::new();
     let mut dir = None;
     let mut consumers = false;
+    let mut fail_on = None;
     let mut rest = rest.iter();
     while let Some(arg) = rest.next() {
         if arg == "--consumers" {
             consumers = true;
+            continue;
+        }
+        let class = if arg == "--fail-on" {
+            Some(rest.next().ok_or("`--fail-on` needs a class")?.as_str())
+        } else {
+            arg.strip_prefix("--fail-on=")
+        };
+        if let Some(class) = class {
+            let class = match class {
+                "voided" => Class::Voided,
+                "weakened" => Class::Weakened,
+                other => {
+                    return Err(format!(
+                        "`--fail-on` must be `voided` (the default) or `weakened`; found \
+                         `{other}`"
+                    ));
+                }
+            };
+            if fail_on.replace(class).is_some() {
+                return Err("`--fail-on` given twice".to_owned());
+            }
             continue;
         }
         let value = if arg == "--dir" {
@@ -289,6 +332,7 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
         head,
         dir,
         consumers: consumers.then(|| dylint.unwrap_or_default()),
+        fail_on: fail_on.unwrap_or(Class::Voided),
     })))
 }
 
@@ -330,8 +374,9 @@ fn run(command: &Diff) -> Result<Exit, String> {
     let mut report = warrant_core::diff::diff_with_settings(
         base_files,
         head_files.clone(),
-        base_settings,
-        head_settings,
+        &base_settings,
+        &head_settings,
+        &builtin()?,
     )
     .map_err(|error| named(error, &head_dir))?;
     if let Some(collected) = graph {
@@ -357,7 +402,7 @@ fn run(command: &Diff) -> Result<Exit, String> {
         }
         report.add_consumers(&graph);
     }
-    Ok(Exit::Report(report))
+    Ok(Exit::Report(report, command.fail_on))
 }
 
 /// How a note on a target the arguments left out starts.
@@ -678,15 +723,15 @@ fn snapshot_dir(text: &str) -> Result<String, String> {
 }
 
 /// The settings in a `dylint.toml`'s text that `diff` compares: `[warrant_lint]
-/// implicit_panics`, which must be `"charge"` or `"ignore"`, as the lint
-/// requires.
+/// implicit_panics`, which must be `"charge"` or `"ignore"`, and the entries
+/// of `[warrant_lint.claims]` and `[warrant_lint.default]`, each read as the
+/// lint reads it (`warrant-lint/src/config.rs`), so what it rejects is an
+/// error here too.
 fn settings(text: &str) -> Result<Settings, String> {
     let table: toml::Table = text.parse().map_err(|error| format!("{error}"))?;
+    let section = table.get("warrant_lint");
     const MUST: &str = "`warrant_lint.implicit_panics` must be `\"charge\"` or `\"ignore\"`";
-    let implicit_panics = match table
-        .get("warrant_lint")
-        .and_then(|section| section.get("implicit_panics"))
-    {
+    let implicit_panics = match section.and_then(|section| section.get("implicit_panics")) {
         None => None,
         Some(value) => match value.as_str() {
             Some(text) => Some(
@@ -695,7 +740,92 @@ fn settings(text: &str) -> Result<Settings, String> {
             None => return Err(format!("{MUST}; found a {}", value.type_str())),
         },
     };
-    Ok(Settings { implicit_panics })
+    let mut claims = Table::new();
+    for (key, value) in entries(section, "claims")? {
+        claims
+            .insert(key, value, ())
+            .map_err(|error| format!("`[warrant_lint.claims]` has an invalid entry {error}"))?;
+    }
+    let mut defaults = Defaults::new();
+    for (key, value) in entries(section, "default")? {
+        // The lint's rule (`Config::add_defaults`): std's crates are never
+        // linted, so nothing would check a default for them.
+        let krate = key.split("::").next().unwrap_or_default();
+        if ["std", "core", "alloc", "proc_macro", "test"].contains(&krate) {
+            return Err(format!(
+                "`[warrant_lint.default]` has an invalid entry `\"{key}\" = \"{value}\"`: a \
+                 default is checked against the functions it covers when their crate is linted, \
+                 and `{krate}` never is; give its functions claims in `[warrant_lint.claims]` \
+                 instead"
+            ));
+        }
+        defaults
+            .insert(key, value, ())
+            .map_err(|error| format!("`[warrant_lint.default]` has an invalid entry {error}"))?;
+    }
+    Ok(Settings {
+        implicit_panics,
+        claims,
+        defaults,
+    })
+}
+
+/// The `"key" = "claims"` entries of `[warrant_lint.<name>]` in `section`
+/// (`[warrant_lint]`, if there is one), which must be a table of strings.
+fn entries<'t>(
+    section: Option<&'t toml::Value>,
+    name: &str,
+) -> Result<Vec<(&'t str, &'t str)>, String> {
+    let Some(value) = section.and_then(|section| section.get(name)) else {
+        return Ok(Vec::new());
+    };
+    let table = value
+        .as_table()
+        .ok_or_else(|| format!("`warrant_lint.{name}` must be a table of \"path\" = \"claims\""))?;
+    table
+        .iter()
+        .map(|(key, value)| {
+            value.as_str().map(|text| (key.as_str(), text)).ok_or_else(|| {
+                format!(
+                    "`[warrant_lint.{name}]` entry `\"{key}\"` must be a string of claims; found \
+                     {} {}",
+                    if value.type_str().starts_with(['a', 'e', 'i', 'o', 'u']) {
+                        "an"
+                    } else {
+                        "a"
+                    },
+                    value.type_str()
+                )
+            })
+        })
+        .collect()
+}
+
+/// warrant-lint's built-in claims table, which a project's
+/// `[warrant_lint.claims]` entries override: the lint's own `std.toml` and
+/// `implicit_panics.toml`, compiled in. `cargo-warrant` is built from the
+/// same repository as the lint (`cargo install --path` or `--git`; it is
+/// not published), so the files are the lint's of the same revision; the
+/// lint's version check on the facts (`--consumers`, `check`) assumes the
+/// same.
+fn builtin() -> Result<Builtin, String> {
+    const STD: &str = include_str!("../../warrant-lint/std.toml");
+    const IMPLICIT_PANICS: &str = include_str!("../../warrant-lint/implicit_panics.toml");
+    let read = |text: &str, file: &str| -> Result<Table<()>, String> {
+        let problem = |problem: String| format!("warrant-lint's built-in `{file}`: {problem}");
+        let parsed: toml::Table = text.parse().map_err(|error| problem(format!("{error}")))?;
+        let mut table = Table::new();
+        for (key, value) in entries(parsed.get("warrant_lint"), "claims").map_err(problem)? {
+            table
+                .insert(key, value, ())
+                .map_err(|error| problem(format!("{error}")))?;
+        }
+        Ok(table)
+    };
+    Ok(Builtin {
+        table: read(STD, "std.toml")?,
+        implicit_panics: read(IMPLICIT_PANICS, "implicit_panics.toml")?,
+    })
 }
 
 /// What the lint requires of the snapshot directory: relative, not empty.
@@ -763,6 +893,7 @@ mod tests {
             head: head.map(str::to_owned),
             dir: dir.map(str::to_owned),
             consumers: None,
+            fail_on: Class::Voided,
         }))
     }
 
@@ -779,6 +910,7 @@ mod tests {
                 head: None,
                 dir: None,
                 consumers: Some(Vec::new()),
+                fail_on: Class::Voided,
             })))
         );
         assert_eq!(
@@ -798,6 +930,7 @@ mod tests {
                 head: None,
                 dir: None,
                 consumers: Some(strings(&["--path", "lint", "--", "-F", "x"])),
+                fail_on: Class::Voided,
             })))
         );
         assert_eq!(
@@ -903,9 +1036,74 @@ mod tests {
                 &["diff", "a", "--dir=x", "--dir=y"][..],
                 "`--dir` given twice",
             ),
+            (&["diff", "a", "--fail-on"][..], "`--fail-on` needs a class"),
+            (
+                &["diff", "a", "--fail-on", "strengthened"][..],
+                "`--fail-on` must be `voided` (the default) or `weakened`; found `strengthened`",
+            ),
+            (
+                &["diff", "a", "--fail-on=Weakened"][..],
+                "`--fail-on` must be `voided` (the default) or `weakened`; found `Weakened`",
+            ),
+            (
+                &["diff", "a", "--fail-on=voided", "--fail-on", "weakened"][..],
+                "`--fail-on` given twice",
+            ),
         ] {
             assert_eq!(parse(args), Err(error.to_owned()), "{args:?}");
         }
+    }
+
+    #[test]
+    fn fail_on() {
+        let fail_on = |args: &[&str]| match parse(args) {
+            Ok(Some(Subcommand::Diff(diff))) => diff.fail_on,
+            other => panic!("{args:?}: {other:?}"),
+        };
+        assert_eq!(fail_on(&["diff", "main"]), Class::Voided);
+        assert_eq!(
+            fail_on(&["diff", "--fail-on", "voided", "main"]),
+            Class::Voided
+        );
+        assert_eq!(
+            fail_on(&["diff", "main", "--fail-on", "weakened"]),
+            Class::Weakened
+        );
+        assert_eq!(
+            fail_on(&["diff", "--fail-on=weakened", "--consumers", "main"]),
+            Class::Weakened
+        );
+        // Only `diff` takes it.
+        assert_eq!(
+            parse(&["check", "--fail-on", "weakened"]),
+            Err("unexpected argument `--fail-on`".to_owned())
+        );
+    }
+
+    /// The built-in tables compiled in from warrant-lint parse, and are the
+    /// ones the lint ships: `HashMap::values` is not `deterministic`, and
+    /// the implicit panics charge `i32::pow`.
+    #[test]
+    fn the_built_in_table() {
+        let builtin = builtin().unwrap();
+        assert!(builtin.table.len() > 100, "{}", builtin.table.len());
+        assert_eq!(
+            builtin
+                .table
+                .lookup("std::collections::HashMap::values")
+                .unwrap()
+                .text,
+            "pure"
+        );
+        assert_eq!(
+            builtin
+                .implicit_panics
+                .lookup("i32::pow")
+                .unwrap()
+                .claims
+                .to_string(),
+            "deterministic, effects(may_panic)"
+        );
     }
 
     #[test]
@@ -948,6 +1146,7 @@ mod tests {
         let implicit = |value| {
             Ok(Settings {
                 implicit_panics: value,
+                ..Settings::default()
             })
         };
         assert_eq!(settings(""), implicit(None));
@@ -979,5 +1178,60 @@ mod tests {
                     .to_owned()
             )
         );
+    }
+
+    /// The project's entries, read as the lint reads them: what it rejects
+    /// is an error.
+    #[test]
+    fn the_entries_from_dylint_toml() {
+        let read = settings(
+            "[warrant_lint]\nsnapshot = \"w\"\n\
+             [warrant_lint.claims]\n\"std::collections::HashMap::values\" = \"pure, deterministic\"\n\
+             \"sqlx::*\" = \"effects(db_read)\"\n\
+             [warrant_lint.default]\n\"sim\" = \"pure, deterministic\"\n",
+        )
+        .unwrap();
+        let claims: Vec<String> = read.claims.entries().map(ToString::to_string).collect();
+        assert_eq!(
+            claims,
+            [
+                "\"sqlx::*\" = \"effects(db_read)\"",
+                "\"std::collections::HashMap::values\" = \"pure, deterministic\"",
+            ]
+        );
+        let defaults: Vec<String> = read.defaults.entries().map(ToString::to_string).collect();
+        assert_eq!(defaults, ["\"sim\" = \"pure, deterministic\""]);
+        for (text, error) in [
+            (
+                "[warrant_lint]\nclaims = 1\n",
+                "`warrant_lint.claims` must be a table of \"path\" = \"claims\"",
+            ),
+            (
+                "[warrant_lint.claims]\n\"a::f\" = 1\n",
+                "`[warrant_lint.claims]` entry `\"a::f\"` must be a string of claims; found an \
+                 integer",
+            ),
+            (
+                "[warrant_lint.claims]\n\"a::f\" = \"assert(idempotent)\"\n",
+                "`[warrant_lint.claims]` has an invalid entry `\"a::f\" = \"assert(idempotent)\"`: \
+                 invalid claims: every table entry is asserted already, since nothing checks it; \
+                 write `idempotent`, not `assert(idempotent)`",
+            ),
+            (
+                "[warrant_lint.default]\n\"sim::*\" = \"pure\"\n",
+                "`[warrant_lint.default]` has an invalid entry `\"sim::*\" = \"pure\"`: invalid \
+                 path: a default covers the module it names and everything in it, so write the \
+                 module's path without `::*`, e.g. `\"sim\"`",
+            ),
+            (
+                "[warrant_lint.default]\n\"core::num\" = \"pure\"\n",
+                "`[warrant_lint.default]` has an invalid entry `\"core::num\" = \"pure\"`: a \
+                 default is checked against the functions it covers when their crate is linted, \
+                 and `core` never is; give its functions claims in `[warrant_lint.claims]` \
+                 instead",
+            ),
+        ] {
+            assert_eq!(settings(text), Err(error.to_owned()), "{text}");
+        }
     }
 }

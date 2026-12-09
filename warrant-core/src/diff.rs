@@ -52,11 +52,30 @@
 //!       implicit panics no longer charged: a line without `may_panic` no longer rules out std's overflow, division by zero and indexing out of range
 //!       lines without `may_panic`: app (bin) 1, store (lib) 3
 //! ```
+//!
+//! So are the project's own entries (#71): `[warrant_lint.claims]` entries
+//! no `table` line comes from, at either revision, and
+//! `[warrant_lint.default]` entries for crates with no snapshot file at
+//! either revision (the others show through their lines). Nothing checks
+//! them, so one added, or changed to claim more, is warrant weakened, and
+//! one removed, or claiming less, is strengthened. An entry that claims
+//! more than the entry warrant-lint's built-in table ([`Builtin`]) has for
+//! its key overrides what Warrant knows, and is voided:
+//!
+//! ```text
+//! dylint.toml
+//!   voided:
+//!     added: [warrant_lint.claims] "std::collections::HashMap::values" = "deterministic, pure"
+//!       overrides the built-in table's "std::collections::HashMap::values" = "pure"
+//!       beyond the built-in entry: property added: deterministic
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::{Claims, Effect, Marks, Property, ReadError, SnapshotFile, SnapshotLine};
+use crate::{
+    Claims, Defaults, Effect, Marks, Property, ReadError, SnapshotFile, SnapshotLine, Table,
+};
 
 /// Whether std's implicit panics are charged: `[warrant_lint]
 /// implicit_panics` in `dylint.toml` (#57).
@@ -87,19 +106,73 @@ impl ImplicitPanics {
     }
 }
 
-/// The settings in one revision's `dylint.toml` that change what its lines
-/// were checked against without changing a line. The default is a
-/// `dylint.toml` that sets none of them, or no `dylint.toml`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What one revision's `dylint.toml` says that the diff compares besides
+/// the snapshot files: settings that change what its lines were checked
+/// against without changing a line, and the project's own entries. The
+/// default is a `dylint.toml` that sets none of them, or no `dylint.toml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     /// `[warrant_lint] implicit_panics`, `None` if unset.
     pub implicit_panics: Option<ImplicitPanics>,
+    /// `[warrant_lint.claims]`, read as the lint reads it.
+    pub claims: Table<()>,
+    /// `[warrant_lint.default]`, read as the lint reads it.
+    pub defaults: Defaults<()>,
 }
 
 impl Settings {
     /// Whether std's implicit panics were charged: set to `"charge"`.
-    pub fn charges_implicit_panics(self) -> bool {
+    pub fn charges_implicit_panics(&self) -> bool {
         self.implicit_panics == Some(ImplicitPanics::Charge)
+    }
+}
+
+/// The claims table built into warrant-lint, which a project's
+/// `[warrant_lint.claims]` entries are layered over: `std.toml`, and the
+/// entries `implicit_panics = "charge"` layers over it
+/// (`implicit_panics.toml`, #57). The default is empty, so that no entry
+/// overrides it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Builtin {
+    /// `std.toml`'s entries.
+    pub table: Table<()>,
+    /// `implicit_panics.toml`'s entries.
+    pub implicit_panics: Table<()>,
+}
+
+impl Builtin {
+    /// The built-in entry a project's entry with pattern `key` overrides,
+    /// and the layer it is in: the one the lint would use for `key`
+    /// without the project's entry ([`Table::lookup`] of the pattern, so an
+    /// exact key overrides the most specific built-in prefix that covers
+    /// it, and a prefix key one with the same pattern or a shorter one).
+    /// With `charged`, the implicit panics are layered over `std.toml` as
+    /// the lint layers them: the most specific pattern wins, and on the
+    /// same pattern the implicit panics' entry.
+    ///
+    /// A type-qualified key for a trait method (`i64::clamp`) also replaces
+    /// the trait's entry for calls on that type (#17), which can't be told
+    /// from the key alone, so only the entries that match the key are
+    /// compared.
+    ///
+    /// Returns the entry and whether it is one of the implicit panics.
+    fn overridden(&self, key: &str, charged: bool) -> Option<(&crate::Entry<()>, bool)> {
+        let std = self.table.lookup(key);
+        let implicit = if charged {
+            self.implicit_panics.lookup(key)
+        } else {
+            None
+        };
+        let rank = |entry: &crate::Entry<()>| {
+            let pattern = entry.pattern.as_str();
+            (pattern == key, pattern.len())
+        };
+        match (std, implicit) {
+            (Some(std), Some(implicit)) if rank(std) > rank(implicit) => Some((std, false)),
+            (_, Some(implicit)) => Some((implicit, true)),
+            (Some(std), None) => Some((std, false)),
+            (None, None) => None,
+        }
     }
 }
 
@@ -184,8 +257,8 @@ impl fmt::Display for Class {
 /// with a newline.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// The `dylint.toml` settings that changed, listed before the files
-    /// under the heading `dylint.toml`; sorted by class, then key.
+    /// The `dylint.toml` settings and entries that changed, listed before
+    /// the files under the heading `dylint.toml`; sorted by class, then key.
     pub(crate) config: Vec<Entry>,
     pub(crate) files: Vec<FileReport>,
     /// Said before everything else, each as `warning: ...`.
@@ -256,6 +329,32 @@ pub(crate) enum What {
         default: &'static str,
         count: String,
     },
+    /// An entry of the project's `dylint.toml`, `"key" = "claims"` in
+    /// `section`, added, removed or changed: its claims on each side.
+    Config {
+        section: Section,
+        key: String,
+        old: Option<Claims>,
+        new: Option<Claims>,
+    },
+}
+
+/// A table of entries in `dylint.toml`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Section {
+    /// `[warrant_lint.claims]`.
+    Claims,
+    /// `[warrant_lint.default]`.
+    Default,
+}
+
+impl Section {
+    const fn name(self) -> &'static str {
+        match self {
+            Section::Claims => "[warrant_lint.claims]",
+            Section::Default => "[warrant_lint.default]",
+        }
+    }
 }
 
 /// One change to a line: its class (`None` for one that changes no
@@ -366,6 +465,22 @@ impl fmt::Display for What {
                     value(new)
                 )
             }
+            What::Config {
+                section,
+                key,
+                old,
+                new,
+            } => {
+                let section = section.name();
+                match (old, new) {
+                    (Some(old), Some(new)) => {
+                        write!(f, "{section} \"{key}\" = \"{old}\" -> \"{new}\"")
+                    }
+                    (None, Some(new)) => write!(f, "added: {section} \"{key}\" = \"{new}\""),
+                    (Some(old), None) => write!(f, "removed: {section} \"{key}\" = \"{old}\""),
+                    (None, None) => unreachable!("an entry is on at least one side"),
+                }
+            }
         }
     }
 }
@@ -375,6 +490,8 @@ const FILE: u8 = 0;
 const DEFAULT: u8 = 1;
 const FUNCTION: u8 = 2;
 const SETTING: u8 = 3;
+const CLAIMS_ENTRY: u8 = 4;
+const DEFAULT_ENTRY: u8 = 5;
 
 impl Report {
     /// Whether nothing changed.
@@ -385,6 +502,16 @@ impl Report {
     /// Whether anything was voided: what `cargo warrant diff` exits 1 for.
     pub fn is_voided(&self) -> bool {
         self.count(Class::Voided) > 0
+    }
+
+    /// Whether anything is listed under `class` or a more severe one:
+    /// what `cargo warrant diff --fail-on <class>` exits 1 for (#71).
+    /// `reaches(Class::Voided)` is [`Report::is_voided`].
+    pub fn reaches(&self, class: Class) -> bool {
+        Class::ALL
+            .into_iter()
+            .filter(|&listed| listed <= class)
+            .any(|listed| self.count(listed) > 0)
     }
 
     /// How many entries (changed lines, defaults, files and `dylint.toml`
@@ -455,15 +582,23 @@ pub fn diff(
     base: impl IntoIterator<Item = (String, String)>,
     head: impl IntoIterator<Item = (String, String)>,
 ) -> Result<Report, DiffError> {
-    diff_with_settings(base, head, Settings::default(), Settings::default())
+    diff_with_settings(
+        base,
+        head,
+        &Settings::default(),
+        &Settings::default(),
+        &Builtin::default(),
+    )
 }
 
-/// [`diff`], also comparing each side's `dylint.toml` [`Settings`].
+/// [`diff`], also comparing each side's `dylint.toml` [`Settings`]; the
+/// project's entries are compared with warrant-lint's `builtin` table.
 pub fn diff_with_settings(
     base: impl IntoIterator<Item = (String, String)>,
     head: impl IntoIterator<Item = (String, String)>,
-    base_settings: Settings,
-    head_settings: Settings,
+    base_settings: &Settings,
+    head_settings: &Settings,
+    builtin: &Builtin,
 ) -> Result<Report, DiffError> {
     let base = read_all(base, Side::Base)?;
     let head = read_all(head, Side::Head)?;
@@ -475,6 +610,19 @@ pub fn diff_with_settings(
     let mut config: Vec<Entry> = implicit_panics_entry(&base, &head, base_settings, head_settings)
         .into_iter()
         .collect();
+    config.extend(claims_entries(
+        &base,
+        &head,
+        base_settings,
+        head_settings,
+        builtin,
+    ));
+    config.extend(default_entries(
+        &base,
+        &head,
+        &base_settings.defaults,
+        &head_settings.defaults,
+    ));
     sort_entries(&mut config);
     Ok(Report {
         config,
@@ -493,8 +641,8 @@ pub fn diff_with_settings(
 fn implicit_panics_entry(
     base: &BTreeMap<String, SnapshotFile>,
     head: &BTreeMap<String, SnapshotFile>,
-    base_settings: Settings,
-    head_settings: Settings,
+    base_settings: &Settings,
+    head_settings: &Settings,
 ) -> Option<Entry> {
     let (class, files, text) = match (
         base_settings.charges_implicit_panics(),
@@ -537,7 +685,7 @@ fn implicit_panics_entry(
             Affects::Callers,
         ));
     }
-    let value = |settings: Settings| settings.implicit_panics.map(ImplicitPanics::as_str);
+    let value = |settings: &Settings| settings.implicit_panics.map(ImplicitPanics::as_str);
     Some(Entry {
         class,
         key: (SETTING, "implicit_panics".to_owned()),
@@ -551,6 +699,221 @@ fn implicit_panics_entry(
         changes,
         consumers: None,
     })
+}
+
+/// The entries for the project's `[warrant_lint.claims]` entries that
+/// changed (#71), but for those a `table` line comes from at either
+/// revision, whose change the line shows. Nothing checks an entry, so one
+/// added, or changed to claim more, is warrant weakened, and one removed, or
+/// changed to claim less, is strengthened (the lint checks callers against
+/// the entry at head, and any line that voids shows as a line). One that
+/// claims more than the built-in entry it overrides at head, beyond what it
+/// claimed over it at base, is voided: it overrides what Warrant knows.
+fn claims_entries(
+    base: &BTreeMap<String, SnapshotFile>,
+    head: &BTreeMap<String, SnapshotFile>,
+    base_settings: &Settings,
+    head_settings: &Settings,
+    builtin: &Builtin,
+) -> Vec<Entry> {
+    let (old_table, new_table) = (&base_settings.claims, &head_settings.claims);
+    let mut carried = carried_by_lines(base, old_table);
+    carried.extend(carried_by_lines(head, new_table));
+    let claims = |table: &Table<()>| -> BTreeMap<String, Claims> {
+        table
+            .entries()
+            .filter(|entry| !carried.contains(entry.pattern.as_str()))
+            .map(|entry| (entry.pattern.as_str().to_owned(), entry.claims.clone()))
+            .collect()
+    };
+    let (old, new) = (claims(old_table), claims(new_table));
+    let charged = head_settings.charges_implicit_panics();
+    let keys: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    let mut entries = Vec::new();
+    for key in keys {
+        let (old, new) = (old.get(key), new.get(key));
+        let Some(mut entry) = config_entry(Section::Claims, key, old, new) else {
+            continue;
+        };
+        if let Some(new) = new
+            && let Some((built_in, implicit)) = builtin.overridden(key, charged)
+        {
+            let already = old.map(|old| beyond(old, &built_in.claims));
+            let more: Vec<String> = beyond(new, &built_in.claims)
+                .into_iter()
+                .filter(|item| !already.as_ref().is_some_and(|old| old.contains(item)))
+                .collect();
+            if !more.is_empty() {
+                let layer = if implicit {
+                    " (one of its implicit panics, `implicit_panics = \"charge\"`)"
+                } else {
+                    ""
+                };
+                entry.class = Class::Voided;
+                entry.changes.push(Change::affecting(
+                    Class::Voided,
+                    format!(
+                        "overrides the built-in table's \"{}\" = \"{}\"{layer}",
+                        built_in.pattern, built_in.claims
+                    ),
+                    Affects::Callers,
+                ));
+                entry.changes.extend(more.into_iter().map(|item| {
+                    Change::affecting(
+                        Class::Voided,
+                        format!("beyond the built-in entry: {item}"),
+                        Affects::Callers,
+                    )
+                }));
+            }
+        }
+        entries.push(entry);
+    }
+    entries
+}
+
+/// The entries for the project's `[warrant_lint.default]` entries that
+/// changed (#71), but for those whose crate (the key's first segment) has a
+/// snapshot file at either revision: a default for a crate the lint checks
+/// is checked against every function it covers, and shows as that crate's
+/// `# default` line. What is left is a default for a crate outside the
+/// workspace (or a typo), which nothing checks: added or claiming more, it
+/// is warrant weakened; removed or claiming less, strengthened. The lint
+/// accepts no default for std's crates, so none overrides the built-in
+/// table.
+fn default_entries(
+    base: &BTreeMap<String, SnapshotFile>,
+    head: &BTreeMap<String, SnapshotFile>,
+    old: &Defaults<()>,
+    new: &Defaults<()>,
+) -> Vec<Entry> {
+    let crates: BTreeSet<&str> = base
+        .values()
+        .chain(head.values())
+        .map(|file| file.crate_name.as_str())
+        .collect();
+    let claims = |defaults: &Defaults<()>| -> BTreeMap<String, Claims> {
+        defaults
+            .entries()
+            .filter(|entry| {
+                let key = entry.pattern.as_str();
+                !crates.contains(key.split("::").next().unwrap_or(key))
+            })
+            .map(|entry| (entry.pattern.as_str().to_owned(), entry.claims.clone()))
+            .collect()
+    };
+    let (old, new) = (claims(old), claims(new));
+    let keys: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    keys.into_iter()
+        .filter_map(|key| config_entry(Section::Default, key, old.get(key), new.get(key)))
+        .collect()
+}
+
+/// The entry for a `dylint.toml` entry with claims `old` at base and `new`
+/// at head, `None` if they are the same. Added is warrant weakened, removed
+/// strengthened; changed, it is classified as [`Role::Entry`] says.
+fn config_entry(
+    section: Section,
+    key: &str,
+    old: Option<&Claims>,
+    new: Option<&Claims>,
+) -> Option<Entry> {
+    let (class, changes) = match (old, new) {
+        (Some(old), Some(new)) if old == new => return None,
+        (Some(old), Some(new)) => {
+            let changes = claim_changes(old, new, Role::Entry);
+            (class_of(&changes), changes)
+        }
+        (None, Some(_)) => (Class::Weakened, Vec::new()),
+        (Some(_), None) => (Class::Strengthened, Vec::new()),
+        (None, None) => return None,
+    };
+    let kind = match section {
+        Section::Claims => CLAIMS_ENTRY,
+        Section::Default => DEFAULT_ENTRY,
+    };
+    Some(Entry {
+        class,
+        key: (kind, key.to_owned()),
+        what: What::Config {
+            section,
+            key: key.to_owned(),
+            old: old.cloned(),
+            new: new.cloned(),
+        },
+        changes,
+        consumers: None,
+    })
+}
+
+/// What `claims` claim beyond `bound`, one change line each: every effect
+/// `bound` has and `claims` do not, and every property (closed under
+/// implication) `claims` have and `bound` does not.
+fn beyond(claims: &Claims, bound: &Claims) -> Vec<String> {
+    let mut items: Vec<String> = bound
+        .effects
+        .difference(&claims.effects)
+        .map(|effect| format!("effect removed: {effect}"))
+        .collect();
+    let bound = warrants(bound);
+    items.extend(
+        warrants(claims)
+            .into_keys()
+            .filter(|property| !bound.contains_key(property))
+            .map(|property| format!("property added: {property}")),
+    );
+    items
+}
+
+/// The patterns of `table`'s entries that a line marked `table` in `files`
+/// comes from: [`Table::lookup`] of the line's crate and path, without the
+/// generic arguments the snapshot prints (`units::Qty::<u8>::small` in
+/// `store` is `store::units::Qty::small`), the key the lint looked up.
+fn carried_by_lines<'t>(
+    files: &BTreeMap<String, SnapshotFile>,
+    table: &'t Table<()>,
+) -> BTreeSet<&'t str> {
+    files
+        .values()
+        .flat_map(|file| {
+            file.lines
+                .iter()
+                .filter(|line| line.marks.is_table())
+                .map(move |line| {
+                    format!("{}::{}", file.crate_name, without_generic_args(&line.path))
+                })
+        })
+        .filter_map(|key| table.lookup(&key))
+        .map(|entry| entry.pattern.as_str())
+        .collect()
+}
+
+/// `path` without its `::<...>` segments: `units::Qty::<u8>::small` is
+/// `units::Qty::small`.
+fn without_generic_args(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut rest = path;
+    while let Some(start) = rest.find("::<") {
+        out.push_str(&rest[..start]);
+        let mut depth = 0;
+        let mut end = rest.len();
+        for (i, c) in rest[start + 2..].char_indices() {
+            match c {
+                '<' => depth += 1,
+                '>' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = start + 2 + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn read_all(
@@ -923,6 +1286,11 @@ enum Role {
     /// A default, covering `traits` trait method declarations among its
     /// functions.
     Default { traits: usize },
+    /// An entry of the project's `dylint.toml` that no line shows (#71):
+    /// nothing checks it, so narrowing it (claiming more) weakens the
+    /// warrant of what is checked against it, and widening it strengthens
+    /// it, since the lint checks callers against it at head.
+    Entry,
 }
 
 /// How a property is warranted.
@@ -983,6 +1351,7 @@ fn claim_changes(old: &Claims, new: &Claims, role: Role) -> Vec<Change> {
         Role::Function | Role::Default { .. } => {
             Change::affecting(Class::Voided, text, Affects::Callers)
         }
+        Role::Entry => Change::new(Some(Class::Strengthened), text),
     };
     let narrowed = |text: String| match role {
         Role::TraitMethod => Change::affecting(
@@ -999,6 +1368,7 @@ fn claim_changes(old: &Claims, new: &Claims, role: Role) -> Vec<Change> {
             Affects::Implementors,
         ),
         Role::Function | Role::Default { .. } => Change::new(Some(Class::Strengthened), text),
+        Role::Entry => Change::new(Some(Class::Weakened), text),
     };
     let mut changes = Vec::new();
     for effect in new.effects.difference(&old.effects) {
@@ -1252,7 +1622,25 @@ store (lib)
     fn implicit(value: Option<ImplicitPanics>) -> Settings {
         Settings {
             implicit_panics: value,
+            ..Settings::default()
         }
+    }
+
+    /// [`diff_with_settings`] with no built-in table.
+    fn with_settings(
+        base: &[(String, String)],
+        head: &[(String, String)],
+        base_settings: Settings,
+        head_settings: Settings,
+    ) -> Report {
+        diff_with_settings(
+            base.to_vec(),
+            head.to_vec(),
+            &base_settings,
+            &head_settings,
+            &Builtin::default(),
+        )
+        .unwrap()
     }
 
     const CHARGE: Option<ImplicitPanics> = Some(ImplicitPanics::Charge);
@@ -1275,15 +1663,7 @@ legacy::e = pure  # table
             file("app.bin", "main = effects(console)\n"),
             file("store.lib", store),
         ];
-        let run = |base, head| {
-            diff_with_settings(
-                files.to_vec(),
-                files.to_vec(),
-                implicit(base),
-                implicit(head),
-            )
-            .unwrap()
-        };
+        let run = |base, head| with_settings(&files, &files, implicit(base), implicit(head));
         let off = run(CHARGE, None);
         assert_eq!(
             off.to_string(),
@@ -1342,13 +1722,7 @@ division by zero and indexing out of range
     fn implicit_panics_with_other_changes() {
         let base = [file("store.lib", "a = pure\nb = effects(may_panic)\n")];
         let head = [file("store.lib", "a = effects(may_panic)\n")];
-        let report = diff_with_settings(
-            base.to_vec(),
-            head.to_vec(),
-            implicit(CHARGE),
-            implicit(None),
-        )
-        .unwrap();
+        let report = with_settings(&base, &head, implicit(CHARGE), implicit(None));
         assert_eq!(
             report.to_string(),
             "\
@@ -1369,13 +1743,7 @@ store (lib)
 "
         );
         assert_eq!(report.count(Class::Voided), 2);
-        let report = diff_with_settings(
-            base.to_vec(),
-            head.to_vec(),
-            implicit(None),
-            implicit(CHARGE),
-        )
-        .unwrap();
+        let report = with_settings(&base, &head, implicit(None), implicit(CHARGE));
         assert!(
             report.to_string().starts_with(
                 "\
@@ -1392,6 +1760,449 @@ store (lib)
         assert_eq!(ImplicitPanics::parse("charge"), CHARGE);
         assert_eq!(ImplicitPanics::parse("ignore"), IGNORE);
         assert_eq!(ImplicitPanics::parse("true"), None);
+    }
+
+    /// The settings of a `dylint.toml` with these `[warrant_lint.claims]`
+    /// and `[warrant_lint.default]` entries.
+    fn entries(claims: &[(&str, &str)], defaults: &[(&str, &str)]) -> Settings {
+        let mut settings = Settings::default();
+        for (key, value) in claims {
+            settings.claims.insert(key, value, ()).unwrap();
+        }
+        for (key, value) in defaults {
+            settings.defaults.insert(key, value, ()).unwrap();
+        }
+        settings
+    }
+
+    fn table(entries: &[(&str, &str)]) -> Table<()> {
+        let mut table = Table::new();
+        for (key, value) in entries {
+            table.insert(key, value, ()).unwrap();
+        }
+        table
+    }
+
+    /// A small built-in table: exact and prefix entries, and one implicit
+    /// panic.
+    fn builtin() -> Builtin {
+        Builtin {
+            table: table(&[
+                ("core::panicking::*", "deterministic, effects(may_panic)"),
+                ("i32::*", "pure, deterministic"),
+                ("std::collections::HashMap::get", "pure, deterministic"),
+                ("std::collections::HashMap::values", "pure"),
+                ("std::fs::*", "effects(fs)"),
+            ]),
+            implicit_panics: table(&[("i32::pow", "deterministic, effects(may_panic)")]),
+        }
+    }
+
+    /// No snapshot changes, only `dylint.toml`'s entries.
+    fn entries_report(base: Settings, head: Settings) -> Report {
+        let files = [file("store.lib", "a = pure\n")];
+        diff_with_settings(files.to_vec(), files.to_vec(), &base, &head, &builtin()).unwrap()
+    }
+
+    /// #71's classes for `[warrant_lint.claims]`: added or claiming more is
+    /// weakened, removed or claiming less strengthened, claiming more than
+    /// the built-in entry for the key voided; respelled is no change, and
+    /// rewritten to the same closure is listed under coverage.
+    #[test]
+    fn claims_entries_each_class() {
+        let base = entries(
+            &[
+                ("sqlx::query", "effects(db_read, db_write)"),
+                ("sqlx::execute", "effects(db_write)"),
+                ("serde_json::to_string", "pure, deterministic"),
+                ("serde_json::from_str", "pure"),
+                ("rand::random", "effects(random)"),
+                ("toml::from_str", "pure, deterministic"),
+            ],
+            &[],
+        );
+        let head = entries(
+            &[
+                // Claims more: weakened.
+                ("sqlx::query", "effects(db_read)"),
+                // Claims less: strengthened.
+                ("serde_json::to_string", "pure"),
+                // The same closure, written differently: coverage.
+                ("serde_json::from_str", "pure, idempotent"),
+                // The same claims, respelled: no change.
+                ("toml::from_str", "deterministic, pure"),
+                ("rand::random", "effects(random)"),
+                // Added: weakened.
+                ("reqwest::get", "effects(network)"),
+                // Added, claiming more than the built-in entry: voided.
+                ("std::collections::HashMap::values", "pure, deterministic"),
+                // Added over the built-in entry, claiming nothing beyond it.
+                ("std::collections::HashMap::get", "pure"),
+            ],
+            &[],
+        );
+        let report = entries_report(base.clone(), head.clone());
+        assert_eq!(
+            report.to_string(),
+            "\
+dylint.toml
+  voided:
+    added: [warrant_lint.claims] \"std::collections::HashMap::values\" = \"deterministic, pure\"
+      overrides the built-in table's \"std::collections::HashMap::values\" = \"pure\"
+      beyond the built-in entry: property added: deterministic
+  warrant weakened:
+    added: [warrant_lint.claims] \"reqwest::get\" = \"effects(network)\"
+    [warrant_lint.claims] \"sqlx::query\" = \"effects(db_read, db_write)\" -> \"effects(db_read)\"
+      effect removed: db_write
+    added: [warrant_lint.claims] \"std::collections::HashMap::get\" = \"pure\"
+  strengthened:
+    [warrant_lint.claims] \"serde_json::to_string\" = \"deterministic, pure\" -> \"pure\"
+      property removed: deterministic
+    removed: [warrant_lint.claims] \"sqlx::execute\" = \"effects(db_write)\"
+  coverage:
+    [warrant_lint.claims] \"serde_json::from_str\" = \"pure\" -> \"idempotent, pure\"
+      written differently; callers see the same
+"
+        );
+        assert!(report.is_voided());
+        assert!(report.reaches(Class::Voided));
+        assert!(report.reaches(Class::Weakened));
+        assert_eq!(report.count(Class::Voided), 1);
+        assert_eq!(report.count(Class::Weakened), 3);
+        assert_eq!(report.count(Class::Strengthened), 2);
+        assert_eq!(report.count(Class::Coverage), 1);
+
+        // Backwards: the entry claiming more than the built-in one is
+        // removed, which is strengthened like any removal.
+        let report = entries_report(head, base);
+        assert_eq!(
+            report.to_string(),
+            "\
+dylint.toml
+  warrant weakened:
+    [warrant_lint.claims] \"serde_json::to_string\" = \"pure\" -> \"deterministic, pure\"
+      property added: deterministic
+    added: [warrant_lint.claims] \"sqlx::execute\" = \"effects(db_write)\"
+  strengthened:
+    removed: [warrant_lint.claims] \"reqwest::get\" = \"effects(network)\"
+    [warrant_lint.claims] \"sqlx::query\" = \"effects(db_read)\" -> \"effects(db_read, db_write)\"
+      effect added: db_write
+    removed: [warrant_lint.claims] \"std::collections::HashMap::get\" = \"pure\"
+    removed: [warrant_lint.claims] \"std::collections::HashMap::values\" = \"deterministic, pure\"
+  coverage:
+    [warrant_lint.claims] \"serde_json::from_str\" = \"idempotent, pure\" -> \"pure\"
+      written differently; callers see the same
+"
+        );
+        assert!(!report.is_voided());
+        assert!(report.reaches(Class::Weakened));
+        assert!(!report.reaches(Class::Voided));
+    }
+
+    /// Which built-in entry a project's entry overrides: an exact key
+    /// overrides the most specific built-in prefix that covers it, a prefix
+    /// key one with the same pattern or a shorter one, and an exact
+    /// built-in entry is not overridden by a prefix above it (it still
+    /// wins in the lint). Only what the entry claims beyond the built-in
+    /// one is listed.
+    #[test]
+    fn claims_entries_override_built_in_prefixes() {
+        let head = entries(
+            &[
+                // An exact key under a built-in prefix, claiming more.
+                ("core::panicking::panic_fmt", "pure"),
+                // An exact key under a built-in prefix, claiming more: one
+                // property beyond it.
+                ("std::fs::read", "idempotent, effects(fs)"),
+                // A longer prefix under a built-in prefix, claiming more.
+                ("std::fs::Metadata::*", "pure"),
+                // The same prefix as a built-in entry, claiming the same.
+                ("i32::*", "deterministic, pure"),
+                // A prefix above exact built-in entries, which still win:
+                // only the paths with no built-in entry get it.
+                ("std::collections::HashMap::*", "pure, deterministic"),
+                // A prefix with no built-in entry under or over it.
+                ("std::thread::*", "pure"),
+            ],
+            &[],
+        );
+        let report = entries_report(Settings::default(), head);
+        assert_eq!(
+            report.to_string(),
+            "\
+dylint.toml
+  voided:
+    added: [warrant_lint.claims] \"core::panicking::panic_fmt\" = \"pure\"
+      overrides the built-in table's \"core::panicking::*\" = \"deterministic, effects(may_panic)\"
+      beyond the built-in entry: effect removed: may_panic
+      beyond the built-in entry: property added: pure
+    added: [warrant_lint.claims] \"std::fs::Metadata::*\" = \"pure\"
+      overrides the built-in table's \"std::fs::*\" = \"effects(fs)\"
+      beyond the built-in entry: effect removed: fs
+      beyond the built-in entry: property added: idempotent
+      beyond the built-in entry: property added: pure
+    added: [warrant_lint.claims] \"std::fs::read\" = \"idempotent, effects(fs)\"
+      overrides the built-in table's \"std::fs::*\" = \"effects(fs)\"
+      beyond the built-in entry: property added: idempotent
+  warrant weakened:
+    added: [warrant_lint.claims] \"i32::*\" = \"deterministic, pure\"
+    added: [warrant_lint.claims] \"std::collections::HashMap::*\" = \"deterministic, pure\"
+    added: [warrant_lint.claims] \"std::thread::*\" = \"pure\"
+"
+        );
+        assert_eq!(report.count(Class::Voided), 3);
+    }
+
+    /// A changed entry is voided only for what it claims beyond the
+    /// built-in entry that it did not claim beyond it at base: narrowing
+    /// an override that was voided already, or widening one, is not.
+    #[test]
+    fn claims_entries_voided_once() {
+        let report = entries_report(
+            entries(
+                &[
+                    ("std::collections::HashMap::values", "pure, deterministic"),
+                    ("std::fs::read", "effects(fs, network)"),
+                    ("std::fs::write", "effects(fs, network)"),
+                ],
+                &[],
+            ),
+            entries(
+                &[
+                    // Claims less, still more than the built-in entry.
+                    ("std::collections::HashMap::values", "deterministic"),
+                    // Claims more, and now beyond the built-in entry.
+                    ("std::fs::read", "idempotent, effects(fs)"),
+                    // Claims more, but nothing beyond the built-in entry.
+                    ("std::fs::write", "effects(fs)"),
+                ],
+                &[],
+            ),
+        );
+        assert_eq!(
+            report.to_string(),
+            "\
+dylint.toml
+  voided:
+    [warrant_lint.claims] \"std::fs::read\" = \"effects(fs, network)\" -> \"idempotent, effects(fs)\"
+      effect removed: network
+      property added: idempotent
+      overrides the built-in table's \"std::fs::*\" = \"effects(fs)\"
+      beyond the built-in entry: property added: idempotent
+  warrant weakened:
+    [warrant_lint.claims] \"std::fs::write\" = \"effects(fs, network)\" -> \"effects(fs)\"
+      effect removed: network
+  strengthened:
+    [warrant_lint.claims] \"std::collections::HashMap::values\" = \"deterministic, pure\" -> \"deterministic\"
+      property removed: pure
+"
+        );
+    }
+
+    /// With `implicit_panics = "charge"` at head, its entries are layered
+    /// over the built-in table, so an entry that takes one's `may_panic`
+    /// away is voided, and the line says which layer it overrides; without
+    /// the setting the same entry overrides only `std.toml`'s.
+    #[test]
+    fn claims_entries_over_implicit_panics() {
+        let pow = entries(&[("i32::pow", "pure, deterministic")], &[]);
+        let charged = |mut settings: Settings| {
+            settings.implicit_panics = CHARGE;
+            settings
+        };
+        let report = entries_report(charged(Settings::default()), charged(pow.clone()));
+        assert_eq!(
+            report.to_string(),
+            "\
+dylint.toml
+  voided:
+    added: [warrant_lint.claims] \"i32::pow\" = \"deterministic, pure\"
+      overrides the built-in table's \"i32::pow\" = \"deterministic, effects(may_panic)\" (one \
+of its implicit panics, `implicit_panics = \"charge\"`)
+      beyond the built-in entry: effect removed: may_panic
+      beyond the built-in entry: property added: pure
+"
+        );
+        let report = entries_report(Settings::default(), pow);
+        assert_eq!(
+            report.to_string(),
+            "\
+dylint.toml
+  warrant weakened:
+    added: [warrant_lint.claims] \"i32::pow\" = \"deterministic, pure\"
+"
+        );
+    }
+
+    /// An entry a `table` line comes from, at either revision, is shown by
+    /// the line, not under `dylint.toml`: looked up by the line's crate and
+    /// path without generic arguments, as the lint looked it up.
+    #[test]
+    fn claims_entries_with_lines() {
+        let base_files = [file(
+            "store.lib",
+            "legacy::sku = effects(db_read)  # table\nunits::Qty::<u8>::small = pure  # table\n",
+        )];
+        let head_files = [file(
+            "store.lib",
+            "legacy::sku = effects(db_read, network)  # table\n",
+        )];
+        let base = entries(
+            &[
+                ("store::legacy::*", "effects(db_read)"),
+                ("store::units::Qty::small", "pure"),
+                ("store::Cents::fmt", "pure"),
+            ],
+            &[],
+        );
+        let head = entries(
+            &[
+                ("store::legacy::*", "effects(db_read, network)"),
+                ("store::Cents::fmt", "pure, deterministic"),
+            ],
+            &[],
+        );
+        let report = diff_with_settings(
+            base_files.to_vec(),
+            head_files.to_vec(),
+            &base,
+            &head,
+            &builtin(),
+        )
+        .unwrap();
+        assert_eq!(
+            report.to_string(),
+            "\
+dylint.toml
+  warrant weakened:
+    [warrant_lint.claims] \"store::Cents::fmt\" = \"pure\" -> \"deterministic, pure\"
+      property added: deterministic
+store (lib)
+  voided:
+    legacy::sku = effects(db_read) -> effects(db_read, network)  # table
+      effect added: network
+  coverage:
+    removed: units::Qty::<u8>::small = pure  # table
+"
+        );
+        assert_eq!(
+            without_generic_args("units::Qty::<Vec<u8>>::small::<T>"),
+            "units::Qty::small"
+        );
+        assert_eq!(without_generic_args("a::b"), "a::b");
+    }
+
+    /// `[warrant_lint.default]` entries for crates with no snapshot file at
+    /// either revision (a dependency's, or a typo) are listed: added or
+    /// claiming more is weakened, removed or claiming less strengthened. A
+    /// default for a crate with a file shows as that file's `# default`
+    /// line.
+    #[test]
+    fn default_entries() {
+        let base_files = [file("sim.lib", "# default `sim` = deterministic, pure\n")];
+        let head_files = [file("sim.lib", "# default `sim` = pure\n")];
+        let base = entries(
+            &[],
+            &[
+                ("sim", "pure, deterministic"),
+                ("geo", "pure"),
+                ("units", "pure, deterministic"),
+            ],
+        );
+        let head = entries(
+            &[("sqlx::query", "effects(db_read)")],
+            &[
+                ("sim", "pure"),
+                ("geo", "pure, deterministic"),
+                ("smi", "pure, deterministic"),
+            ],
+        );
+        let report = diff_with_settings(
+            base_files.to_vec(),
+            head_files.to_vec(),
+            &base,
+            &head,
+            &builtin(),
+        )
+        .unwrap();
+        assert_eq!(
+            report.to_string(),
+            "\
+dylint.toml
+  warrant weakened:
+    added: [warrant_lint.claims] \"sqlx::query\" = \"effects(db_read)\"
+    [warrant_lint.default] \"geo\" = \"pure\" -> \"deterministic, pure\"
+      property added: deterministic
+    added: [warrant_lint.default] \"smi\" = \"deterministic, pure\"
+  strengthened:
+    removed: [warrant_lint.default] \"units\" = \"deterministic, pure\"
+sim (lib)
+  voided:
+    default `sim` = deterministic, pure -> pure  (0 functions)
+      property removed: deterministic
+"
+        );
+        assert!(report.is_voided());
+    }
+
+    /// The `dylint.toml` section lists the setting, then the claims, then
+    /// the defaults, within each class.
+    #[test]
+    fn config_entries_in_order() {
+        let base = entries(&[], &[]);
+        let mut head = entries(&[("a::f", "pure")], &[("a", "pure")]);
+        head.implicit_panics = CHARGE;
+        let report = entries_report(base, head);
+        assert_eq!(
+            report.to_string(),
+            "\
+dylint.toml
+  warrant weakened:
+    added: [warrant_lint.claims] \"a::f\" = \"pure\"
+    added: [warrant_lint.default] \"a\" = \"pure\"
+  strengthened:
+    [warrant_lint] implicit_panics = unset (\"ignore\") -> \"charge\"  (1 function)
+      implicit panics now charged: a line without `may_panic` now rules out std's \
+overflow, division by zero and indexing out of range
+      lines without `may_panic`: store (lib) 1
+"
+        );
+        let mut base = entries(&[("a::f", "pure")], &[]);
+        base.implicit_panics = CHARGE;
+        let report = entries_report(base, entries(&[("a::f", "effects(fs)")], &[]));
+        assert_eq!(
+            report.to_string(),
+            "\
+dylint.toml
+  voided:
+    [warrant_lint] implicit_panics = \"charge\" -> unset (\"ignore\")  (1 function)
+      implicit panics no longer charged: a line without `may_panic` no longer rules out std's \
+overflow, division by zero and indexing out of range
+      lines without `may_panic`: store (lib) 1
+  strengthened:
+    [warrant_lint.claims] \"a::f\" = \"pure\" -> \"effects(fs)\"
+      effect added: fs
+      property removed: idempotent
+      property removed: pure
+"
+        );
+    }
+
+    /// `reaches` is what `--fail-on` gates on: a class or a more severe one.
+    #[test]
+    fn reaches_a_class() {
+        let weakened = report(
+            &[file("store.lib", "f = idempotent, effects(db_write)\n")],
+            &[file(
+                "store.lib",
+                "f = assert(idempotent), effects(db_write)\n",
+            )],
+        );
+        assert!(!weakened.reaches(Class::Voided));
+        assert!(weakened.reaches(Class::Weakened));
+        assert!(weakened.reaches(Class::Coverage));
+        let none = report(&[], &[]);
+        assert!(Class::ALL.iter().all(|&class| !none.reaches(class)));
     }
 
     /// A weakened warrant alone voids nothing: callers see the same claim.
