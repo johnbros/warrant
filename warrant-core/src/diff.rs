@@ -37,11 +37,71 @@
 //! not listed again. A line whose claims come from a claims-table entry
 //! (marked `table`, #52) is diffed like any other, so an entry widened in
 //! `dylint.toml` voids the lines it gives claims to.
+//!
+//! A `dylint.toml` setting that changes what lines were checked against
+//! without changing a line, `[warrant_lint] implicit_panics` (#57), is
+//! compared too when each side's [`Settings`] are given
+//! ([`diff_with_settings`]). It is reported once, in a section headed
+//! `dylint.toml` before the crate files, with the number of lines whose
+//! claims it bears on:
+//!
+//! ```text
+//! dylint.toml
+//!   voided:
+//!     [warrant_lint] implicit_panics = "charge" -> unset ("ignore")  (4 functions)
+//!       implicit panics no longer charged: a line without `may_panic` no longer rules out std's overflow, division by zero and indexing out of range
+//!       lines without `may_panic`: app (bin) 1, store (lib) 3
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::{Claims, Marks, Property, ReadError, SnapshotFile, SnapshotLine};
+use crate::{Claims, Effect, Marks, Property, ReadError, SnapshotFile, SnapshotLine};
+
+/// Whether std's implicit panics are charged: `[warrant_lint]
+/// implicit_panics` in `dylint.toml` (#57).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImplicitPanics {
+    /// `"ignore"`, the default: the built-in table as it is.
+    Ignore,
+    /// `"charge"`: `implicit_panics.toml` layered over the built-in table.
+    Charge,
+}
+
+impl ImplicitPanics {
+    /// The setting's value as `dylint.toml` spells it, if it is one.
+    pub fn parse(value: &str) -> Option<ImplicitPanics> {
+        match value {
+            "ignore" => Some(ImplicitPanics::Ignore),
+            "charge" => Some(ImplicitPanics::Charge),
+            _ => None,
+        }
+    }
+
+    /// How `dylint.toml` spells it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ImplicitPanics::Ignore => "ignore",
+            ImplicitPanics::Charge => "charge",
+        }
+    }
+}
+
+/// The settings in one revision's `dylint.toml` that change what its lines
+/// were checked against without changing a line. The default is a
+/// `dylint.toml` that sets none of them, or no `dylint.toml`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// `[warrant_lint] implicit_panics`, `None` if unset.
+    pub implicit_panics: Option<ImplicitPanics>,
+}
+
+impl Settings {
+    /// Whether std's implicit panics were charged: set to `"charge"`.
+    pub fn charges_implicit_panics(self) -> bool {
+        self.implicit_panics == Some(ImplicitPanics::Charge)
+    }
+}
 
 /// Which of the two revisions a file comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +184,9 @@ impl fmt::Display for Class {
 /// with a newline.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
+    /// The `dylint.toml` settings that changed, listed before the files
+    /// under the heading `dylint.toml`; sorted by class, then key.
+    pub(crate) config: Vec<Entry>,
     pub(crate) files: Vec<FileReport>,
     /// Said before everything else, each as `warning: ...`.
     pub(crate) warnings: Vec<String>,
@@ -183,6 +246,16 @@ pub(crate) enum What {
     },
     /// Lines that share a path and can't be told apart.
     Duplicates { path: String },
+    /// A `dylint.toml` setting, `[warrant_lint] key`, changed: its value on
+    /// each side (`None` if unset, which means `default`). `count` says
+    /// how many lines it bears on.
+    Setting {
+        key: &'static str,
+        old: Option<&'static str>,
+        new: Option<&'static str>,
+        default: &'static str,
+        count: String,
+    },
 }
 
 /// One change to a line: its class (`None` for one that changes no
@@ -275,6 +348,24 @@ impl fmt::Display for What {
                 f,
                 "{path}: more than one line, can't be told apart; compare by hand"
             ),
+            What::Setting {
+                key,
+                old,
+                new,
+                default,
+                count,
+            } => {
+                let value = |value: &Option<&str>| match value {
+                    Some(value) => format!("\"{value}\""),
+                    None => format!("unset (\"{default}\")"),
+                };
+                write!(
+                    f,
+                    "[warrant_lint] {key} = {} -> {}  ({count})",
+                    value(old),
+                    value(new)
+                )
+            }
         }
     }
 }
@@ -283,11 +374,12 @@ impl fmt::Display for What {
 const FILE: u8 = 0;
 const DEFAULT: u8 = 1;
 const FUNCTION: u8 = 2;
+const SETTING: u8 = 3;
 
 impl Report {
     /// Whether nothing changed.
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
+        self.config.is_empty() && self.files.is_empty()
     }
 
     /// Whether anything was voided: what `cargo warrant diff` exits 1 for.
@@ -295,15 +387,36 @@ impl Report {
         self.count(Class::Voided) > 0
     }
 
-    /// How many entries (changed lines, defaults and files) are listed
-    /// under `class`.
+    /// How many entries (changed lines, defaults, files and `dylint.toml`
+    /// settings) are listed under `class`.
     pub fn count(&self, class: Class) -> usize {
-        self.files
+        self.config
             .iter()
-            .flat_map(|file| &file.entries)
+            .chain(self.files.iter().flat_map(|file| &file.entries))
             .filter(|entry| entry.class == class)
             .count()
     }
+}
+
+/// Lists `entries` by class, each class under its heading.
+fn write_classes(f: &mut fmt::Formatter<'_>, entries: &[Entry]) -> fmt::Result {
+    for class in Class::ALL {
+        let mut entries = entries.iter().filter(|e| e.class == class).peekable();
+        if entries.peek().is_none() {
+            continue;
+        }
+        writeln!(f, "  {class}:")?;
+        for entry in entries {
+            writeln!(f, "    {}", entry.what)?;
+            for change in &entry.changes {
+                writeln!(f, "      {}", change.text)?;
+            }
+            if let Some(consumers) = &entry.consumers {
+                write!(f, "{consumers}")?;
+            }
+        }
+    }
+    Ok(())
 }
 
 impl fmt::Display for Report {
@@ -314,30 +427,19 @@ impl fmt::Display for Report {
         for note in &self.notes {
             writeln!(f, "note: {note}")?;
         }
-        if self.files.is_empty() {
+        if self.is_empty() {
             return writeln!(f, "no claims changed");
+        }
+        if !self.config.is_empty() {
+            writeln!(f, "dylint.toml")?;
+            write_classes(f, &self.config)?;
         }
         for file in &self.files {
             writeln!(f, "{}", file.heading)?;
             for note in &file.notes {
                 writeln!(f, "  note: {note}")?;
             }
-            for class in Class::ALL {
-                let mut entries = file.entries.iter().filter(|e| e.class == class).peekable();
-                if entries.peek().is_none() {
-                    continue;
-                }
-                writeln!(f, "  {class}:")?;
-                for entry in entries {
-                    writeln!(f, "    {}", entry.what)?;
-                    for change in &entry.changes {
-                        writeln!(f, "      {}", change.text)?;
-                    }
-                    if let Some(consumers) = &entry.consumers {
-                        write!(f, "{consumers}")?;
-                    }
-                }
-            }
+            write_classes(f, &file.entries)?;
         }
         Ok(())
     }
@@ -346,10 +448,22 @@ impl fmt::Display for Report {
 /// Compares the snapshot files of two revisions, each given as
 /// `(file name, text)` with unique names (`store.lib.claims`). A file on
 /// one side only was added or removed. Fails on the first file, by name,
-/// base before head, that [`SnapshotFile::parse`] can't read.
+/// base before head, that [`SnapshotFile::parse`] can't read. Both sides'
+/// `dylint.toml` settings are taken to be the defaults; see
+/// [`diff_with_settings`].
 pub fn diff(
     base: impl IntoIterator<Item = (String, String)>,
     head: impl IntoIterator<Item = (String, String)>,
+) -> Result<Report, DiffError> {
+    diff_with_settings(base, head, Settings::default(), Settings::default())
+}
+
+/// [`diff`], also comparing each side's `dylint.toml` [`Settings`].
+pub fn diff_with_settings(
+    base: impl IntoIterator<Item = (String, String)>,
+    head: impl IntoIterator<Item = (String, String)>,
+    base_settings: Settings,
+    head_settings: Settings,
 ) -> Result<Report, DiffError> {
     let base = read_all(base, Side::Base)?;
     let head = read_all(head, Side::Head)?;
@@ -358,10 +472,84 @@ pub fn diff(
         .into_iter()
         .filter_map(|name| diff_file(name, base.get(name), head.get(name)))
         .collect();
+    let mut config: Vec<Entry> = implicit_panics_entry(&base, &head, base_settings, head_settings)
+        .into_iter()
+        .collect();
+    sort_entries(&mut config);
     Ok(Report {
+        config,
         files,
         warnings: Vec::new(),
         notes: Vec::new(),
+    })
+}
+
+/// The entry for `[warrant_lint] implicit_panics`, if whether std's
+/// implicit panics are charged changed. Turned off, it is voided: a line
+/// without `may_panic` was checked to rule them out, and no longer is, so
+/// its lines are counted at base. Turned on, it is strengthened, counted at
+/// head. Lines marked `table` are not counted: nothing checked their
+/// claims either way. A change between `"ignore"` and unset is none.
+fn implicit_panics_entry(
+    base: &BTreeMap<String, SnapshotFile>,
+    head: &BTreeMap<String, SnapshotFile>,
+    base_settings: Settings,
+    head_settings: Settings,
+) -> Option<Entry> {
+    let (class, files, text) = match (
+        base_settings.charges_implicit_panics(),
+        head_settings.charges_implicit_panics(),
+    ) {
+        (true, false) => (
+            Class::Voided,
+            base,
+            "implicit panics no longer charged: a line without `may_panic` no longer rules out \
+             std's overflow, division by zero and indexing out of range",
+        ),
+        (false, true) => (
+            Class::Strengthened,
+            head,
+            "implicit panics now charged: a line without `may_panic` now rules out std's \
+             overflow, division by zero and indexing out of range",
+        ),
+        _ => return None,
+    };
+    let mut total = 0;
+    let mut per_file = Vec::new();
+    for file in files.values() {
+        let count = file
+            .lines
+            .iter()
+            .filter(|line| {
+                !line.marks.is_table() && !line.claims.effects.contains(&Effect::MayPanic)
+            })
+            .count();
+        if count > 0 {
+            total += count;
+            per_file.push(format!("{} ({}) {count}", file.crate_name, file.kind));
+        }
+    }
+    let mut changes = vec![Change::affecting(class, text.to_owned(), Affects::Callers)];
+    if !per_file.is_empty() {
+        changes.push(Change::affecting(
+            class,
+            format!("lines without `may_panic`: {}", per_file.join(", ")),
+            Affects::Callers,
+        ));
+    }
+    let value = |settings: Settings| settings.implicit_panics.map(ImplicitPanics::as_str);
+    Some(Entry {
+        class,
+        key: (SETTING, "implicit_panics".to_owned()),
+        what: What::Setting {
+            key: "implicit_panics",
+            old: value(base_settings),
+            new: value(head_settings),
+            default: ImplicitPanics::Ignore.as_str(),
+            count: plural(total, "function", "functions"),
+        },
+        changes,
+        consumers: None,
     })
 }
 
@@ -1059,6 +1247,151 @@ store (lib)
         assert_eq!(report.count(Class::Weakened), 2);
         assert_eq!(report.count(Class::Strengthened), 1);
         assert_eq!(report.count(Class::Coverage), 1);
+    }
+
+    fn implicit(value: Option<ImplicitPanics>) -> Settings {
+        Settings {
+            implicit_panics: value,
+        }
+    }
+
+    const CHARGE: Option<ImplicitPanics> = Some(ImplicitPanics::Charge);
+    const IGNORE: Option<ImplicitPanics> = Some(ImplicitPanics::Ignore);
+
+    /// Turning `implicit_panics` off voids every line without `may_panic`
+    /// (`table` lines aside), reported once, before the files, with the
+    /// lines at base counted by file; turning it on strengthens them,
+    /// counted at head. No line changed, so no file is listed.
+    #[test]
+    fn implicit_panics_setting() {
+        let store = "\
+a = pure
+b = effects(fs)
+c = deterministic, effects(may_panic)
+d = idempotent, effects(db_write)
+legacy::e = pure  # table
+";
+        let files = [
+            file("app.bin", "main = effects(console)\n"),
+            file("store.lib", store),
+        ];
+        let run = |base, head| {
+            diff_with_settings(
+                files.to_vec(),
+                files.to_vec(),
+                implicit(base),
+                implicit(head),
+            )
+            .unwrap()
+        };
+        let off = run(CHARGE, None);
+        assert_eq!(
+            off.to_string(),
+            "\
+dylint.toml
+  voided:
+    [warrant_lint] implicit_panics = \"charge\" -> unset (\"ignore\")  (4 functions)
+      implicit panics no longer charged: a line without `may_panic` no longer rules out std's \
+overflow, division by zero and indexing out of range
+      lines without `may_panic`: app (bin) 1, store (lib) 3
+"
+        );
+        assert!(off.is_voided());
+        assert_eq!(off.count(Class::Voided), 1);
+        assert_eq!(
+            run(CHARGE, IGNORE).to_string().lines().nth(2),
+            Some("    [warrant_lint] implicit_panics = \"charge\" -> \"ignore\"  (4 functions)")
+        );
+
+        let on = run(IGNORE, CHARGE);
+        assert_eq!(
+            on.to_string(),
+            "\
+dylint.toml
+  strengthened:
+    [warrant_lint] implicit_panics = \"ignore\" -> \"charge\"  (4 functions)
+      implicit panics now charged: a line without `may_panic` now rules out std's overflow, \
+division by zero and indexing out of range
+      lines without `may_panic`: app (bin) 1, store (lib) 3
+"
+        );
+        assert!(!on.is_voided());
+        assert_eq!(on.count(Class::Strengthened), 1);
+
+        // What is charged is unchanged: nothing to report.
+        for (base, head) in [
+            (None, IGNORE),
+            (IGNORE, None),
+            (CHARGE, CHARGE),
+            (None, None),
+        ] {
+            let report = run(base, head);
+            assert!(report.is_empty(), "{base:?} -> {head:?}");
+            assert_eq!(report.to_string(), "no claims changed\n");
+        }
+        assert_eq!(
+            diff(files.to_vec(), files.to_vec()).unwrap(),
+            run(None, None)
+        );
+    }
+
+    /// The lines counted are each side's own: those at base when turned
+    /// off, at head when turned on; the section comes before the files'
+    /// changes, and none counted leaves no list.
+    #[test]
+    fn implicit_panics_with_other_changes() {
+        let base = [file("store.lib", "a = pure\nb = effects(may_panic)\n")];
+        let head = [file("store.lib", "a = effects(may_panic)\n")];
+        let report = diff_with_settings(
+            base.to_vec(),
+            head.to_vec(),
+            implicit(CHARGE),
+            implicit(None),
+        )
+        .unwrap();
+        assert_eq!(
+            report.to_string(),
+            "\
+dylint.toml
+  voided:
+    [warrant_lint] implicit_panics = \"charge\" -> unset (\"ignore\")  (1 function)
+      implicit panics no longer charged: a line without `may_panic` no longer rules out std's \
+overflow, division by zero and indexing out of range
+      lines without `may_panic`: store (lib) 1
+store (lib)
+  voided:
+    a = pure -> effects(may_panic)
+      effect added: may_panic
+      property removed: idempotent
+      property removed: pure
+  coverage:
+    removed: b = effects(may_panic)
+"
+        );
+        assert_eq!(report.count(Class::Voided), 2);
+        let report = diff_with_settings(
+            base.to_vec(),
+            head.to_vec(),
+            implicit(None),
+            implicit(CHARGE),
+        )
+        .unwrap();
+        assert!(
+            report.to_string().starts_with(
+                "\
+dylint.toml
+  strengthened:
+    [warrant_lint] implicit_panics = unset (\"ignore\") -> \"charge\"  (0 functions)
+      implicit panics now charged: a line without `may_panic` now rules out std's \
+overflow, division by zero and indexing out of range
+store (lib)
+"
+            ),
+            "{report}"
+        );
+        assert_eq!(ImplicitPanics::parse("charge"), CHARGE);
+        assert_eq!(ImplicitPanics::parse("ignore"), IGNORE);
+        assert_eq!(ImplicitPanics::parse("true"), None);
     }
 
     /// A weakened warrant alone voids nothing: callers see the same claim.

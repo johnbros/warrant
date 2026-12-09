@@ -489,7 +489,7 @@ fn voided_paths(what: &What) -> Vec<&str> {
     match what {
         What::Function { path, .. } | What::Duplicates { path } => vec![path.as_str()],
         What::Default { covered, .. } => covered.iter().map(String::as_str).collect(),
-        What::File { .. } => Vec::new(),
+        What::File { .. } | What::Setting { .. } => Vec::new(),
     }
 }
 

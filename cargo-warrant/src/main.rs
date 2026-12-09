@@ -6,7 +6,8 @@
 //! Nothing is built: each side's files are read with `git`, from the
 //! directory that side's own `dylint.toml` names (`[warrant_lint]
 //! snapshot`), relative to the workspace root, so the diff runs anywhere,
-//! on stable.
+//! on stable. Each side's `[warrant_lint] implicit_panics` (#57) is read from
+//! the same file and compared too.
 //!
 //! With `--consumers` (M2b, #49), the head must be the working tree: the
 //! workspace is checked with `cargo dylint`, whose diagnostics are printed,
@@ -31,6 +32,7 @@ use std::process::{Command, ExitCode};
 
 use warrant_core::check::Diagnostic;
 use warrant_core::consumers::Graph;
+use warrant_core::diff::{ImplicitPanics, Settings};
 
 const USAGE: &str = "\
 Usage: cargo warrant diff [--dir <dir>] <base> [<head>]
@@ -265,6 +267,9 @@ fn run(command: &Diff) -> Result<Exit, String> {
         None => Side::WorkingTree,
     };
     let (base_dir, base_files) = base.snapshot_files(&root, command.dir.as_deref())?;
+    // Read before the build, like the base's files (#55).
+    let base_settings = base.settings(&root)?;
+    let head_settings = head.settings(&root)?;
     // A file named by its path from the workspace root.
     let named = |error: warrant_core::diff::DiffError, head_dir: &str| {
         let (side, dir) = match error.side {
@@ -289,8 +294,13 @@ fn run(command: &Diff) -> Result<Exit, String> {
         None => None,
     };
     let (head_dir, head_files) = head.snapshot_files(&root, command.dir.as_deref())?;
-    let mut report = warrant_core::diff::diff(base_files, head_files.clone())
-        .map_err(|error| named(error, &head_dir))?;
+    let mut report = warrant_core::diff::diff_with_settings(
+        base_files,
+        head_files.clone(),
+        base_settings,
+        head_settings,
+    )
+    .map_err(|error| named(error, &head_dir))?;
     if let Some(collected) = graph {
         for unchecked in &collected.unchecked {
             report.warn(format!(
@@ -566,7 +576,21 @@ impl Side {
 
     /// The snapshot directory this side's `dylint.toml` names.
     fn configured_dir(&self, root: &Path) -> Result<String, String> {
-        let (text, place) = match self {
+        let (text, place) = self.dylint_toml(root)?;
+        snapshot_dir(&text).map_err(|problem| format!("{place}: {problem}"))
+    }
+
+    /// The settings this side's `dylint.toml` makes that change what its
+    /// lines were checked against: the defaults without one.
+    fn settings(&self, root: &Path) -> Result<Settings, String> {
+        let (text, place) = self.dylint_toml(root)?;
+        settings(&text).map_err(|problem| format!("{place}: {problem}"))
+    }
+
+    /// This side's `dylint.toml`, empty if there is none, and how errors
+    /// name it.
+    fn dylint_toml(&self, root: &Path) -> Result<(String, String), String> {
+        Ok(match self {
             Side::Revision { name, commit } => {
                 let place = format!("`dylint.toml` at `{name}`");
                 match object(root, commit, "dylint.toml")? {
@@ -587,8 +611,7 @@ impl Side {
                     Err(error) => return Err(format!("could not read {place}: {error}")),
                 }
             }
-        };
-        snapshot_dir(&text).map_err(|problem| format!("{place}: {problem}"))
+        })
     }
 }
 
@@ -608,6 +631,27 @@ fn snapshot_dir(text: &str) -> Result<String, String> {
         .ok_or("`warrant_lint.snapshot` must be a string naming a directory")?;
     check_dir(dir).map_err(|problem| format!("`warrant_lint.snapshot` {problem}"))?;
     Ok(dir.to_owned())
+}
+
+/// The settings in a `dylint.toml`'s text that `diff` compares: `[warrant_lint]
+/// implicit_panics`, which must be `"charge"` or `"ignore"`, as the lint
+/// requires.
+fn settings(text: &str) -> Result<Settings, String> {
+    let table: toml::Table = text.parse().map_err(|error| format!("{error}"))?;
+    const MUST: &str = "`warrant_lint.implicit_panics` must be `\"charge\"` or `\"ignore\"`";
+    let implicit_panics = match table
+        .get("warrant_lint")
+        .and_then(|section| section.get("implicit_panics"))
+    {
+        None => None,
+        Some(value) => match value.as_str() {
+            Some(text) => Some(
+                ImplicitPanics::parse(text).ok_or_else(|| format!("{MUST}; found `\"{text}\"`"))?,
+            ),
+            None => return Err(format!("{MUST}; found a {}", value.type_str())),
+        },
+    };
+    Ok(Settings { implicit_panics })
 }
 
 /// What the lint requires of the snapshot directory: relative, not empty.
@@ -823,5 +867,43 @@ mod tests {
             assert_eq!(snapshot_dir(text), Err(error.to_owned()), "{text}");
         }
         assert!(snapshot_dir("[warrant_lint\n").is_err());
+    }
+
+    #[test]
+    fn the_settings_from_dylint_toml() {
+        let implicit = |value| {
+            Ok(Settings {
+                implicit_panics: value,
+            })
+        };
+        assert_eq!(settings(""), implicit(None));
+        assert_eq!(
+            settings("[warrant_lint]\nsnapshot = \"w\"\n"),
+            implicit(None)
+        );
+        assert_eq!(
+            settings("[warrant_lint]\nimplicit_panics = \"charge\"\n"),
+            implicit(Some(ImplicitPanics::Charge))
+        );
+        assert_eq!(
+            settings("[warrant_lint]\nimplicit_panics = \"ignore\"\n"),
+            implicit(Some(ImplicitPanics::Ignore))
+        );
+        assert_eq!(
+            settings("[warrant_lint]\nimplicit_panics = \"yes\"\n"),
+            Err(
+                "`warrant_lint.implicit_panics` must be `\"charge\"` or `\"ignore\"`; found \
+                 `\"yes\"`"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            settings("[warrant_lint]\nimplicit_panics = true\n"),
+            Err(
+                "`warrant_lint.implicit_panics` must be `\"charge\"` or `\"ignore\"`; found a \
+                 boolean"
+                    .to_owned()
+            )
+        );
     }
 }

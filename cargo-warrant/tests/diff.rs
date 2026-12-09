@@ -432,3 +432,135 @@ fn fails_before_the_build() {
         assert_eq!(repo.warrant("ws", &args), nothing, "{command:?}");
     }
 }
+
+/// `[warrant_lint] implicit_panics` (#57) is read from each side's
+/// `dylint.toml`: turned off (set to `"ignore"`, removed, or the file gone
+/// with `--dir`) it voids the lines without `may_panic`, reported once,
+/// before the files; turned on it is strengthened; `"ignore"` and unset are
+/// the same; a bad value is an error.
+#[test]
+fn implicit_panics_setting() {
+    let repo = Repo::new("implicit_panics_setting");
+    let charge = "[warrant_lint]\nsnapshot = \"warrant\"\nimplicit_panics = \"charge\"\n";
+    let ignore = "[warrant_lint]\nsnapshot = \"warrant\"\nimplicit_panics = \"ignore\"\n";
+    let unset = "[warrant_lint]\nsnapshot = \"warrant\"\n";
+    repo.write("ws/dylint.toml", charge);
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(7, "store", "lib") + STORE),
+    );
+    repo.write(
+        "ws/warrant/sim.lib.claims",
+        &(header(7, "sim", "lib") + SIM),
+    );
+    repo.commit("charged");
+
+    let voided = |old: &str, new: &str| {
+        (
+            format!(
+                "\
+dylint.toml
+  voided:
+    [warrant_lint] implicit_panics = {old} -> {new}  (6 functions)
+      implicit panics no longer charged: a line without `may_panic` no longer rules out std's \
+overflow, division by zero and indexing out of range
+      lines without `may_panic`: sim (lib) 2, store (lib) 4
+"
+            ),
+            String::new(),
+            1,
+        )
+    };
+    repo.write("ws/dylint.toml", unset);
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        voided("\"charge\"", "unset (\"ignore\")")
+    );
+    repo.write("ws/dylint.toml", ignore);
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        voided("\"charge\"", "\"ignore\"")
+    );
+    std::fs::remove_file(repo.root.join("ws/dylint.toml")).unwrap();
+    assert_eq!(
+        repo.warrant("ws", &["diff", "--dir", "warrant", "HEAD"]),
+        voided("\"charge\"", "unset (\"ignore\")")
+    );
+    repo.write("ws/dylint.toml", unset);
+    repo.commit("not charged");
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD~1", "HEAD"]),
+        voided("\"charge\"", "unset (\"ignore\")")
+    );
+
+    // Turned back on, with a line changed: strengthened, before the file.
+    repo.write("ws/dylint.toml", charge);
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(7, "store", "lib") + &STORE.replace("effects(db_read)", "pure")),
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        (
+            "\
+dylint.toml
+  strengthened:
+    [warrant_lint] implicit_panics = unset (\"ignore\") -> \"charge\"  (6 functions)
+      implicit panics now charged: a line without `may_panic` now rules out std's overflow, \
+division by zero and indexing out of range
+      lines without `may_panic`: sim (lib) 2, store (lib) 4
+store (lib)
+  strengthened:
+    pricing::quote = effects(db_read) -> pure
+      effect removed: db_read
+      property added: idempotent
+      property added: pure
+"
+            .to_owned(),
+            String::new(),
+            0
+        )
+    );
+
+    // What is charged is unchanged: `"ignore"` against unset, `"charge"`
+    // against `"charge"`.
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(7, "store", "lib") + STORE),
+    );
+    repo.write("ws/dylint.toml", ignore);
+    let unchanged = ("no claims changed\n".to_owned(), String::new(), 0);
+    assert_eq!(repo.warrant("ws", &["diff", "HEAD"]), unchanged);
+    repo.write("ws/dylint.toml", charge);
+    assert_eq!(repo.warrant("ws", &["diff", "HEAD~1"]), unchanged);
+
+    // A value the lint rejects, on either side, and under `--consumers`
+    // before the build.
+    repo.write(
+        "ws/dylint.toml",
+        "[warrant_lint]\nsnapshot = \"warrant\"\nimplicit_panics = true\n",
+    );
+    let bad = |place: &str| {
+        (
+            String::new(),
+            format!(
+                "error: `dylint.toml` {place}: `warrant_lint.implicit_panics` must be \
+                 `\"charge\"` or `\"ignore\"`; found a boolean\n"
+            ),
+            2,
+        )
+    };
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        bad("in the working tree")
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "--consumers", "HEAD"]),
+        bad("in the working tree")
+    );
+    repo.commit("bad");
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD", "HEAD~1"]),
+        bad("at `HEAD`")
+    );
+}
