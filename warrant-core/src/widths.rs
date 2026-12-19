@@ -9,11 +9,11 @@
 //!
 //! Unset, `deterministic` covers machines of the width of the target being
 //! checked, as before #72. With more than one width listed, an `as` cast
-//! whose result can differ between them is not `deterministic`
-//! ([`PointerWidths::cast`]): `usize` and `isize` are as wide as a pointer,
-//! so `hash as usize` keeps the low 32 bits of a `u64` on a 32-bit target
-//! and all 64 on a 64-bit one. One width listed checks no cast: every
-//! machine has the same `usize`.
+//! that gives a value that exists at every width listed a different result
+//! at two of them is not `deterministic` ([`PointerWidths::cast`]): `usize`
+//! and `isize` are as wide as a pointer, so `hash as usize` keeps the low
+//! 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one. One
+//! width listed checks no cast: every machine has the same `usize`.
 //!
 //! Other values that depend on the width are not checked: `usize::MAX`,
 //! `size_of`, and `usize` arithmetic that overflows on one width and not
@@ -142,39 +142,44 @@ impl PointerWidths {
     }
 
     /// How an `as` cast from `from` to `to` differs between the widths
-    /// listed, if it can: `None` if fewer than two are listed, or if it
-    /// gives the same result at each. The cases:
+    /// listed, if it can: `None` if fewer than two are listed, or if every
+    /// value of `from` that exists at every width listed gives the same
+    /// result at each. The cases that differ, each with such a value:
     ///
-    /// - To `usize` or `isize` from a type that does not fit it at the
-    ///   narrowest width (wider, or of the other sign): `u64`, `i32` or a
-    ///   float to `usize`, `u32` to `isize` with 32 listed.
-    /// - From `usize`, `isize` or an address to a type narrower than the
-    ///   widest width: `usize` to `u32` with 64 listed.
-    /// - Between `usize` and `isize`, or from an address to `isize`.
+    /// - To `usize` or `isize` from a fixed-width integer that does not
+    ///   fit it at the narrowest width (wider, or of the other sign), or
+    ///   from a float: `1 << 32` as a `u64`, `-1` as an `i32`, or `1e10` as
+    ///   an `f64` to `usize`, `u32::MAX` to `isize`, with 32 listed.
+    /// - Between `usize` and `isize`, or from an address to `isize`:
+    ///   `3_000_000_000` as a `usize` is negative as an `isize` at 32 bits
+    ///   and positive at 64, and `-1` as an `isize` is `u32::MAX` or
+    ///   `u64::MAX` as a `usize`.
     ///
-    /// A cast from `usize` to a type at least as wide as the widest width
-    /// (`len as u64`) keeps every value at every width, and is not
-    /// reported, nor is one between fixed-width types.
+    /// An `as` cast between integer types is defined on the value alone:
+    /// the result is the value modulo 2^N for a target N bits wide, read in
+    /// two's complement, a signed source sign-extended. So a cast from
+    /// `usize`, `isize` or an address to a fixed-width type (`len as u32`,
+    /// `offset as i16`, `len as u64`) gives the same result at every width
+    /// for the same value, and is not reported (#80): two machines can only
+    /// disagree if the `usize` itself does, which started upstream, at a
+    /// cast into `usize` (reported there) or in what is not checked
+    /// (`usize::MAX`, `size_of`, overflow that depends on the width). An
+    /// address is taken as the `usize` of its value: whether two machines
+    /// have the same address at all is not a question of width. Nor is a
+    /// cast between fixed-width types reported.
     pub fn cast(&self, from: Source, to: Int) -> Option<Differs> {
-        if !self.checks_casts() {
+        // To a fixed-width type: by value, the same at every width.
+        if !self.checks_casts() || to.bits.is_some() {
             return None;
         }
         let (narrow, wide) = (self.narrowest(), self.widest());
         let source = from.name();
-        let differs = |how: String| {
-            Some(Differs {
-                narrow,
-                wide,
-                how,
-                into_size: to.bits.is_none(),
-            })
-        };
-        let sized_from = matches!(from, Source::Address | Source::Int(Int { bits: None, .. }));
-        match (to.bits, sized_from) {
+        let differs = |how: String| Some(Differs { narrow, wide, how });
+        let (bits, signed) = match from {
             // Between `usize` and `isize`, or an address to either.
-            (None, true) => {
+            Source::Address | Source::Int(Int { bits: None, .. }) => {
                 let from_signed = matches!(from, Source::Int(Int { signed: true, .. }));
-                match (from_signed, to.signed) {
+                return match (from_signed, to.signed) {
                     (false, true) => differs(format!(
                         "reads {source} above `i{narrow}::MAX` as negative on a {narrow}-bit \
                          target and only one above `i{wide}::MAX` on a {wide}-bit one"
@@ -184,84 +189,59 @@ impl PointerWidths {
                          `u{wide}::MAX` on a {wide}-bit one"
                     )),
                     _ => None,
-                }
+                };
             }
-            // From `usize`, `isize` or an address to a fixed-width type
-            // narrower than the widest width.
-            (Some(bits), true) => {
-                if bits >= wide {
-                    return None;
-                }
-                let at_narrow = if bits >= narrow {
-                    format!("all {narrow} bits")
+            Source::Bool => return None,
+            Source::Float(_) => {
+                return differs(if to.signed {
+                    format!(
+                        "saturates {source} at `i{narrow}::MIN` and `i{narrow}::MAX` on a \
+                         {narrow}-bit target and at `i{wide}::MIN` and `i{wide}::MAX` on a \
+                         {wide}-bit one"
+                    )
                 } else {
-                    format!("the low {bits} of {narrow} bits")
-                };
-                differs(format!(
-                    "keeps {at_narrow} of {source} on a {narrow}-bit target and the low {bits} \
-                     of {wide} on a {wide}-bit one"
-                ))
+                    format!(
+                        "saturates {source} at `u{narrow}::MAX` on a {narrow}-bit target and \
+                         at `u{wide}::MAX` on a {wide}-bit one"
+                    )
+                });
             }
-            // Between fixed-width types: the same everywhere.
-            (Some(_), false) => None,
-            // To `usize` or `isize` from anything else.
-            (None, false) => {
-                let (bits, signed) = match from {
-                    Source::Bool => return None,
-                    Source::Float(_) => {
-                        return differs(if to.signed {
-                            format!(
-                                "saturates {source} at `i{narrow}::MIN` and `i{narrow}::MAX` on \
-                                 a {narrow}-bit target and at `i{wide}::MIN` and \
-                                 `i{wide}::MAX` on a {wide}-bit one"
-                            )
-                        } else {
-                            format!(
-                                "saturates {source} at `u{narrow}::MAX` on a {narrow}-bit \
-                                 target and at `u{wide}::MAX` on a {wide}-bit one"
-                            )
-                        });
-                    }
-                    // A `char` holds at most 21 bits.
-                    Source::Char => (21, false),
-                    Source::Int(Int {
-                        bits: Some(bits),
-                        signed,
-                    }) => (bits, signed),
-                    Source::Int(Int { bits: None, .. }) | Source::Address => {
-                        unreachable!("handled above")
-                    }
-                };
-                if bits > narrow {
-                    // Truncated at the narrowest width.
-                    let at_wide = if bits > wide {
-                        format!("the low {wide}")
-                    } else if signed && !to.signed && bits < wide {
-                        format!("sign-extends it to {wide} bits")
-                    } else {
-                        format!("all {bits}")
-                    };
-                    return differs(format!(
-                        "keeps the low {narrow} bits of {source} on a {narrow}-bit target and \
-                         {at_wide} on a {wide}-bit one"
-                    ));
-                }
-                match (signed, to.signed) {
-                    // A negative value becomes a large one, as large as
-                    // the width allows.
-                    (true, false) => differs(format!(
-                        "turns `-1` from {source} into `u{narrow}::MAX` on a {narrow}-bit target \
-                         and `u{wide}::MAX` on a {wide}-bit one"
-                    )),
-                    // As wide as `isize` at the narrowest width: its top
-                    // half reads as negative there only.
-                    (false, true) if bits == narrow => differs(format!(
-                        "reads {source} above `i{narrow}::MAX` as negative on a {narrow}-bit \
-                         target and keeps its value on a {wide}-bit one"
-                    )),
-                    _ => None,
-                }
-            }
+            // A `char` holds at most 21 bits.
+            Source::Char => (21, false),
+            Source::Int(Int {
+                bits: Some(bits),
+                signed,
+            }) => (bits, signed),
+        };
+        // To `usize` or `isize` from a fixed-width type.
+        if bits > narrow {
+            // Truncated at the narrowest width.
+            let at_wide = if bits > wide {
+                format!("the low {wide}")
+            } else if signed && !to.signed && bits < wide {
+                format!("sign-extends it to {wide} bits")
+            } else {
+                format!("all {bits}")
+            };
+            return differs(format!(
+                "keeps the low {narrow} bits of {source} on a {narrow}-bit target and \
+                 {at_wide} on a {wide}-bit one"
+            ));
+        }
+        match (signed, to.signed) {
+            // A negative value becomes a large one, as large as the width
+            // allows.
+            (true, false) => differs(format!(
+                "turns `-1` from {source} into `u{narrow}::MAX` on a {narrow}-bit target and \
+                 `u{wide}::MAX` on a {wide}-bit one"
+            )),
+            // As wide as `isize` at the narrowest width: its top half reads
+            // as negative there only.
+            (false, true) if bits == narrow => differs(format!(
+                "reads {source} above `i{narrow}::MAX` as negative on a {narrow}-bit target and \
+                 keeps its value on a {wide}-bit one"
+            )),
+            _ => None,
         }
     }
 
@@ -377,9 +357,6 @@ pub struct Differs {
     /// What it does, completing "`x as usize` ...": "keeps the low 32 bits
     /// of a `u64` on a 32-bit target and all 64 on a 64-bit one".
     pub how: String,
-    /// Whether it casts to `usize` or `isize` (else from one, or from an
-    /// address).
-    pub into_size: bool,
 }
 
 /// Widths as a phrase: "64-bit", "32- and 64-bit", "16-, 32- and 64-bit".
@@ -527,26 +504,25 @@ mod tests {
     #[test]
     fn casts_from_usize_isize_and_addresses() {
         let w = [32, 64];
-        assert_eq!(
-            how(&w, Source::Int(USIZE), int(32, false)).unwrap(),
-            "keeps all 32 bits of a `usize` on a 32-bit target and the low 32 of 64 on a 64-bit \
-             one"
-        );
-        assert_eq!(
-            how(&w, Source::Int(ISIZE), int(8, true)).unwrap(),
-            "keeps the low 8 of 32 bits of an `isize` on a 32-bit target and the low 8 of 64 on \
-             a 64-bit one"
-        );
-        assert_eq!(
-            how(&w, Source::Address, int(32, false)).unwrap(),
-            "keeps all 32 bits of an address on a 32-bit target and the low 32 of 64 on a \
-             64-bit one"
-        );
-        // As wide as the widest width: every value kept.
-        assert_eq!(how(&w, Source::Int(USIZE), int(64, false)), None);
-        assert_eq!(how(&w, Source::Int(ISIZE), int(64, false)), None);
+        // To a fixed-width type, narrower or not: by value, the same at
+        // every width for a value that exists at each (#80).
+        for list in [&[32, 64][..], &[16, 64], &[16, 32, 64]] {
+            for from in [Source::Int(USIZE), Source::Int(ISIZE), Source::Address] {
+                for to in [
+                    int(8, false),
+                    int(16, true),
+                    int(32, false),
+                    int(32, true),
+                    int(64, false),
+                    int(64, true),
+                    int(128, false),
+                ] {
+                    assert_eq!(how(list, from, to), None, "{from:?} as {}", to.name());
+                }
+            }
+        }
         assert_eq!(how(&w, Source::Address, USIZE), None);
-        assert_eq!(how(&[16, 32], Source::Int(USIZE), int(32, false)), None);
+        assert_eq!(how(&w, Source::Int(ISIZE), ISIZE), None);
 
         assert_eq!(
             how(&w, Source::Int(USIZE), ISIZE).unwrap(),
@@ -565,6 +541,85 @@ mod tests {
         assert_eq!(how(&w, Source::Int(USIZE), USIZE), None);
         // Between fixed-width types.
         assert_eq!(how(&w, Source::Int(int(64, false)), int(32, false)), None);
+    }
+
+    /// The rule against a model of `as` between integer types, which is
+    /// defined on the value alone (#80): a cast is reported exactly when
+    /// some value of its source type that exists at every width listed
+    /// gives different results at two of them. An address is the `usize`
+    /// of its value; a float saturates, and is left to the tests above.
+    #[test]
+    fn reported_exactly_when_a_shared_value_casts_differently() {
+        // A value as its 128-bit two's complement pattern, read by a
+        // source type `bits` wide that is `signed` or not: whether it
+        // exists in that type.
+        fn exists(value: u128, bits: u32, signed: bool) -> bool {
+            match (signed, bits) {
+                (_, 128) => true,
+                (false, _) => value < 1 << bits,
+                (true, _) => {
+                    let value = value as i128;
+                    (-(1 << (bits - 1))..1 << (bits - 1)).contains(&value)
+                }
+            }
+        }
+        // `as` to a type `bits` wide: the low bits, extended by its sign.
+        fn cast(value: u128, bits: u32, signed: bool) -> u128 {
+            if bits == 128 {
+                return value;
+            }
+            let low = value & ((1 << bits) - 1);
+            if signed && low >> (bits - 1) == 1 {
+                low | !((1 << bits) - 1)
+            } else {
+                low
+            }
+        }
+        let mut samples = vec![0_u128];
+        for k in 0..128 {
+            let power = 1_u128 << k;
+            for value in [power, power - 1, power + 1] {
+                samples.extend([value, value.wrapping_neg()]);
+            }
+        }
+        samples.push(u128::MAX);
+        let mut types = vec![USIZE, ISIZE];
+        for bits in [8, 16, 32, 64, 128] {
+            types.extend([int(bits, false), int(bits, true)]);
+        }
+        let mut sources: Vec<Source> = types.iter().map(|&ty| Source::Int(ty)).collect();
+        sources.extend([Source::Char, Source::Bool, Source::Address]);
+        for list in [&[16, 32][..], &[32, 64], &[16, 64], &[16, 32, 64]] {
+            for &from in &sources {
+                // Its width and sign at `width`.
+                let source = |width: u32| match from {
+                    Source::Int(int) => (int.bits.unwrap_or(width), int.signed),
+                    Source::Address => (width, false),
+                    Source::Char => (21, false),
+                    Source::Bool => (1, false),
+                    Source::Float(_) => unreachable!(),
+                };
+                for &to in &types {
+                    let differs = samples.iter().any(|&value| {
+                        let shared = list.iter().all(|&width| {
+                            let (bits, signed) = source(width);
+                            exists(value, bits, signed)
+                        });
+                        let mut results = list
+                            .iter()
+                            .map(|&width| cast(value, to.bits.unwrap_or(width), to.signed));
+                        let first = results.next();
+                        shared && results.any(|result| Some(result) != first)
+                    });
+                    assert_eq!(
+                        how(list, from, to).is_some(),
+                        differs,
+                        "{from:?} as {} with {list:?}",
+                        to.name()
+                    );
+                }
+            }
+        }
     }
 
     #[test]
