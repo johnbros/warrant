@@ -215,6 +215,23 @@ fn temp_len(path: &str) -> usize {
     temp.0.len()
 }
 
+// One that recovers a poisoned lock through `lock`, which may panic, does
+// more than the table's entry too: only `lock` is named, since recovering
+// the guard from the `PoisonError` is `pure, deterministic` (#81).
+struct Flush<'a>(&'a std::sync::Mutex<Vec<u32>>);
+
+impl Drop for Flush<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+#[warrant(pure)]
+fn flushed(pending: &std::sync::Mutex<Vec<u32>>) -> usize {
+    let flush = Flush(pending);
+    flush.0.is_poisoned() as usize
+}
+
 // A function with no claim is not checked.
 fn unclaimed(id: u32) {
     let _ = guard(id);
@@ -256,5 +273,6 @@ fn main() {
     let _ = opens("Cargo.toml");
     let _ = counts(1);
     let _ = temp_len("x");
+    let _ = flushed(&std::sync::Mutex::new(Vec::new()));
     unclaimed(1);
 }

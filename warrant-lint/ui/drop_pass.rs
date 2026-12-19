@@ -66,6 +66,31 @@ fn pooled(n: u32) -> usize {
     pool.0.len() + boxed.0.len()
 }
 
+// A destructor that flushes a lock's contents recovers it from poisoning
+// (#81). Through `&mut self` it needs no `lock`, which may panic: `get_mut`
+// and `PoisonError::into_inner` keep to the table's `pure, deterministic`
+// for `Drop::drop`, hand-written with no claim.
+struct Batch {
+    pending: std::sync::Mutex<Vec<u32>>,
+    done: Vec<u32>,
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        let pending = self.pending.get_mut().unwrap_or_else(|e| e.into_inner());
+        self.done.append(pending);
+    }
+}
+
+#[warrant(pure, deterministic)]
+fn batched(n: u32) -> usize {
+    let batch = Batch {
+        pending: std::sync::Mutex::new(vec![n]),
+        done: Vec::new(),
+    };
+    batch.done.len()
+}
+
 // Std's own destructors free memory: strings, collections, `Rc`, locks.
 #[warrant(pure, deterministic)]
 fn std_values(words: &[&str]) -> usize {
@@ -121,6 +146,7 @@ fn main() {
     forgotten(guard(1));
     let _ = borrowed(&guard(1));
     let _ = pooled(1);
+    let _ = batched(1);
     let _ = std_values(&["a"]);
     let _ = reads("Cargo.toml");
     let _ = detaches(std::thread::spawn(|| {}));

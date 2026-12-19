@@ -311,5 +311,39 @@ LL |     let temp = Temp(path.to_owned());
    = help: otherwise, if `temp_len` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
    = help: if `temp_len` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
 
-error: aborting due to 23 previous errors; 1 warning emitted
+warning: `<Flush as std::ops::Drop>::drop` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Drop::drop`
+  --> $DIR/drop_fail.rs:224:5
+   |
+LL |     fn drop(&mut self) {
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `std::sync::Mutex::lock`, which has effect `may_panic`
+  --> $DIR/drop_fail.rs:225:9
+   |
+LL |         self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+   |         ^^^^^^^^^^^^^
+note: here it calls `std::sync::Mutex::lock`, which is not `deterministic`
+  --> $DIR/drop_fail.rs:225:9
+   |
+LL |         self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+   |         ^^^^^^^^^^^^^
+   = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
+   = note: code with a claim in this crate that calls `<Flush as std::ops::Drop>::drop` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
+   = help: declare what `<Flush as std::ops::Drop>::drop` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+
+error: `flushed` is declared `pure` but drops a value of type `Flush<'_>`, running `<Flush as std::ops::Drop>::drop`, which has no `#[warrant]` claim and does more than the claims the table gives `std::ops::Drop::drop`
+  --> $DIR/drop_fail.rs:231:9
+   |
+LL |     let flush = Flush(pending);
+   |         ^^^^^
+   |
+   = note: a value of type `Flush<'_>` is dropped in `flushed`: it goes out of scope here on a path where it was not moved out, returned or forgotten, so its destructors run
+   = note: the claims on `std::ops::Drop::drop` come from the built-in table: `"std::ops::Drop::drop" = "pure, deterministic"`
+   = note: those claims hold for implementations that keep to them; `<Flush as std::ops::Drop>::drop` does not (see the warning on it), so what it does is unknown
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `<Flush as std::ops::Drop>::drop` saying what it does
+   = help: otherwise, if `flushed` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = help: if `flushed` may do what dropping the value does, its claim must allow it; otherwise return the value, or hand it to code that keeps it, instead of dropping it here
+
+error: aborting due to 24 previous errors; 2 warnings emitted
 

@@ -84,6 +84,8 @@ fn threads(
     id: std::thread::ThreadId,
     thread: &std::thread::Thread,
     hasher: &std::hash::DefaultHasher,
+    leader: &std::sync::BarrierWaitResult,
+    state: &std::sync::OnceState,
 ) -> String {
     format!("{lock:?}")
         + &format!("{rw:?}")
@@ -91,6 +93,8 @@ fn threads(
         + &format!("{id:?}")
         + &format!("{thread:?}")
         + &format!("{hasher:?}")
+        + &format!("{leader:?}")
+        + &format!("{state:?}")
 }
 
 // Where the crate was built, and a backtrace.

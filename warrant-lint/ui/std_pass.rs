@@ -255,6 +255,88 @@ fn locked(
     counter.load(std::sync::atomic::Ordering::Acquire) + handle.join().unwrap_or(0)
 }
 
+// A poisoned lock recovered (#81): `into_inner`, `get_ref` and `get_mut`
+// hand back the guard the error holds, so only `lock`, `read`, `write` and
+// `try_lock` are charged. A write guard downgraded keeps the lock.
+#[warrant(effects(may_panic))]
+fn recovered(ids: &std::sync::Mutex<Vec<u32>>, seen: &std::sync::RwLock<u32>) -> usize {
+    ids.lock().unwrap_or_else(|e| e.into_inner()).push(1);
+    let mut total = *seen
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut written = seen.write().unwrap_or_else(|e| e.into_inner());
+    *written += 1;
+    let downgraded = std::sync::RwLockWriteGuard::downgrade(written);
+    total += *downgraded;
+    drop(downgraded);
+    let n = match ids.try_lock() {
+        Ok(ids) => ids.len(),
+        Err(std::sync::TryLockError::Poisoned(mut e)) => {
+            e.get_mut().push(2);
+            e.get_ref().len()
+        }
+        Err(std::sync::TryLockError::WouldBlock) => 0,
+    };
+    n + total as usize
+}
+
+// Through `&mut` or by value no other thread holds the lock, so recovering
+// it is `deterministic` too, and so are converting and printing the errors,
+// which print fixed text.
+#[warrant(pure, deterministic)]
+fn recovered_owned(
+    mut ids: std::sync::Mutex<Vec<u32>>,
+    seen: std::sync::RwLock<u32>,
+    err: std::sync::PoisonError<u32>,
+) -> String {
+    ids.get_mut().unwrap_or_else(|e| e.into_inner()).push(1);
+    let ids = ids
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let seen = seen.into_inner().unwrap_or_else(|e| e.into_inner());
+    let would_block: std::sync::TryLockError<u32> = std::sync::TryLockError::WouldBlock;
+    let text = format!(
+        "{} {seen} {err} {err:?} {would_block} {would_block:?}",
+        ids.len()
+    );
+    let poisoned = std::sync::TryLockError::from(err);
+    format!("{text} {poisoned}")
+}
+
+// A `Once` whose closure panicked is poisoned, and `call_once` and `wait`
+// then panic; either `call_once` form may panic when its closure calls it
+// again.
+#[warrant(effects(may_panic))]
+fn once_init(once: &std::sync::Once, n: &std::sync::atomic::AtomicU32) {
+    once.call_once(|| {
+        n.store(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    once.call_once_force(|state| {
+        let _ = state.is_poisoned();
+    });
+    once.wait();
+}
+
+// `Once`, `Barrier`, `OnceLock::wait` and a `LazyLock` read without being
+// forced, with no poisoning to panic on.
+#[warrant(pure)]
+fn once_and_barrier(
+    once: &std::sync::Once,
+    barrier: &std::sync::Barrier,
+    cell: &std::sync::OnceLock<u32>,
+    lazy: &std::sync::LazyLock<u32>,
+    mut owned: std::sync::LazyLock<u32>,
+) -> bool {
+    once.wait_force();
+    let _ = std::sync::Once::new();
+    let _ = std::sync::Barrier::new(2);
+    let _ = std::sync::LazyLock::get_mut(&mut owned);
+    once.is_completed()
+        && barrier.wait().is_leader()
+        && *cell.wait() > 0
+        && std::sync::LazyLock::get(lazy).is_some()
+}
+
 // Plain values from `std::io`, `std::ops` and `std::time`.
 #[warrant(pure)]
 fn values(
@@ -436,6 +518,26 @@ fn main() {
         &std::cell::RefCell::new(Vec::new()),
     );
     let _ = os_values(std::ffi::OsStr::new("x"), None, &mut Vec::new());
+    let _ = recovered(
+        &std::sync::Mutex::new(Vec::new()),
+        &std::sync::RwLock::new(0),
+    );
+    let _ = recovered_owned(
+        std::sync::Mutex::new(Vec::new()),
+        std::sync::RwLock::new(0),
+        std::sync::PoisonError::new(0),
+    );
+    once_init(
+        &std::sync::Once::new(),
+        &std::sync::atomic::AtomicU32::new(0),
+    );
+    let _ = once_and_barrier(
+        &std::sync::Once::new(),
+        &std::sync::Barrier::new(1),
+        &std::sync::OnceLock::from(1),
+        &std::sync::LazyLock::new(|| 1),
+        std::sync::LazyLock::new(|| 1),
+    );
     #[cfg(unix)]
     if let Ok(file) = std::fs::File::open("Cargo.toml") {
         let _ = give_to_root(&file);

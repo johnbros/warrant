@@ -278,6 +278,7 @@
 "std::sync::LazyLock::fmt" = "pure"
 "std::sync::Mutex::fmt" = "pure"
 "std::sync::OnceLock::fmt" = "pure"
+"std::sync::OnceState::fmt" = "pure"
 "std::sync::RwLock::fmt" = "pure"
 "std::thread::Scope::fmt" = "pure"
 "std::thread::Thread::fmt" = "pure"
@@ -1919,6 +1920,9 @@
 # Shared memory in the process is not an effect. The documented panics: a
 # `Mutex` or `RwLock` locked again by the thread holding it, a `Condvar` used
 # with two mutexes, a `OnceLock` initialised from inside its own initialiser.
+# A `Once` whose closure panicked is poisoned, and `call_once` and `wait`
+# then panic (the `_force` forms ignore poisoning; `call_once_force`, like
+# `call_once`, may also panic when its closure calls it again).
 # Atomics are `pure` throughout: their one documented panic is an ordering the
 # operation can't use, and rustc's deny-by-default `invalid_atomic_ordering`
 # lint already rejects that.
@@ -1931,12 +1935,32 @@
 # listed here, not left to the `Clone` and `PartialEq` entries. Cloning a
 # `Sender` only adds a handle to the same channel: `deterministic`, which
 # keeps a derived `Clone` on a struct holding one passing.
+# A lock's poisoning (#81): a `PoisonError` holds what the lock method would
+# have returned, and `into_inner`, `get_ref` and `get_mut` hand it back, so
+# `m.lock().unwrap_or_else(|e| e.into_inner())` is `lock`'s claims and no
+# more; they are `deterministic` functions of the error, as `Mutex::get_mut`
+# is of the lock. `PoisonError::new` documents that it panics when std was
+# built with `panic = "abort"` (with `-Zbuild-std`), which the table can't
+# rule out from here, so it is `may_panic`. A `TryLockError` is an enum,
+# made from a `PoisonError` through the `From` entry, and its and
+# `PoisonError`'s `Debug` and `Display` print fixed text (`PoisonError {
+# .. }`, `WouldBlock`, never the guard), so the `fmt` entries cover them.
+# `RwLockWriteGuard::downgrade` keeps the lock while it turns the write
+# guard into a read guard, so no writer gets in between: `deterministic`.
+# `OnceState` is what `call_once_force` hands its closure, and like a
+# `BarrierWaitResult` it says what other threads did (a panic, which thread
+# arrived last). `LazyLock::get` and `get_mut` read whether it was forced,
+# without forcing it; `force` and `force_mut` run its initialiser, which the
+# lint can't see, and stay unlisted.
 "std::sync::atomic::*" = "pure"
 "std::sync::atomic::Atomic::default" = "pure, deterministic"
 "std::sync::atomic::Atomic::get_mut" = "pure, deterministic"
 "std::sync::atomic::Atomic::into_inner" = "pure, deterministic"
 "std::sync::atomic::Atomic::new" = "pure, deterministic"
 
+"std::sync::Barrier::new" = "pure, deterministic"
+"std::sync::Barrier::wait" = "pure"
+"std::sync::BarrierWaitResult::is_leader" = "pure"
 "std::sync::Condvar::new" = "pure, deterministic"
 "std::sync::Condvar::notify_all" = "pure"
 "std::sync::Condvar::notify_one" = "pure"
@@ -1944,6 +1968,8 @@
 "std::sync::Condvar::wait_timeout" = "effects(clock, may_panic)"
 "std::sync::Condvar::wait_timeout_while" = "effects(clock, may_panic)"
 "std::sync::Condvar::wait_while" = "effects(may_panic)"
+"std::sync::LazyLock::get" = "pure"
+"std::sync::LazyLock::get_mut" = "pure, deterministic"
 "std::sync::Mutex::clear_poison" = "pure"
 "std::sync::Mutex::get_mut" = "pure, deterministic"
 "std::sync::Mutex::into_inner" = "pure, deterministic"
@@ -1951,6 +1977,13 @@
 "std::sync::Mutex::lock" = "effects(may_panic)"
 "std::sync::Mutex::new" = "pure, deterministic"
 "std::sync::Mutex::try_lock" = "pure"
+"std::sync::Once::call_once" = "effects(may_panic)"
+"std::sync::Once::call_once_force" = "effects(may_panic)"
+"std::sync::Once::is_completed" = "pure"
+"std::sync::Once::new" = "pure, deterministic"
+"std::sync::Once::wait" = "effects(may_panic)"
+"std::sync::Once::wait_force" = "pure"
+"std::sync::OnceState::is_poisoned" = "pure"
 "std::sync::OnceLock::clone" = "pure"
 "std::sync::OnceLock::eq" = "pure"
 "std::sync::OnceLock::get" = "pure"
@@ -1960,6 +1993,11 @@
 "std::sync::OnceLock::new" = "pure, deterministic"
 "std::sync::OnceLock::set" = "pure"
 "std::sync::OnceLock::take" = "pure, deterministic"
+"std::sync::OnceLock::wait" = "pure"
+"std::sync::PoisonError::get_mut" = "pure, deterministic"
+"std::sync::PoisonError::get_ref" = "pure, deterministic"
+"std::sync::PoisonError::into_inner" = "pure, deterministic"
+"std::sync::PoisonError::new" = "deterministic, effects(may_panic)"
 "std::sync::RwLock::clear_poison" = "pure"
 "std::sync::RwLock::get_mut" = "pure, deterministic"
 "std::sync::RwLock::into_inner" = "pure, deterministic"
@@ -1969,6 +2007,7 @@
 "std::sync::RwLock::try_read" = "pure"
 "std::sync::RwLock::try_write" = "pure"
 "std::sync::RwLock::write" = "effects(may_panic)"
+"std::sync::RwLockWriteGuard::downgrade" = "pure, deterministic"
 
 # Channels: sending and receiving are in-process. A timed receive waits on the
 # clock.
@@ -2054,6 +2093,7 @@
 "std::hash::DefaultHasher::*" = "`finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)"
 "std::sync::*" = "what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)"
 "std::thread::*" = "what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)"
+"std::sync::LazyLock::get" = "whether it has been forced yet depends on whether another thread forced it first; force it where the order is fixed, or pass the value in"
 "std::sync::LazyLock::*" = "forcing it runs an initialiser the lint can't see (and, for a `LazyLock`, races other threads for it); compute the value in a function with a claim of its own and pass it in"
 "std::cell::LazyCell::*" = "forcing it runs an initialiser the lint can't see (and, for a `LazyLock`, races other threads for it); compute the value in a function with a claim of its own and pass it in"
 "std::thread::LocalKey::*" = "it reaches this thread's own copy of a thread-local, which other code on the thread may have changed; pass the value in"
