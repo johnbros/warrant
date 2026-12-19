@@ -846,7 +846,7 @@ cd warrant-lint && cargo test
 
 1. **Effects within one crate** (done)
 2. **Contract diff** between two git revisions: which warrants are voided, which consumers are affected (done: [`cargo warrant diff`](#contract-diff), with [`--consumers`](#who-a-voided-claim-affects), and [`cargo warrant check`](#checking-in-ci))
-3. **Warrant metadata**: proven / tested / monitored / asserted per claim, and the risk map of unwarranted claims (in progress: [`cargo warrant risk`](#risk-map); [design](docs/DESIGN.md#milestone-3-warrant-metadata-design))
+3. **Warrant metadata**: proven / asserted / silenced per claim (tested and monitored stay reserved for later levels, #62), and the risk map of unwarranted claims (in progress: [`cargo warrant risk`](#risk-map); [design](docs/DESIGN.md#milestone-3-warrant-metadata-design))
 4. Claims that survive serialization, with runtime validators at trust boundaries
 5. Agents open the follow-up PRs on affected consumers
 
