@@ -1,0 +1,84 @@
+error: `pick_rem` is declared `pure` but takes a remainder by a value not known to be non-zero, which has effect `may_panic`
+  --> $DIR/det_width_panics_fail.rs:17:5
+   |
+LL |     (hash % len as u64) as usize
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks the divisor when this runs, and panics if it is zero, in every build
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division`: `implicit_panics = "charge"`
+   = help: use `checked_rem`, which returns `None` for a zero divisor instead of panicking, or make the divisor a `NonZero<u64>`: `u64 % NonZero<u64>` can't panic
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `slot` is declared `deterministic` but casts `hash as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/det_width_panics_fail.rs:24:5
+   |
+LL |     hash as usize % len
+   |     ^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: reduce the value before the cast with a remainder that can't panic, so that every width listed holds it, as in `hash.checked_rem(len as u64).unwrap_or(0) as usize`; or convert it with `usize::try_from(hash)`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `slot` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = note: `#[deny(warrant_deterministic)]` on by default
+
+error: `slot` is declared `pure` but takes a remainder by a value not known to be non-zero, which has effect `may_panic`
+  --> $DIR/det_width_panics_fail.rs:24:5
+   |
+LL |     hash as usize % len
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks the divisor when this runs, and panics if it is zero, in every build
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division`: `implicit_panics = "charge"`
+   = help: use `checked_rem`, which returns `None` for a zero divisor instead of panicking, or make the divisor a `NonZero<usize>`: `usize % NonZero<usize>` can't panic
+
+error: `pick_non_zero` is declared `deterministic` but casts `(hash % len) as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/det_width_panics_fail.rs:31:5
+   |
+LL |     (hash % len) as usize
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: reduce the value before the cast with a remainder that can't panic, so that every width listed holds it, as in `hash.checked_rem(len as u64).unwrap_or(0) as usize`; or convert it with `usize::try_from(hash % len)`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `pick_non_zero` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `checked_too_little` is declared `deterministic` but casts `hash.checked_rem(buckets).unwrap_or(0) as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/det_width_panics_fail.rs:39:9
+   |
+LL |         hash.checked_rem(buckets).unwrap_or(0) as usize,
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: reduce the value before the cast with a remainder that can't panic, so that every width listed holds it, as in `hash.checked_rem(len as u64).unwrap_or(0) as usize`; or convert it with `usize::try_from(hash.checked_rem(buckets).unwrap_or(0))`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `checked_too_little` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `checked_too_little` is declared `deterministic` but casts `hash.checked_rem(len as u64).unwrap_or(hash) as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/det_width_panics_fail.rs:40:9
+   |
+LL |         hash.checked_rem(len as u64).unwrap_or(hash) as usize,
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: reduce the value before the cast with a remainder that can't panic, so that every width listed holds it, as in `hash.checked_rem(len as u64).unwrap_or(0) as usize`; or convert it with `usize::try_from(hash.checked_rem(len as u64).unwrap_or(hash))`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `checked_too_little` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `pick_own` is declared `deterministic` but casts `(hash % Modulus) as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/det_width_panics_fail.rs:59:5
+   |
+LL |     (hash % Modulus) as usize
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: reduce the value before the cast with a remainder that can't panic, so that every width listed holds it, as in `hash.checked_rem(len as u64).unwrap_or(0) as usize`; or convert it with `usize::try_from(hash % Modulus)`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `pick_own` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `panics_allowed` is declared `deterministic` but casts `hash as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/det_width_panics_fail.rs:66:5
+   |
+LL |     hash as usize
+   |     ^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to or from them can depend on the target
+   = help: reduce the value before the cast, so that every width listed holds it, as in `(hash % len as u64) as usize`; or convert it with `usize::try_from(hash)`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `panics_allowed` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: aborting due to 8 previous errors
+

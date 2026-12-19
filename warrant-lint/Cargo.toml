@@ -181,6 +181,16 @@ path = "ui/det_width_pass.rs"
 name = "det_width_fail"
 path = "ui/det_width_fail.rs"
 
+# Run with `ui/det_width_panics_*.dylint.toml`, which list the pointer
+# widths and charge implicit panics too: forms that pass both (#79).
+[[example]]
+name = "det_width_panics_pass"
+path = "ui/det_width_panics_pass.rs"
+
+[[example]]
+name = "det_width_panics_fail"
+path = "ui/det_width_panics_fail.rs"
+
 [dependencies]
 dylint_linting = "6.0"
 # Same major version as `dylint_linting`, whose config API returns `toml::Value`.

@@ -167,6 +167,51 @@ impl<'a, 'tcx> Evaluator<'a, 'tcx> {
         }
     }
 
+    /// The value of `expr`, if it names a `const` item or associated
+    /// constant of type `NonZero<T>` for an unsigned integer `T` (`const
+    /// BUCKETS: NonZero<u64> = ..`, `NonZero::<u64>::MIN`), as rustc
+    /// evaluates it (#79). `None` for anything else: a `NonZero` built in
+    /// the body (`NonZero::new(n)`) is a call, not a constant.
+    pub fn non_zero_constant(&self, expr: &Expr<'tcx>) -> Option<u128> {
+        let tcx = self.cx.tcx;
+        let typeck = self.cx.typeck_results();
+        let ty = typeck.expr_ty(expr);
+        let ty::Adt(adt, args) = ty.kind() else {
+            return None;
+        };
+        if !tcx.is_diagnostic_item(sym::NonZero, adt.did())
+            || !matches!(args.type_at(0).kind(), ty::Uint(_))
+            || !typeck.expr_adjustments(expr).is_empty()
+        {
+            return None;
+        }
+        match expr.kind {
+            ExprKind::Path(ref qpath) => {
+                let Res::Def(DefKind::Const | DefKind::AssocConst, def_id) =
+                    self.cx.qpath_res(qpath, expr.hir_id)
+                else {
+                    return None;
+                };
+                if tcx.generics_of(def_id).count() != 0 {
+                    return None;
+                }
+                let mir::ConstValue::Scalar(mir::interpret::Scalar::Int(int)) =
+                    tcx.const_eval_poly(def_id).ok()?
+                else {
+                    return None;
+                };
+                Some(int.to_uint(int.size()))
+            }
+            ExprKind::Block(block, None)
+                if block.stmts.is_empty()
+                    && matches!(block.rules, BlockCheckMode::DefaultBlock) =>
+            {
+                self.non_zero_constant(block.expr?)
+            }
+            _ => None,
+        }
+    }
+
     /// For a call of `def_id` with generic arguments `args` on `arg`, giving
     /// a `ty`: if it is an integer conversion (see [`Self::is_conversion`]),
     /// the value of `arg` converted, as `arg as ty` would convert it.

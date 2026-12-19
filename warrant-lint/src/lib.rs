@@ -991,7 +991,7 @@ impl Warrant {
             self.check_derefs(cx, &site, &derefs);
         }
         if let Some((inner, widths)) = cast {
-            check_cast(cx, &site, expr, inner, widths);
+            check_cast(cx, &site, expr, inner, widths, &self.config.implicit_panics);
         }
     }
 
@@ -6573,13 +6573,16 @@ fn check_deterministic(
 /// an address) to a type narrower than the widest, and between them. A
 /// cast of a constant that fits the target type at every width is not
 /// reported. Code evaluated at compile time (an inline `const { }` block,
-/// an array length) is not a function body, and is not read (#24).
+/// an array length) is not a function body, and is not read (#24). Where
+/// `implicit` charges `division` against the caller's claims, the help
+/// leads with a reduction that has no check to charge (#79).
 fn check_cast<'tcx>(
     cx: &LateContext<'tcx>,
     site: &Site<'_>,
     expr: &'tcx Expr<'tcx>,
     inner: &'tcx Expr<'tcx>,
     widths: &PointerWidths,
+    implicit: &ImplicitPanics,
 ) {
     let claims = site.caller_claims;
     if !claims.is_deterministic() || claims.is_asserted(Property::Deterministic) {
@@ -6633,12 +6636,29 @@ fn check_cast<'tcx>(
              target (`{operand} as {}{bits}`), then convert that with `{to_name}::try_from`",
             if to.signed { 'i' } else { 'u' }
         ),
-        (_, true) if truncated => format!(
-            "reduce the value before the cast, so that every width listed holds it, as in \
-             `(hash % len as u64) as usize`; or convert it with {try_from}, which returns an \
-             error where it does not fit instead of a value that depends on the width; or keep \
-             it in a fixed-width type"
-        ),
+        (_, true) if truncated => {
+            // Under `implicit_panics`, `%` by a value not known to be
+            // non-zero is charged `may_panic`: lead with the remainder
+            // that is not (#79).
+            let division = implicit.charges(PanicKind::Division)
+                && !implicit_panic_claims()
+                    .excess_in_body_of(claims)
+                    .effects
+                    .is_empty();
+            let reduce = if division {
+                "reduce the value before the cast with a remainder that can't panic, so that \
+                 every width listed holds it, as in `hash.checked_rem(len as u64).unwrap_or(0) \
+                 as usize`"
+            } else {
+                "reduce the value before the cast, so that every width listed holds it, as in \
+                 `(hash % len as u64) as usize`"
+            };
+            format!(
+                "{reduce}; or convert it with {try_from}, which returns an error where it does \
+                 not fit instead of a value that depends on the width; or keep it in a \
+                 fixed-width type"
+            )
+        }
         (_, true) => format!(
             "convert it with {try_from}, which returns an error where the value does not fit \
              instead of changing its sign on some widths; or keep it in a fixed-width type"
@@ -6718,7 +6738,11 @@ fn cast_source(ty: Ty<'_>) -> Option<widths::Source> {
 /// an unsigned type, `a % b` where `b` fits (or `b - 1` does, for a
 /// constant `b`), the reduction before a cast (`(hash % len as u64) as
 /// usize`), `a & m` where either side fits, and `a / b` or `a >> b` where
-/// `a` fits.
+/// `a` fits. The forms with no run-time check to charge under
+/// `implicit_panics` (#79) count the same: `a.checked_rem(b)`,
+/// `a.checked_div(b)` and `a.checked_shr(b)` followed by `.unwrap_or(c)`
+/// where `c` fits too (or by `.unwrap_or_default()`), and `a % b` or `a /
+/// b` by a `b: NonZero` (see [`non_zero_fits`]).
 fn fits_every_width<'tcx>(
     cx: &LateContext<'tcx>,
     evaluator: &eval::Evaluator<'_, 'tcx>,
@@ -6746,6 +6770,21 @@ fn fits_every_width<'tcx>(
     let fits =
         |expr: &'tcx Expr<'tcx>| fits_every_width(cx, evaluator, expr, to, widths, depth + 1);
     let unsigned = matches!(ty.kind(), ty::Uint(_));
+    // What a remainder by `divisor` is below: a divisor that fits, or a
+    // constant one whose `divisor - 1` does.
+    let below = |divisor: &'tcx Expr<'tcx>| match constant(divisor) {
+        Some((false, divisor)) if divisor > 0 => widths.fits(false, divisor - 1, to),
+        Some(_) => false,
+        None => fits(divisor),
+    };
+    if unsigned && let Some((method, value, arg, fallback)) = checked_or(cx, expr) {
+        return fallback.is_none_or(|fallback| fits(fallback))
+            && if method == "checked_rem" {
+                below(arg)
+            } else {
+                fits(value)
+            };
+    }
     match expr.kind {
         ExprKind::Cast(inner, _) => {
             cast_source(typeck.expr_ty_adjusted(inner)).is_some_and(|from| {
@@ -6754,16 +6793,18 @@ fn fits_every_width<'tcx>(
         }
         ExprKind::Binary(op, left, right) if unsigned && !typeck.is_method_call(expr) => {
             match op.node {
-                BinOpKind::Rem => match constant(right) {
-                    Some((false, divisor)) if divisor > 0 => widths.fits(false, divisor - 1, to),
-                    Some(_) => false,
-                    None => fits(right),
-                },
+                BinOpKind::Rem => below(right),
                 BinOpKind::BitAnd => fits(left) || fits(right),
                 BinOpKind::Div | BinOpKind::Shr => fits(left),
                 _ => false,
             }
         }
+        // `hash % buckets` with `buckets: NonZero<u64>`, std's impl (#79).
+        ExprKind::Binary(op, left, right) if unsigned && by_non_zero(cx, expr) => match op.node {
+            BinOpKind::Rem => non_zero_fits(cx, evaluator, right, to, widths, depth + 1),
+            BinOpKind::Div => fits(left),
+            _ => false,
+        },
         ExprKind::Block(block, None) if block.stmts.is_empty() => {
             block.expr.is_some_and(|inner| fits(inner))
         }
@@ -6774,6 +6815,158 @@ fn fits_every_width<'tcx>(
         {
             fits(arg)
         }
+        _ => false,
+    }
+}
+
+/// For `value.checked_rem(arg).unwrap_or(fallback)` on an unsigned
+/// integer, or the same with `checked_div` or `checked_shr`, or with
+/// `.unwrap_or_default()` (whose 0 fits every type, so `fallback` is
+/// `None`): the `checked_` method's name, `value`, `arg` and `fallback`
+/// (#79). Both methods are matched as they resolve, to std's inherent
+/// methods of an unsigned integer and of `Option`, not by name: a trait
+/// method of the same name is not one of them.
+fn checked_or<'tcx>(
+    cx: &LateContext<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> Option<(
+    &'static str,
+    &'tcx Expr<'tcx>,
+    &'tcx Expr<'tcx>,
+    Option<&'tcx Expr<'tcx>>,
+)> {
+    let tcx = cx.tcx;
+    let typeck = cx.typeck_results();
+    let ExprKind::MethodCall(_, option, args, _) = expr.kind else {
+        return None;
+    };
+    let unwrap = std_inherent_method(
+        tcx,
+        typeck.type_dependent_def_id(expr.hir_id)?,
+        |ty| matches!(ty.kind(), ty::Adt(adt, _) if tcx.is_diagnostic_item(sym::Option, adt.did())),
+    )?;
+    let fallback = match (unwrap.as_str(), args) {
+        ("unwrap_or", [fallback]) => Some(fallback),
+        ("unwrap_or_default", []) => None,
+        _ => return None,
+    };
+    let ExprKind::MethodCall(_, value, [arg], _) = option.kind else {
+        return None;
+    };
+    let checked = std_inherent_method(tcx, typeck.type_dependent_def_id(option.hir_id)?, |ty| {
+        matches!(ty.kind(), ty::Uint(_))
+    })?;
+    ["checked_rem", "checked_div", "checked_shr"]
+        .into_iter()
+        .find(|name| checked.as_str() == *name)
+        .map(|name| (name, value, arg, fallback))
+}
+
+/// The name of method `def_id`, if it is a method of an inherent impl in
+/// another crate (std, for the types asked about: no other crate can add
+/// inherent methods to them) whose self type `self_ty` accepts.
+fn std_inherent_method(
+    tcx: TyCtxt<'_>,
+    def_id: DefId,
+    self_ty: impl Fn(Ty<'_>) -> bool,
+) -> Option<rustc_span::Symbol> {
+    if def_id.is_local() || tcx.def_kind(def_id) != DefKind::AssocFn {
+        return None;
+    }
+    let parent = tcx.parent(def_id);
+    if tcx.def_kind(parent) != (DefKind::Impl { of_trait: false }) {
+        return None;
+    }
+    self_ty(
+        tcx.type_of(parent)
+            .instantiate_identity()
+            .skip_normalization(),
+    )
+    .then(|| tcx.item_name(def_id))
+}
+
+/// Whether `expr`, a binary operator, is `%` or `/` of an unsigned integer
+/// by a `NonZero` (`hash % buckets` with `buckets: NonZero<u64>`), as it
+/// resolves (#79): with both types std's, coherence leaves std's impl as
+/// the only one, and a project's own `Rem` impl (`u64 % Modulus`) is not
+/// one of these.
+fn by_non_zero<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) -> bool {
+    let typeck = cx.typeck_results();
+    let Some(def_id) = typeck.type_dependent_def_id(expr.hir_id) else {
+        return false;
+    };
+    let args = typeck.node_args(expr.hir_id);
+    divides_by_non_zero(cx.tcx, def_id, args) && matches!(args.type_at(0).kind(), ty::Uint(_))
+}
+
+/// Whether the value of `expr`, a `NonZero` divisor, fits integer type
+/// `to` at every width `widths` lists, so that a remainder by it, which is
+/// below it, does too (#79): the integer it holds fits by its type
+/// (`NonZero<u32>` into `usize`), it is a constant whose value less one
+/// fits (`const BUCKETS: NonZero<u64>`), or it is std's lossless
+/// conversion between `NonZero` types (`NonZero::<u64>::from(n)` with `n:
+/// NonZero<u32>`) of one that fits. A `NonZero<u64>` that comes in as a
+/// parameter or a field does not fit, nor does one built in the body from
+/// a value that would (`NonZero::new(len as u64)`), which can only reach
+/// the `%` through a binding or a fallible unwrap these rules don't
+/// follow.
+fn non_zero_fits<'tcx>(
+    cx: &LateContext<'tcx>,
+    evaluator: &eval::Evaluator<'_, 'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    to: widths::Int,
+    widths: &PointerWidths,
+    depth: usize,
+) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    let tcx = cx.tcx;
+    let typeck = cx.typeck_results();
+    let non_zero = |ty: Ty<'tcx>| match ty.kind() {
+        ty::Adt(adt, args) if tcx.is_diagnostic_item(sym::NonZero, adt.did()) => {
+            Some(args.type_at(0))
+        }
+        _ => None,
+    };
+    let Some(inner) = non_zero(typeck.expr_ty_adjusted(expr)) else {
+        return false;
+    };
+    if cast_source(inner).is_some_and(|from| widths.keeps_every_value(from, to)) {
+        return true;
+    }
+    if let Some(value) = evaluator.non_zero_constant(expr) {
+        return widths.fits(false, value.saturating_sub(1), to);
+    }
+    // `From::from` or `Into::into` from one `NonZero` to another: with
+    // both types std's, coherence leaves std's impls, which only widen.
+    let conversion = |def_id: Option<DefId>, arg: &'tcx Expr<'tcx>| {
+        def_id
+            .and_then(|def_id| tcx.trait_of_assoc(def_id))
+            .is_some_and(|trait_id| {
+                tcx.is_diagnostic_item(sym::From, trait_id)
+                    || tcx.is_diagnostic_item(sym::Into, trait_id)
+            })
+            && non_zero(typeck.expr_ty(arg)).is_some()
+            && non_zero_fits(cx, evaluator, arg, to, widths, depth + 1)
+    };
+    match expr.kind {
+        ExprKind::Call(callee, [arg]) => {
+            let def_id = match callee.kind {
+                ExprKind::Path(ref qpath) => match cx.qpath_res(qpath, callee.hir_id) {
+                    Res::Def(DefKind::AssocFn, def_id) => Some(def_id),
+                    _ => None,
+                },
+                _ => None,
+            };
+            conversion(def_id, arg)
+        }
+        ExprKind::MethodCall(_, arg, [], _) => {
+            conversion(typeck.type_dependent_def_id(expr.hir_id), arg)
+        }
+        ExprKind::Block(block, None) if block.stmts.is_empty() => block
+            .expr
+            .is_some_and(|inner| non_zero_fits(cx, evaluator, inner, to, widths, depth + 1)),
         _ => false,
     }
 }
@@ -8621,6 +8814,13 @@ mod tests {
             .run();
         Test::example(NAME, "det_width_fail")
             .dylint_toml(include_str!("../ui/det_width_fail.dylint.toml"))
+            .run();
+        // With implicit panics charged too: forms that pass both (#79).
+        Test::example(NAME, "det_width_panics_pass")
+            .dylint_toml(include_str!("../ui/det_width_panics_pass.dylint.toml"))
+            .run();
+        Test::example(NAME, "det_width_panics_fail")
+            .dylint_toml(include_str!("../ui/det_width_panics_fail.dylint.toml"))
             .run();
     }
 }

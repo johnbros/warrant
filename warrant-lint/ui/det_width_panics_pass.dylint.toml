@@ -1,0 +1,9 @@
+# Passed to the `det_width_panics_pass` UI test as the workspace's
+# `dylint.toml`.
+
+[warrant_lint]
+# The project's `deterministic` code is replayed on a wasm32 client and a
+# 64-bit server (#72), and the standard library's implicit panics are
+# charged (#57): an index drawn from a hash must pass both (#79).
+implicit_panics = "charge"
+pointer_widths = [32, 64]
