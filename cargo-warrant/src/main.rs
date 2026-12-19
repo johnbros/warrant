@@ -35,12 +35,17 @@
 //! `--since <base>` (#59) it checks only the members that changed since
 //! `<base>` or could hold claims, and what they depend on ([`since`]).
 //!
+//! `cargo warrant --version` (#84) prints the commit the binary was built
+//! from ([`version`]), and the commands that read the lint's facts note
+//! when the workspace pins the lint at another commit.
+//!
 //! This binary only finds the root, reads the files, calls the diff or the
 //! check, prints and exits: 0 when nothing is voided (or found), 1 when
 //! something is, 2 when the diff or check could not be made.
 
 mod collect;
 mod since;
+mod version;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -60,6 +65,7 @@ Usage: cargo warrant diff [--dir <dir>] [--fail-on <class>] [--format <format>]
        cargo warrant risk [--dir <dir>] [--format <format>] [<rev>]
        cargo warrant check [--since <base>] [-- <dylint args>...]
        cargo warrant facts [-- <dylint args>...]
+       cargo warrant --version
 
 `diff` compares the claims snapshots committed at git revision <base> with
 those at <head>, or in the working tree if <head> is not given, and reports the
@@ -117,6 +123,11 @@ they depend on. The others are listed in notes as not selected. A change to
 `facts` checks the workspace the same way and prints the facts, joined, by
 path: a debugging aid.
 
+`check`, `facts` and `diff --consumers` read facts the lint writes, so they
+note on stderr when the workspace has Dylint build warrant-lint from a git
+`rev` (`[workspace.metadata.dylint]`) other than the commit this binary was
+built from. The note changes nothing else.
+
 Options:
   --dir <dir>   The snapshot directory on both sides (for `risk`, of <rev>),
                 relative to the workspace root. By default, each side's
@@ -137,6 +148,10 @@ Options:
                 For `check`: check what changed since <base> and what may hold
                 claims (see above).
   -h, --help    Print this help.
+  -V, --version Print the version and the commit this binary was built from,
+                e.g. `cargo-warrant 0.0.0 (db0d429 2026-12-10)` (`-dirty` after
+                the commit if the files built from differed from it; `commit
+                unknown` if it was not built from a git checkout).
 
 Exit status: 0 when nothing is voided (for `check`, nothing found; with
 `--fail-on weakened`, nothing voided or weakened; for `risk`, always), 1 when
@@ -197,6 +212,10 @@ fn main() -> ExitCode {
             print!("{text}");
             Exit::Code(ExitCode::SUCCESS)
         }),
+        Subcommand::Version => {
+            println!("{}", version::version());
+            Ok(Exit::Code(ExitCode::SUCCESS))
+        }
     };
     match result {
         Ok(Exit::Report(report, fail_on, format)) => {
@@ -246,6 +265,8 @@ enum Subcommand {
     Facts {
         dylint: Vec<String>,
     },
+    /// `cargo warrant --version` (#84).
+    Version,
 }
 
 /// `cargo warrant diff`'s arguments.
@@ -289,6 +310,12 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
     };
     match command.as_str() {
         "-h" | "--help" | "help" => return Ok(None),
+        "-V" | "--version" => {
+            return match args.get(1) {
+                Some(extra) => Err(format!("unexpected argument `{extra}`")),
+                None => Ok(Some(Subcommand::Version)),
+            };
+        }
         "diff" | "risk" => {}
         "check" | "facts" => {
             let mut since = None;
@@ -1323,6 +1350,26 @@ mod tests {
         ] {
             assert_eq!(parse(args), Err(error.to_owned()), "{args:?}");
         }
+    }
+
+    /// `--version` and `-V`, alone (#84).
+    #[test]
+    fn version_arguments() {
+        assert_eq!(parse(&["--version"]), Ok(Some(Subcommand::Version)));
+        assert_eq!(parse(&["-V"]), Ok(Some(Subcommand::Version)));
+        assert_eq!(
+            parse(&["-V", "check"]),
+            Err("unexpected argument `check`".to_owned())
+        );
+        assert_eq!(
+            parse(&["--version", "--", "--all"]),
+            Err("unexpected argument `--`".to_owned())
+        );
+        // A command's option, not a command.
+        assert_eq!(
+            parse(&["check", "--version"]),
+            Err("unexpected argument `--version`".to_owned())
+        );
     }
 
     /// `risk [<rev>]`, with `--dir` and `--format`, and nothing of `diff`'s
