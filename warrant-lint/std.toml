@@ -2045,6 +2045,69 @@
 "std::cell::RefCell::take" = "deterministic, effects(may_panic)"
 
 
+# --- Panics an argument's shape rules out (#83) --------------------------------
+# The entries above whose only documented panic is ruled out by the shape of
+# one argument, the argument after `self`, and what makes them panic. Not a
+# precondition per callee (#47's list stays closed): a family marked here,
+# decided by #70's constant folding, as `[warrant_lint.divisor]` in
+# `implicit_panics.toml` is (#74), or by the argument's type, as a `NonZero`
+# divisor is (#70). Only the keys listed: the lint never guesses a family
+# from a method's name, and an entry the project's `dylint.toml` replaces
+# keeps the project's word.
+#
+# `[warrant_lint.index]`: entries whose only panic is their index (a
+# position or a count) "past the end" (greater than the length), "off a
+# char boundary", or "past the end or off a char boundary". An index of `0`
+# is neither, so a call whose index folds to `0` (a literal, a `const`
+# item, a local assigned once from them) is not charged. Capacity overflow,
+# which `insert` and `split_off` can also hit, is out of scope for the
+# whole table (see the header; `Vec::push` is `pure`). Not listed: `remove`
+# and `swap_remove`, which panic on an index of `0` when empty, and
+# `Vec::truncate` and `VecDeque::truncate`, which can't panic at all.
+[warrant_lint.index]
+"slice::rotate_left" = "past the end"
+"slice::rotate_right" = "past the end"
+"slice::split_at" = "past the end"
+"slice::split_at_mut" = "past the end"
+"std::collections::VecDeque::insert" = "past the end"
+"std::collections::VecDeque::rotate_left" = "past the end"
+"std::collections::VecDeque::rotate_right" = "past the end"
+"std::collections::VecDeque::split_off" = "past the end"
+"std::vec::Vec::insert" = "past the end"
+"std::vec::Vec::split_off" = "past the end"
+"std::string::String::insert" = "past the end or off a char boundary"
+"std::string::String::insert_str" = "past the end or off a char boundary"
+"std::string::String::split_off" = "past the end or off a char boundary"
+"std::string::String::truncate" = "off a char boundary"
+"str::split_at" = "past the end or off a char boundary"
+"str::split_at_mut" = "past the end or off a char boundary"
+
+# `[warrant_lint.range]`: entries whose only panic is their range (`R:
+# RangeBounds<_>`), with its bounds "out of order" (the start after the
+# end, or both excluded and equal), "out of order or past the end", or "out
+# of order, past the end or off a char boundary". Decided by the range's
+# type at the call, not its value: with bounds that can only be out of
+# order, a range with one bound or none (`RangeFrom`, `RangeTo`,
+# `RangeToInclusive`, `RangeFull`, and `std::range`'s `RangeFrom` and
+# `RangeToInclusive`) has no pair to be out of order, and is not charged;
+# with bounds that can be past the end too, only `..` (`RangeFull`) is
+# accepted, since `a..` and `..b` can start or end past it. A two-sided
+# range (`a..b`, `a..=b`), a `(Bound, Bound)` pair and any other type keep
+# the charge, whatever their values: `range(a..=b)` after `if a > b`
+# needs value reasoning, which is #47's.
+[warrant_lint.range]
+"std::collections::BTreeMap::range" = "out of order"
+"std::collections::BTreeMap::range_mut" = "out of order"
+"std::collections::BTreeSet::range" = "out of order"
+"std::collections::VecDeque::drain" = "out of order or past the end"
+"std::collections::VecDeque::range" = "out of order or past the end"
+"std::vec::Vec::drain" = "out of order or past the end"
+"std::vec::Vec::extend_from_within" = "out of order or past the end"
+"std::vec::Vec::splice" = "out of order or past the end"
+"std::string::String::drain" = "out of order, past the end or off a char boundary"
+"std::string::String::replace_range" = "out of order, past the end or off a char boundary"
+
+
 # --- Withheld on purpose (#71) ------------------------------------------------
 # Why the table leaves something out: a key listed without `deterministic`
 # whose result differs between runs or machines, or a key left unlisted so

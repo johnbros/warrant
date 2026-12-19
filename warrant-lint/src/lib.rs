@@ -60,6 +60,7 @@
 #![warn(unused_extern_crates)]
 
 extern crate rustc_ast;
+extern crate rustc_attr_ir;
 extern crate rustc_const_eval;
 extern crate rustc_errors;
 extern crate rustc_hir;
@@ -86,6 +87,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use dylint_linting::{declare_lint, impl_lint_pass};
+use rustc_attr_ir::LangItem;
 use rustc_errors::{Diag, DiagCtxtHandle, Diagnostic, Level};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
@@ -111,7 +113,7 @@ use warrant_core::implicit::{ImplicitPanics, PanicKind};
 use warrant_core::widths::{self, PointerWidths};
 use warrant_core::{Claims, Effect, Entry, Found, Property};
 
-use crate::config::{Config, Divisor, Origin};
+use crate::config::{Config, Divisor, IndexPanic, Mark, Origin, RangePanic};
 
 dylint_linting::dylint_library!();
 
@@ -920,7 +922,7 @@ impl Warrant {
             let via = format!("{} `{}`", site.calls, fn_name(cx.tcx, impl_fn));
             self.note_vouched(cx, site, impl_fn, &used, via);
         }
-        check_call(cx, site, callee, why, &self.config.divisors);
+        check_call(cx, site, callee, why, &self.config);
         false
     }
 }
@@ -1079,7 +1081,7 @@ impl Warrant {
             return;
         }
         let mut callee = self.resolve(cx, call.def_id, Some(call.args), call.self_type(cx));
-        let precondition = precondition_holds(cx, &call, expr, &mut callee, &self.config.divisors);
+        let precondition = precondition_holds(cx, &call, expr, &mut callee, &self.config);
         let followed = self.check_callee(cx, site, &callee, precondition.as_deref());
         // A helper followed was walked against the claims of the body that
         // calls it, and is treated here as claiming them, as a local
@@ -4015,6 +4017,26 @@ const INTEGERS: [&str; 12] = [
     "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
 ];
 
+/// For a call charged `may_panic` by an entry of `std.toml` that
+/// `[warrant_lint.index]` or `[warrant_lint.range]` marks (#83), with an
+/// argument whose shape did not rule the panic out, a rewrite that can't
+/// panic, where there is one the table accepts: a one-sided `range` with
+/// `take_while` for a `BTreeMap` or `BTreeSet`, which keeps the ordered
+/// lookup, and `split_at_checked` for `slice::split_at`. `None` otherwise:
+/// the note says which arguments are accepted.
+fn shape_rewrite(callee: &Callee<'_>, config: &Config) -> Option<String> {
+    let key = sole_entry(callee, Origin::Builtin)?;
+    if config.ranges.get(key) == Some(&RangePanic::OutOfOrder) {
+        let method = key.rsplit_once("::").map_or(key, |(_, method)| method);
+        return Some(format!(
+            "a range with one bound can't panic: for the keys from `a` to `b`, write \
+             `{method}(a..)` and stop with `take_while`, which keeps the ordered lookup"
+        ));
+    }
+    (key == "slice::split_at")
+        .then(|| "use `split_at_checked`, which returns `None` instead of panicking".to_owned())
+}
+
 /// For a call charged `may_panic` by an entry of `implicit_panics.toml`, the
 /// rewrite that can't panic, which the help leads with (#74): `get` for an
 /// index, `checked_*` for a division or an overflow (and a `NonZero`
@@ -4546,7 +4568,13 @@ fn crate_modules(tcx: TyCtxt<'_>, krate: &str, bin: bool) -> Vec<String> {
 /// from an entry of `implicit_panics.toml` that `[warrant_lint.divisor]`
 /// marks, whose only implicit panic is its divisor (#74), by a divisor
 /// that folds to a constant it can't panic on, as #70 folds the divisor of
-/// built-in `/` (see [`divisor_known`]).
+/// built-in `/` (see [`divisor_known`]). Nor, on the same footing (#83), a
+/// call whose claims come from an entry of `std.toml` that
+/// `[warrant_lint.index]` marks, whose only panic is its index past the end
+/// or off a char boundary, by an index that folds to `0` (see
+/// [`index_known`]); or one that `[warrant_lint.range]` marks, whose only
+/// panic is its range, by a range whose type has no pair of bounds to be
+/// out of order (see [`range_known`]).
 ///
 /// Returns a note for diagnostics about the call: that the precondition
 /// holds, or, when the call keeps `may_panic`, which arguments would have
@@ -4556,9 +4584,12 @@ fn precondition_holds<'tcx>(
     call: &Call<'tcx>,
     expr: &Expr<'tcx>,
     callee: &mut Callee<'_>,
-    divisors: &BTreeMap<String, Divisor>,
+    config: &Config,
 ) -> Option<String> {
-    let checked = match divisor_known(cx, call, expr, callee, divisors) {
+    let family = divisor_known(cx, call, expr, callee, &config.divisors)
+        .or_else(|| index_known(cx, call, expr, callee, &config.indices))
+        .or_else(|| range_known(cx, call, callee, &config.ranges));
+    let checked = match family {
         Some(checked) => checked,
         None => match paths::function_path(cx.tcx, call.def_id).as_deref() {
             Some("slice::swap") => swap_in_bounds(cx, call, &callee.name)?,
@@ -4605,7 +4636,7 @@ enum Checked {
 /// argument after `self`, folds to a constant it can't panic on: not zero
 /// and, where the entry says `-1` panics too and the type is signed, not
 /// `-1`. The divisor is folded in the MIR of the body the call is in, as
-/// #70 folds built-in `/` ([`asserts::constant_divisor`]), so a literal, a
+/// #70 folds built-in `/` ([`asserts::constant_argument`]), so a literal, a
 /// `const` item and a local assigned once from them count. `None` for any
 /// other call.
 fn divisor_known<'tcx>(
@@ -4616,16 +4647,7 @@ fn divisor_known<'tcx>(
     divisors: &BTreeMap<String, Divisor>,
 ) -> Option<Checked> {
     let tcx = cx.tcx;
-    let Some((_, Source::Table(entries))) = &callee.claims else {
-        return None;
-    };
-    let [entry] = entries[..] else {
-        return None;
-    };
-    if entry.source != Origin::ImplicitPanics {
-        return None;
-    }
-    let divisor = *divisors.get(entry.pattern.as_str())?;
+    let divisor = *divisors.get(sole_entry(callee, Origin::ImplicitPanics)?)?;
     let ty = cx
         .typeck_results()
         .expr_ty(call.arg_exprs.get(1)?)
@@ -4651,7 +4673,7 @@ fn divisor_known<'tcx>(
     let accepted =
         format!("{accepted} (a literal, a `const` item, or a local assigned once from them)");
     let owner = tcx.hir_enclosing_body_owner(expr.hir_id);
-    let Some(constant) = asserts::constant_divisor(tcx, owner, expr.span, call.def_id, 1) else {
+    let Some(constant) = asserts::constant_argument(tcx, owner, expr.span, call.def_id, 1) else {
         return Some(Checked::Fails(format!(
             "{accepted}; this divisor was not recognised as constant"
         )));
@@ -4669,6 +4691,131 @@ fn divisor_known<'tcx>(
         ),
         deterministic: true,
     })
+}
+
+/// The key of the one table entry `callee`'s claims come from, if they
+/// come from one entry and it is from `origin`: an entry a project's
+/// `dylint.toml` replaces is the project's word, and is taken as given.
+fn sole_entry<'a>(callee: &'a Callee<'_>, origin: Origin) -> Option<&'a str> {
+    let Some((_, Source::Table(entries))) = &callee.claims else {
+        return None;
+    };
+    let [entry] = entries[..] else {
+        return None;
+    };
+    (entry.source == origin).then_some(entry.pattern.as_str())
+}
+
+/// For a call whose claims come from an entry of `std.toml` that
+/// `[warrant_lint.index]` marks (#83), whose only documented panic is its
+/// index, the argument after `self`, past the end or off a char boundary:
+/// whether that index folds to `0`, which is neither (no length is below
+/// it, and it is always a char boundary). Folded as a divisor is for #74
+/// ([`asserts::constant_argument`]): a literal, a `const` item and a local
+/// assigned once from them count. `None` for any other call.
+fn index_known<'tcx>(
+    cx: &LateContext<'tcx>,
+    call: &Call<'tcx>,
+    expr: &Expr<'tcx>,
+    callee: &Callee<'_>,
+    indices: &BTreeMap<String, IndexPanic>,
+) -> Option<Checked> {
+    let tcx = cx.tcx;
+    let panic = *indices.get(sole_entry(callee, Origin::Builtin)?)?;
+    call.arg_exprs.get(1)?;
+    let name = &callee.name;
+    let when = panic.spelling();
+    let accepted = format!(
+        "`{name}` panics only if its index is {when}, so an index of `0` is accepted (a literal, \
+         a `const` item, or a local assigned once from them)"
+    );
+    let owner = tcx.hir_enclosing_body_owner(expr.hir_id);
+    let Some(constant) = asserts::constant_argument(tcx, owner, expr.span, call.def_id, 1) else {
+        return Some(Checked::Fails(format!(
+            "{accepted}; this index was not recognised as constant"
+        )));
+    };
+    if !constant.is_zero() {
+        return Some(Checked::Fails(format!(
+            "{accepted}; this index is the constant `{}`",
+            constant.value()
+        )));
+    }
+    Some(Checked::Holds {
+        note: format!("`{name}` is called with the index `0`, so it can't panic"),
+        deterministic: true,
+    })
+}
+
+/// For a call whose claims come from an entry of `std.toml` that
+/// `[warrant_lint.range]` marks (#83), whose only documented panic is its
+/// range, the argument after `self`: whether the range's type rules the
+/// panic out, as a `NonZero` divisor's type does (#70). With bounds that
+/// can only be out of order, a range with one bound or none can't panic
+/// (`RangeFrom`, `RangeTo`, `RangeToInclusive`, `RangeFull`, and
+/// `std::range`'s `RangeFrom` and `RangeToInclusive`); with bounds that can
+/// also be past the end, only `RangeFull`. The type is the generic argument
+/// the call is instantiated with (`R: RangeBounds<_>`), read from the
+/// callee's signature, and recognised by its lang item, which no project's
+/// type can be. `None` for any other call.
+fn range_known<'tcx>(
+    cx: &LateContext<'tcx>,
+    call: &Call<'tcx>,
+    callee: &Callee<'_>,
+    ranges: &BTreeMap<String, RangePanic>,
+) -> Option<Checked> {
+    let tcx = cx.tcx;
+    let panic = *ranges.get(sole_entry(callee, Origin::Builtin)?)?;
+    if call.args.len() != tcx.generics_of(call.def_id).count() {
+        return None;
+    }
+    let sig = tcx.instantiate_bound_regions_with_erased(
+        tcx.fn_sig(call.def_id)
+            .instantiate(tcx, call.args)
+            .skip_normalization(),
+    );
+    let ty = *sig.inputs().get(1)?;
+    let lang = match *ty.kind() {
+        ty::Adt(adt, _) => tcx.as_lang_item(adt.did()),
+        _ => None,
+    };
+    let full = lang == Some(LangItem::RangeFull);
+    let one_bound = matches!(
+        lang,
+        Some(
+            LangItem::RangeFrom
+                | LangItem::RangeTo
+                | LangItem::RangeToInclusive
+                | LangItem::RangeFromCopy
+                | LangItem::RangeToInclusiveCopy
+        )
+    );
+    let name = &callee.name;
+    let when = panic.spelling();
+    if full {
+        return Some(Checked::Holds {
+            note: format!("`{name}` is called with `..`, which has no bounds, so it can't panic"),
+            deterministic: true,
+        });
+    }
+    if panic.one_bound_accepted() {
+        if one_bound {
+            return Some(Checked::Holds {
+                note: format!(
+                    "`{name}` is called with a range with one bound, `{ty}`, so it can't panic"
+                ),
+                deterministic: true,
+            });
+        }
+        return Some(Checked::Fails(format!(
+            "`{name}` panics only if its range's bounds are {when}, so a range with one bound or \
+             none is accepted (`a..`, `..b`, `..=b` or `..`); this range is a `{ty}`"
+        )));
+    }
+    Some(Checked::Fails(format!(
+        "`{name}` panics only if its range's bounds are {when}, so `..`, the whole range, is \
+         accepted; this range is a `{ty}`"
+    )))
 }
 
 /// For a `clamp` covered by [`precondition_holds`], whether its bounds are
@@ -6376,7 +6523,7 @@ fn check_call(
     site: &Site<'_>,
     callee: &Callee<'_>,
     why: Option<&str>,
-    divisors: &BTreeMap<String, Divisor>,
+    config: &Config,
 ) {
     let Some((callee_claims, source)) = &callee.claims else {
         report_unknown(cx, site, callee, why);
@@ -6393,12 +6540,14 @@ fn check_call(
     // reported for the effect only (see `Claims::excess_over`).
     let excess = callee_claims.excess_in_body_of(site.caller_claims);
     // A `may_panic` from the implicit panics' table has a rewrite that
-    // can't panic, which the help leads with (#74).
+    // can't panic, which the help leads with (#74), and so do some calls
+    // whose only panic an argument's shape rules out (#83).
     let mut effects_context = context.clone();
     if excess.effects.contains(&Effect::MayPanic) {
         effects_context
             .helps
-            .extend(implicit_rewrite(cx.tcx, site, callee, divisors));
+            .extend(implicit_rewrite(cx.tcx, site, callee, &config.divisors));
+        effects_context.helps.extend(shape_rewrite(callee, config));
     }
     check_effects(cx, site, callee, &excess.effects, &effects_context);
     check_idempotent(cx, site, callee, &excess.retry_hazards, &context);
@@ -8646,6 +8795,9 @@ mod tests {
             "fail",
             "std_pass",
             "std_fail",
+            // Calls whose only panic an argument's shape rules out (#83).
+            "std_shape_pass",
+            "std_shape_fail",
             "traits_pass",
             "traits_fail",
             "traits_table_pass",
