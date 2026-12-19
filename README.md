@@ -427,6 +427,7 @@ The snapshot shows every claim change as a changed line, but a reviewer still ha
 
 ```sh
 cargo install --path cargo-warrant      # from a checkout of this repository
+cargo warrant --version                 # the commit it was built from
 cargo warrant diff main                 # main against the working tree
 cargo warrant diff main HEAD            # or two revisions
 ```
@@ -643,6 +644,15 @@ cargo install --locked --git https://github.com/johnbros/warrant cargo-warrant
 cargo warrant check                     # or: cargo warrant check -- <dylint args>
 ```
 
+`cargo-warrant` reads the facts the lint writes, so install it from the commit the lint comes from: with the lint pinned in `[workspace.metadata.dylint]` (`{ git = "https://github.com/johnbros/warrant", rev = "<rev>", pattern = "warrant-lint" }`), install with `--rev <rev>` too. `cargo warrant --version` (or `-V`) says which commit the installed binary was built from, and when, so a script can compare it with the pin (#84):
+
+```text
+$ cargo warrant --version
+cargo-warrant 0.0.0 (db0d429 2026-12-10)
+```
+
+`-dirty` follows the commit if the files it was built from had changes; a binary not built from a git checkout of this repository prints `(commit unknown)`. `check`, `facts` and `diff --consumers` print a one-line note on stderr when the workspace's `rev` (in `Cargo.toml` or `dylint.toml`) is not a prefix of the binary's commit; the note changes nothing else, and with a `branch`, `tag` or `path` there is nothing to compare.
+
 On a pull request, also gate on [`cargo warrant diff`](#contract-diff) against the base branch; where agents write the code, with `--fail-on weakened`, so an assertion or a `dylint.toml` entry that makes the check pass is seen before it merges (`check` passes on both). [The diff on a pull request](#the-diff-on-a-pull-request), below, shows the report to the reviewer as well.
 
 It reports an error for each of these, in the lint's style, then `check failed: N errors`:
@@ -828,7 +838,7 @@ cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
 cd warrant-lint && cargo test
 ```
 
-`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status, and `cargo-warrant/tests/risk.rs` does the same for `cargo warrant risk` and checks the risk map of `fixtures/shop/` against `cargo-warrant/tests/shop_risk.txt` (on a difference it writes the new one in place, to review with `git diff`); they need `git`. `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with the lint: it checks `cargo warrant facts` on `fixtures/shop/` against `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new one in place, to review with `git diff`), `cargo warrant diff --consumers` on a voiding change to a temporary copy of the shop, `cargo warrant check` on the shop and on a copy with impls in `store` that do more than their entries, used from `app`, with stale snapshot files, and with a type error and then a failing build script in `app` (where `cargo dylint`'s error block is dropped, then kept, and its command file removed), and `cargo warrant check --since` on a copy in a git repository with a crate that has no claims.
+`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` run with the `*.dylint.toml` next to them. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status, and `cargo-warrant/tests/risk.rs` does the same for `cargo warrant risk` and checks the risk map of `fixtures/shop/` against `cargo-warrant/tests/shop_risk.txt` (on a difference it writes the new one in place, to review with `git diff`); they need `git`. `cargo-warrant/tests/version.rs` checks the line `cargo warrant --version` prints. `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with the lint: it checks `cargo warrant facts` on `fixtures/shop/` against `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new one in place, to review with `git diff`), `cargo warrant diff --consumers` on a voiding change to a temporary copy of the shop, `cargo warrant check` on the shop and on a copy with impls in `store` that do more than their entries, used from `app`, with stale snapshot files, and with a type error and then a failing build script in `app` (where `cargo dylint`'s error block is dropped, then kept, and its command file removed), and `cargo warrant check --since` on a copy in a git repository with a crate that has no claims.
 
 ## Roadmap
 

@@ -34,7 +34,10 @@ Don't start later milestones without being asked.
   side and prints the risk map, each claim item's warrant
   (`warrant-core/src/risk.rs`; `cargo-warrant/tests/risk.rs` checks the
   shop's map against `cargo-warrant/tests/shop_risk.txt`, which it rewrites
-  in place on a difference, to review and commit). Stable, no rustc
+  in place on a difference, to review and commit); `--version` (#84)
+  prints the commit `cargo-warrant/build.rs` asks `git` for
+  (`cargo-warrant/src/version.rs`, with the note that the workspace pins
+  the lint at another rev). Stable, no rustc
   dependency, a member of the root workspace; the parsing, diff, risk and
   join logic it calls live in `warrant-core`.
 - `warrant-lint/`: the Dylint library. Its own workspace, on the nightly pinned

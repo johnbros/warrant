@@ -218,8 +218,15 @@ enum Read {
 /// Runs `cargo dylint` in `root` with `dylint_args` (by default `--all`;
 /// anything after a `--` among them goes to `cargo check`) on the whole
 /// workspace, or on the packages they select, prints its diagnostics to
-/// stderr, and collects every workspace unit's facts.
+/// stderr, and collects every workspace unit's facts. First it notes on
+/// stderr if the workspace pins warrant-lint at another commit
+/// (`crate::version::rev_note`).
 pub fn collect(root: &Path, dylint_args: &[String]) -> Result<Collected, String> {
+    // The facts are the lint's: say if the lint Dylint builds is at another
+    // commit than this binary (#84).
+    if let Some(note) = crate::version::rev_note(root, dylint_args) {
+        eprintln!("{note}");
+    }
     let workspace = Workspace::read(root)?;
     let packages = Packages::read(dylint_args);
     // Before the run, so that a selection cargo can't resolve fails fast.
