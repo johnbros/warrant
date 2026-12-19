@@ -1,0 +1,258 @@
+error: `mode` is declared `pure` but implicitly forces `CONFIG`, whose initialiser calls `std::result::Result::unwrap`, which has effect `may_panic`
+  --> $DIR/lazy_fail.rs:19:5
+   |
+LL |     CONFIG.len()
+   |     ^^^^^^
+   |
+note: here `CONFIG`'s initialiser calls `std::result::Result::unwrap`, which has effect `may_panic`
+  --> $DIR/lazy_fail.rs:15:52
+   |
+LL | static CONFIG: LazyLock<String> = LazyLock::new(|| std::fs::read_to_string("cfg").unwrap());
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value of type `std::sync::LazyLock<std::string::String>` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `std::sync::LazyLock::deref` here
+   = note: `CONFIG` is a `static` of this crate made with `std::sync::LazyLock::new` from a closure, its initialiser: the first force runs it, and once it has panicked every later force panics too; so the closure's body, and those of the functions with no claims it calls, are checked against the claims of `mode`, which forces it
+   = note: the claims on `std::result::Result::unwrap` come from the built-in table: `"std::result::Result::unwrap" = "deterministic, effects(may_panic)"`
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `mode` is declared `pure` but implicitly forces `CONFIG`, whose initialiser calls `std::fs::read_to_string`, which has effect `fs`
+  --> $DIR/lazy_fail.rs:19:5
+   |
+LL |     CONFIG.len()
+   |     ^^^^^^
+   |
+note: here `CONFIG`'s initialiser calls `std::fs::read_to_string`, which has effect `fs`
+  --> $DIR/lazy_fail.rs:15:52
+   |
+LL | static CONFIG: LazyLock<String> = LazyLock::new(|| std::fs::read_to_string("cfg").unwrap());
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value of type `std::sync::LazyLock<std::string::String>` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `std::sync::LazyLock::deref` here
+   = note: `CONFIG` is a `static` of this crate made with `std::sync::LazyLock::new` from a closure, its initialiser: the first force runs it, and once it has panicked every later force panics too; so the closure's body, and those of the functions with no claims it calls, are checked against the claims of `mode`, which forces it
+   = note: the claims on `std::fs::read_to_string` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+
+error: `explicit` is declared `pure` but forces `CONFIG`, whose initialiser calls `std::result::Result::unwrap`, which has effect `may_panic`
+  --> $DIR/lazy_fail.rs:24:28
+   |
+LL |     let config: &String = &*CONFIG;
+   |                            ^^^^^^^
+   |
+note: here `CONFIG`'s initialiser calls `std::result::Result::unwrap`, which has effect `may_panic`
+  --> $DIR/lazy_fail.rs:15:52
+   |
+LL | static CONFIG: LazyLock<String> = LazyLock::new(|| std::fs::read_to_string("cfg").unwrap());
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `CONFIG` is a `static` of this crate made with `std::sync::LazyLock::new` from a closure, its initialiser: the first force runs it, and once it has panicked every later force panics too; so the closure's body, and those of the functions with no claims it calls, are checked against the claims of `explicit`, which forces it
+   = note: the claims on `std::result::Result::unwrap` come from the built-in table: `"std::result::Result::unwrap" = "deterministic, effects(may_panic)"`
+
+error: `explicit` is declared `pure` but forces `CONFIG`, whose initialiser calls `std::fs::read_to_string`, which has effect `fs`
+  --> $DIR/lazy_fail.rs:24:28
+   |
+LL |     let config: &String = &*CONFIG;
+   |                            ^^^^^^^
+   |
+note: here `CONFIG`'s initialiser calls `std::fs::read_to_string`, which has effect `fs`
+  --> $DIR/lazy_fail.rs:15:52
+   |
+LL | static CONFIG: LazyLock<String> = LazyLock::new(|| std::fs::read_to_string("cfg").unwrap());
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `CONFIG` is a `static` of this crate made with `std::sync::LazyLock::new` from a closure, its initialiser: the first force runs it, and once it has panicked every later force panics too; so the closure's body, and those of the functions with no claims it calls, are checked against the claims of `explicit`, which forces it
+   = note: the claims on `std::fs::read_to_string` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+
+error: `explicit` is declared `pure` but forces `CONFIG`, whose initialiser calls `std::result::Result::unwrap`, which has effect `may_panic`
+  --> $DIR/lazy_fail.rs:25:20
+   |
+LL |     config.len() + LazyLock::force(&CONFIG).len()
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here `CONFIG`'s initialiser calls `std::result::Result::unwrap`, which has effect `may_panic`
+  --> $DIR/lazy_fail.rs:15:52
+   |
+LL | static CONFIG: LazyLock<String> = LazyLock::new(|| std::fs::read_to_string("cfg").unwrap());
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `CONFIG` is a `static` of this crate made with `std::sync::LazyLock::new` from a closure, its initialiser: the first force runs it, and once it has panicked every later force panics too; so the closure's body, and those of the functions with no claims it calls, are checked against the claims of `explicit`, which forces it
+   = note: the claims on `std::result::Result::unwrap` come from the built-in table: `"std::result::Result::unwrap" = "deterministic, effects(may_panic)"`
+
+error: `explicit` is declared `pure` but forces `CONFIG`, whose initialiser calls `std::fs::read_to_string`, which has effect `fs`
+  --> $DIR/lazy_fail.rs:25:20
+   |
+LL |     config.len() + LazyLock::force(&CONFIG).len()
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here `CONFIG`'s initialiser calls `std::fs::read_to_string`, which has effect `fs`
+  --> $DIR/lazy_fail.rs:15:52
+   |
+LL | static CONFIG: LazyLock<String> = LazyLock::new(|| std::fs::read_to_string("cfg").unwrap());
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `CONFIG` is a `static` of this crate made with `std::sync::LazyLock::new` from a closure, its initialiser: the first force runs it, and once it has panicked every later force panics too; so the closure's body, and those of the functions with no claims it calls, are checked against the claims of `explicit`, which forces it
+   = note: the claims on `std::fs::read_to_string` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+
+error: `coerced` is declared `pure` but implicitly forces `CONFIG`, whose initialiser calls `std::result::Result::unwrap`, which has effect `may_panic`
+  --> $DIR/lazy_fail.rs:35:11
+   |
+LL |     bytes(&CONFIG)
+   |           ^^^^^^^
+   |
+note: here `CONFIG`'s initialiser calls `std::result::Result::unwrap`, which has effect `may_panic`
+  --> $DIR/lazy_fail.rs:15:52
+   |
+LL | static CONFIG: LazyLock<String> = LazyLock::new(|| std::fs::read_to_string("cfg").unwrap());
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value of type `std::sync::LazyLock<std::string::String>` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `std::sync::LazyLock::deref` here
+   = note: `CONFIG` is a `static` of this crate made with `std::sync::LazyLock::new` from a closure, its initialiser: the first force runs it, and once it has panicked every later force panics too; so the closure's body, and those of the functions with no claims it calls, are checked against the claims of `coerced`, which forces it
+   = note: the claims on `std::result::Result::unwrap` come from the built-in table: `"std::result::Result::unwrap" = "deterministic, effects(may_panic)"`
+
+error: `coerced` is declared `pure` but implicitly forces `CONFIG`, whose initialiser calls `std::fs::read_to_string`, which has effect `fs`
+  --> $DIR/lazy_fail.rs:35:11
+   |
+LL |     bytes(&CONFIG)
+   |           ^^^^^^^
+   |
+note: here `CONFIG`'s initialiser calls `std::fs::read_to_string`, which has effect `fs`
+  --> $DIR/lazy_fail.rs:15:52
+   |
+LL | static CONFIG: LazyLock<String> = LazyLock::new(|| std::fs::read_to_string("cfg").unwrap());
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value of type `std::sync::LazyLock<std::string::String>` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `std::sync::LazyLock::deref` here
+   = note: `CONFIG` is a `static` of this crate made with `std::sync::LazyLock::new` from a closure, its initialiser: the first force runs it, and once it has panicked every later force panics too; so the closure's body, and those of the functions with no claims it calls, are checked against the claims of `coerced`, which forces it
+   = note: the claims on `std::fs::read_to_string` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+
+error: `limit` forces `LIMIT`, whose initialiser calls `std::result::Result::unwrap`, which has effect `may_panic` that `limit` does not declare
+  --> $DIR/lazy_fail.rs:44:5
+   |
+LL |     *LIMIT
+   |     ^^^^^^
+   |
+note: here `LIMIT`'s initialiser calls `std::result::Result::unwrap`, which has effect `may_panic`
+  --> $DIR/lazy_fail.rs:40:48
+   |
+LL | static LIMIT: LazyLock<u32> = LazyLock::new(|| "64".parse().unwrap());
+   |                                                ^^^^^^^^^^^^^^^^^^^^^
+   = note: `LIMIT` is a `static` of this crate made with `std::sync::LazyLock::new` from a closure, its initialiser: the first force runs it, and once it has panicked every later force panics too; so the closure's body, and those of the functions with no claims it calls, are checked against the claims of `limit`, which forces it
+   = note: the claims on `std::result::Result::unwrap` come from the built-in table: `"std::result::Result::unwrap" = "deterministic, effects(may_panic)"`
+
+error: `snapshot` is declared `deterministic` but forces `SNAPSHOT`, whose initialiser calls `std::sync::atomic::Atomic::load`, which is not `deterministic`
+  --> $DIR/lazy_fail.rs:53:5
+   |
+LL |     *SNAPSHOT
+   |     ^^^^^^^^^
+   |
+note: here `SNAPSHOT`'s initialiser calls `std::sync::atomic::Atomic::load`, which is not `deterministic`
+  --> $DIR/lazy_fail.rs:49:51
+   |
+LL | static SNAPSHOT: LazyLock<u32> = LazyLock::new(|| COUNTER.load(Ordering::Relaxed));
+   |                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `SNAPSHOT` is a `static` of this crate made with `std::sync::LazyLock::new` from a closure, its initialiser: the first force runs it, and once it has panicked every later force panics too; so the closure's body, and those of the functions with no claims it calls, are checked against the claims of `snapshot`, which forces it
+   = note: the claims on `std::sync::atomic::Atomic::load` come from the built-in table: `"std::sync::atomic::*" = "pure"`
+   = note: `std::sync::atomic::Atomic::load` is not declared `deterministic`, so it may give different results on different runs or machines
+   = note: `pure` does not imply `deterministic`: a `pure` function may read memory another thread changes, such as an atomic, or depend on the order a `HashMap` iterates in, which differs between runs
+   = help: the built-in table leaves `std::sync::atomic::Atomic::load` without `deterministic` on purpose: what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)
+   = help: if `snapshot` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = note: `#[deny(warrant_deterministic)]` on by default
+
+error: `started` is declared `pure` but forces `STARTED`, whose initialiser is `std::time::Instant::now`, which has effect `clock`
+  --> $DIR/lazy_fail.rs:70:5
+   |
+LL |     *STARTED
+   |     ^^^^^^^^
+   |
+   = note: `STARTED` is a `static` of this crate made with `std::sync::LazyLock::new` from `std::time::Instant::now`, its initialiser: the first force runs it, and once it has panicked every later force panics too; so forcing it is checked as a call to `std::time::Instant::now`
+   = note: the claims on `std::time::Instant::now` come from the built-in table: `"std::time::Instant::now" = "effects(clock)"`
+
+error: `names` is declared `pure` but implicitly forces `NAMES`, whose initialiser is `load_names`, which calls `std::fs::read_to_string`, which has effect `fs`
+  --> $DIR/lazy_fail.rs:75:5
+   |
+LL |     NAMES.len()
+   |     ^^^^^
+   |
+note: here `load_names` calls `std::fs::read_to_string`, which has effect `fs`
+  --> $DIR/lazy_fail.rs:61:5
+   |
+LL |     std::fs::read_to_string("names")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value of type `std::sync::LazyLock<std::vec::Vec<std::string::String>>` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `std::sync::LazyLock::deref` here
+   = note: `NAMES` is a `static` of this crate made with `std::sync::LazyLock::new` from `load_names`, its initialiser: the first force runs it, and once it has panicked every later force panics too; so forcing it is checked as a call to `load_names`
+   = note: `load_names` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `names`, which calls it
+   = note: the claims on `std::fs::read_to_string` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+
+error: `greet` is declared `pure` but calls `first_name`, which implicitly forces `NAMES`, whose initialiser is `load_names`, which calls `std::fs::read_to_string`, which has effect `fs`
+  --> $DIR/lazy_fail.rs:86:5
+   |
+LL |     first_name().unwrap_or_default()
+   |     ^^^^^^^^^^^^
+   |
+note: here `load_names` calls `std::fs::read_to_string`, which has effect `fs`
+  --> $DIR/lazy_fail.rs:61:5
+   |
+LL |     std::fs::read_to_string("names")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `first_name` is a function of this crate with no claims of its own, so its body, and those of the functions with none it calls, are checked against the claims of `greet`, which calls it
+   = note: the claims on `std::fs::read_to_string` come from the built-in table: `"std::fs::*" = "effects(fs)"`
+
+error: `home_len` is declared `pure` but implicitly forces `HOME`, whose initialiser calls `std::env::var`, which has effect `env`
+  --> $DIR/lazy_fail.rs:95:5
+   |
+LL |     HOME.as_ref().map_or(0, String::len)
+   |     ^^^^
+   |
+note: here `HOME`'s initialiser calls `std::env::var`, which has effect `env`
+  --> $DIR/lazy_fail.rs:91:57
+   |
+LL | const HOME: LazyCell<Option<String>> = LazyCell::new(|| std::env::var("HOME").ok());
+   |                                                         ^^^^^^^^^^^^^^^^^^^^^
+   = note: a value of type `std::cell::LazyCell<std::option::Option<std::string::String>>` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `std::cell::LazyCell::deref` here
+   = note: `HOME` is a `const` of this crate made with `std::cell::LazyCell::new` from a closure, its initialiser: each use of it is a new value, which runs it when first forced (and panics on every later force once it has panicked); so the closure's body, and those of the functions with no claims it calls, are checked against the claims of `home_len`, which forces it
+   = note: the claims on `std::env::var` come from the built-in table: `"std::env::*" = "effects(env)"`
+
+error: `by_reference` is declared `pure` but implicitly calls `std::sync::LazyLock::deref`, which has no `#[warrant]` claim or table entry
+  --> $DIR/lazy_fail.rs:103:5
+   |
+LL |     lazy.len() + LazyLock::force(lazy).len()
+   |     ^^^^
+   |
+   = note: a value of type `std::sync::LazyLock<std::string::String>` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `std::sync::LazyLock::deref` here
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `std::sync::LazyLock::deref` out on purpose, so its claims stay unknown: forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyLock::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in
+   = help: otherwise, if `by_reference` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+   = note: `#[deny(warrant_unverified)]` on by default
+
+error: `by_reference` is declared `pure` but calls `std::sync::LazyLock::force`, which has no `#[warrant]` claim or table entry
+  --> $DIR/lazy_fail.rs:103:18
+   |
+LL |     lazy.len() + LazyLock::force(lazy).len()
+   |                  ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `std::sync::LazyLock::force` out on purpose, so its claims stay unknown: forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyLock::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in
+   = help: otherwise, if `by_reference` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `field` is declared `pure` but calls `std::sync::LazyLock::deref`, which has no `#[warrant]` claim or table entry
+  --> $DIR/lazy_fail.rs:112:5
+   |
+LL |     *holder.cache
+   |     ^^^^^^^^^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `std::sync::LazyLock::deref` out on purpose, so its claims stay unknown: forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyLock::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in
+   = help: otherwise, if `field` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: `local` is declared `pure` but calls `std::cell::LazyCell::deref`, which has no `#[warrant]` claim or table entry
+  --> $DIR/lazy_fail.rs:118:5
+   |
+LL |     *lazy
+   |     ^^^^^
+   |
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: the built-in table leaves `std::cell::LazyCell::deref` out on purpose, so its claims stay unknown: forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyCell::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in
+   = help: otherwise, if `local` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+warning: `words` implicitly calls `std::cell::LazyCell::deref`, which has no `#[warrant]` claim or table entry, so the claim `effects(may_panic)` on `words` is not fully checked
+  --> $DIR/lazy_fail.rs:127:24
+   |
+LL |     WORDS.with(|words| words.len())
+   |                        ^^^^^
+   |
+   = note: a value of type `std::cell::LazyCell<std::vec::Vec<std::string::String>>` is dereferenced here with no `*` (auto-deref for a method call, field or index, or a deref coercion), so rustc calls `std::cell::LazyCell::deref` here
+   = help: the built-in table leaves `std::cell::LazyCell::deref` out on purpose, so its claims stay unknown: forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyCell::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in
+   = note: `#[warn(warrant_unknown_callee)]` on by default
+
+error: aborting due to 18 previous errors; 1 warning emitted
+

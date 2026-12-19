@@ -487,6 +487,10 @@ struct Warrant {
     /// bodies are not read (#76, see [`compile_time`]), worked out when
     /// first asked. Only looked up, never iterated.
     compile_time: OnceCell<HashSet<LocalDefId>>,
+    /// The lazy statics' initialisers whose edges are being noted, innermost
+    /// last, so that one that forces itself is noted once (see
+    /// [`Warrant::note_edges`]).
+    noting_initialisers: RefCell<Vec<DefId>>,
 }
 
 /// A place where the check of a function with claims took a table entry's
@@ -601,6 +605,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             vouched: RefCell::default(),
             follows: RefCell::default(),
             compile_time: OnceCell::new(),
+            noting_initialisers: RefCell::default(),
         })
     }));
 }
@@ -762,26 +767,21 @@ impl Warrant {
         if !matches!(tcx.def_kind(caller), DefKind::Fn | DefKind::AssocFn) {
             return;
         }
-        let mut edges = self.edges.borrow_mut();
-        let mut note = |callee: DefId, args: Option<GenericArgsRef<'tcx>>| {
-            if !matches!(tcx.def_kind(callee), DefKind::Fn | DefKind::AssocFn) {
-                return;
+        let mut found: Vec<(DefId, Option<GenericArgsRef<'tcx>>)> = Vec::new();
+        // Forcing a lazy static whose initialiser the lint sees runs the
+        // initialiser (#85): what it names counts as named here.
+        let mut forced: Vec<LazyStatic<'tcx>> = Vec::new();
+        if let Some(CallKind::Direct(call)) = call_of(cx, expr, caller) {
+            found.push((call.def_id, Some(call.args)));
+            if let Some(arg) = call.arg_exprs.first() {
+                let key = lazy_key(cx, call.def_id, call.self_type(cx));
+                forced.extend(lazy_static(cx, &key, arg, None));
             }
-            // A std trait's method may resolve to an impl in the workspace
-            // (`next` on the crate's own iterator).
-            let target = args
-                .and_then(|args| impl_of_call(cx, callee, args))
-                .unwrap_or(callee);
-            if !paths::is_std(tcx, target) {
-                edges.push((caller, target));
-            }
-        };
-        match call_of(cx, expr, caller) {
-            Some(CallKind::Direct(call)) => note(call.def_id, Some(call.args)),
-            Some(CallKind::Value(..)) | None => {}
         }
         for (source, method) in overloaded_derefs(cx, expr) {
-            note(method, Some(tcx.mk_args(&[source.into()])));
+            found.push((method, Some(tcx.mk_args(&[source.into()]))));
+            let key = lazy_key(cx, method, Some(source));
+            forced.extend(lazy_static(cx, &key, expr, Some(source)));
         }
         // A function named as a value, not as the callee of a call (which
         // `call_of` saw above, with its arguments).
@@ -793,9 +793,74 @@ impl Warrant {
                 Node::Expr(Expr { kind: ExprKind::Call(callee, _), .. }) if callee.hir_id == expr.hir_id
             );
             if !callee_of_call {
-                note(def_id, Some(args.skip_binder()));
+                found.push((def_id, Some(args.skip_binder())));
             }
         }
+        {
+            let mut edges = self.edges.borrow_mut();
+            for (callee, args) in found {
+                if !matches!(tcx.def_kind(callee), DefKind::Fn | DefKind::AssocFn) {
+                    continue;
+                }
+                // A std trait's method may resolve to an impl in the
+                // workspace (`next` on the crate's own iterator).
+                let target = args
+                    .and_then(|args| impl_of_call(cx, callee, args))
+                    .unwrap_or(callee);
+                if !paths::is_std(tcx, target) {
+                    edges.push((caller, target));
+                }
+            }
+        }
+        for lazy in forced {
+            self.note_initialiser_edges(cx, &lazy, caller);
+        }
+    }
+
+    /// Records, for the facts file, what the initialiser of `lazy` names,
+    /// as named by `caller`, which forces it (#85): the function it is, or
+    /// what the closure's body names.
+    fn note_initialiser_edges<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        lazy: &LazyStatic<'tcx>,
+        caller: DefId,
+    ) {
+        let tcx = cx.tcx;
+        let closure = match lazy.init {
+            Initialiser::Fn(init, args) => {
+                let target = impl_of_call(cx, init, args).unwrap_or(init);
+                if !paths::is_std(tcx, target) {
+                    self.edges.borrow_mut().push((caller, target));
+                }
+                return;
+            }
+            Initialiser::Closure(closure) => closure,
+        };
+        if self.noting_initialisers.borrow().contains(&closure) {
+            return;
+        }
+        let local = closure.expect_local();
+        let Some(body) = tcx.hir_maybe_body_owned_by(local) else {
+            return;
+        };
+        self.noting_initialisers.borrow_mut().push(closure);
+        let inner = LateContext {
+            tcx,
+            enclosing_body: Some(body.id()),
+            typeck_results: Some(tcx.typeck(local)),
+            param_env: tcx.param_env(closure),
+            effective_visibilities: cx.effective_visibilities,
+            last_node_with_lint_attrs: tcx.local_def_id_to_hir_id(local),
+            generics: None,
+            only_module: false,
+        };
+        let mut walker = BodyWalker {
+            tcx,
+            visit: |expr| self.note_edges(&inner, expr, caller),
+        };
+        walker.visit_body(body);
+        self.noting_initialisers.borrow_mut().pop();
     }
 
     /// Records, for the facts file, the impls `caller` reaches through
@@ -925,6 +990,71 @@ impl Warrant {
         check_call(cx, site, callee, why, &self.config);
         false
     }
+
+    /// Checks a call at `site` that forces `lazy`, a lazy static whose
+    /// initialiser the lint sees (#85): as a call to the initialiser, which
+    /// the first force runs. A closure is followed into, as a local helper
+    /// with no claims is (#66); a function is checked as a call to it,
+    /// which follows it too if it is a local one with no claims. What the
+    /// initialiser does beyond the caller's claims is reported at the force,
+    /// with the static and its initialiser named. A `may_panic` there is
+    /// also what poisoning charges: once the initialiser has panicked,
+    /// every later force panics too, and an initialiser that can't panic
+    /// can't poison it.
+    fn check_lazy<'tcx>(&self, cx: &LateContext<'tcx>, site: &Site<'_>, lazy: &LazyStatic<'tcx>) {
+        let tcx = cx.tcx;
+        let item = fn_name(tcx, lazy.item);
+        let forces = if site.implicit.is_some() {
+            "implicitly forces"
+        } else {
+            "forces"
+        };
+        let new = &lazy.new;
+        let (kind, runs) = if tcx.def_kind(lazy.item) == DefKind::Const {
+            (
+                "const",
+                "each use of it is a new value, which runs it when first forced (and panics on \
+                 every later force once it has panicked)",
+            )
+        } else {
+            (
+                "static",
+                "the first force runs it, and once it has panicked every later force panics too",
+            )
+        };
+        match lazy.init {
+            Initialiser::Closure(closure) => {
+                let into = Followed {
+                    target: closure,
+                    name: &item,
+                    does: format!("{forces} `{item}`, whose initialiser"),
+                    notes: &[],
+                    why: format!(
+                        "`{item}` is a `{kind}` of this crate made with `{new}` from a closure, its \
+                         initialiser: {runs}; so the closure's body, and those of the functions \
+                         with no claims it calls, are checked against the claims of `{}`, which \
+                         forces it",
+                        site.caller_name
+                    ),
+                };
+                self.follow_into(cx, site, &into);
+            }
+            Initialiser::Fn(init, args) => {
+                let callee = self.resolve(cx, init, Some(args), None);
+                let calls = format!("{forces} `{item}`, whose initialiser is");
+                let why = format!(
+                    "`{item}` is a `{kind}` of this crate made with `{new}` from `{}`, its \
+                     initialiser: {runs}; so forcing it is checked as a call to `{}`",
+                    callee.name, callee.name
+                );
+                let lazy_site = Site {
+                    calls: &calls,
+                    ..*site
+                };
+                self.check_callee(cx, &lazy_site, &callee, Some(&why));
+            }
+        }
+    }
 }
 
 impl Warrant {
@@ -990,7 +1120,7 @@ impl Warrant {
             self.check_coercion(cx, &site, source, target, owned);
         }
         if !derefs.is_empty() {
-            self.check_derefs(cx, &site, &derefs);
+            self.check_derefs(cx, &site, expr, &derefs);
         }
         if let Some((inner, widths)) = cast {
             check_cast(cx, &site, expr, inner, widths, &self.config.implicit_panics);
@@ -1009,6 +1139,7 @@ impl Warrant {
         &self,
         cx: &LateContext<'tcx>,
         site: &Site<'_>,
+        expr: &'tcx Expr<'tcx>,
         derefs: &[(Ty<'tcx>, DefId)],
     ) {
         let tcx = cx.tcx;
@@ -1032,6 +1163,10 @@ impl Warrant {
                     .then_some((site.span, "this expression also implicitly calls")),
                 ..*site
             };
+            if let Some(lazy) = lazy_static(cx, &callee.name, expr, Some(source)) {
+                self.check_lazy(cx, &deref_site, &lazy);
+                continue;
+            }
             self.check_callee(cx, &deref_site, &callee, None);
             if let Some((claims, from)) = &callee.claims {
                 let lazy = matches!(from, Source::Table(_));
@@ -1081,6 +1216,14 @@ impl Warrant {
             return;
         }
         let mut callee = self.resolve(cx, call.def_id, Some(call.args), call.self_type(cx));
+        // Forcing a lazy static whose initialiser the lint sees is charged
+        // with what the initialiser does (#85).
+        if let Some(forced) = call.arg_exprs.first()
+            && let Some(lazy) = lazy_static(cx, &callee.name, forced, None)
+        {
+            self.check_lazy(cx, site, &lazy);
+            return;
+        }
         let precondition = precondition_holds(cx, &call, expr, &mut callee, &self.config);
         let followed = self.check_callee(cx, site, &callee, precondition.as_deref());
         // A helper followed was walked against the claims of the body that
@@ -1639,6 +1782,36 @@ impl Warrant {
         let Some(target) = self.followable(cx, callee) else {
             return false;
         };
+        let name = fn_name(cx.tcx, target);
+        let notes: Vec<String> = why
+            .map(str::to_owned)
+            .into_iter()
+            .chain(hand_written_note(callee))
+            .collect();
+        let into = Followed {
+            target,
+            name: &name,
+            does: format!("{} `{name}`, which", site.calls),
+            notes: &notes,
+            why: format!(
+                "`{name}` is a function of this crate with no claims of its own, so its body, \
+                 and those of the functions with none it calls, are checked against the claims \
+                 of `{}`, which calls it",
+                site.caller_name
+            ),
+        };
+        self.follow_into(cx, site, &into);
+        true
+    }
+
+    /// Walks `into.target`, a local body with no claims of its own (a
+    /// helper [`Self::follow`] follows a call into, or a lazy static's
+    /// initialiser, #85), quietly against the claims at `site`, once per
+    /// claims, and counts what it does beyond them as done at `site`: a
+    /// quiet check collects it, and a function with claims is told it (see
+    /// [`report_through`]).
+    fn follow_into(&self, cx: &LateContext<'_>, site: &Site<'_>, into: &Followed<'_>) {
+        let target = into.target;
         // The helper's walk says nothing about the function it is walked
         // for, so that one walk serves every function with the same claims:
         // what is said about the caller is said where it is reported.
@@ -1667,7 +1840,6 @@ impl Warrant {
             }
             Quiet { findings, vouched }
         });
-        let name = fn_name(cx.tcx, target);
         let held = held_at(site);
         let at = self.location(cx, site.span);
         let vouched = quiet.vouched.iter().map(|vouch| VouchedAt {
@@ -1675,30 +1847,29 @@ impl Warrant {
             held: held.clone(),
             claims: site.caller_claims.clone(),
             at: at.clone(),
-            via: format!("{} `{name}`, which {}", site.calls, vouch.via),
+            via: format!("{} {}", into.does, vouch.via),
             ..vouch.clone()
         });
         let collected = match site.sink {
             Sink::Collect(collected) => collected,
             Sink::Emit(_) => {
-                let notes: Vec<String> = why
-                    .map(str::to_owned)
-                    .into_iter()
-                    .chain(hand_written_note(callee))
-                    .collect();
                 for finding in &quiet.findings {
-                    report_through(cx, site, &name, finding, &notes);
+                    report_through(cx, site, into, finding);
                 }
                 self.vouched.borrow_mut().extend(vouched);
-                let mut lints: Vec<String> = quiet
-                    .findings
-                    .iter()
-                    .map(|finding| finding.lint.name_lower())
-                    .collect();
-                lints.sort();
-                lints.dedup();
-                self.follows.borrow_mut().push((site.caller, target, lints));
-                return true;
+                // Facts v5 record the functions followed; an initialiser
+                // written as a closure is not one.
+                if matches!(cx.tcx.def_kind(target), DefKind::Fn | DefKind::AssocFn) {
+                    let mut lints: Vec<String> = quiet
+                        .findings
+                        .iter()
+                        .map(|finding| finding.lint.name_lower())
+                        .collect();
+                    lints.sort();
+                    lints.dedup();
+                    self.follows.borrow_mut().push((site.caller, target, lints));
+                }
+                return;
             }
         };
         let mut collected = collected.borrow_mut();
@@ -1715,12 +1886,11 @@ impl Warrant {
             }
             collected.findings.push(Finding {
                 span: site.span,
-                short: format!("{} `{name}`, which {}", site.calls, finding.short),
-                through: Some(name.clone()),
+                short: format!("{} {}", into.does, finding.short),
+                through: Some(into.name.to_owned()),
                 ..finding.clone()
             });
         }
-        true
     }
 
     /// For the facts file: what the quiet check of `impl_fn`, a local trait
@@ -2820,7 +2990,11 @@ impl Warrant {
         let tcx = cx.tcx;
         let ty = cx.typeck_results().expr_ty(awaited);
         match *ty.kind() {
-            ty::Coroutine(def_id, _) if tcx.typeck_root_def_id(def_id) == site.caller => return,
+            ty::Coroutine(def_id, _)
+                if tcx.typeck_root_def_id(def_id) == tcx.typeck_root_def_id(site.caller) =>
+            {
+                return;
+            }
             ty::Alias(
                 _,
                 ty::AliasTy {
@@ -3030,9 +3204,11 @@ impl Warrant {
                 self.check_callee(cx, &site, &passed, Some(&why));
                 return;
             }
-            // A closure defined in this function has had its body checked.
+            // A closure defined in this function has had its body checked
+            // (in a lazy static's initialiser, #85, the caller is the closure
+            // given to `new`, and the closures in it are checked with it).
             ty::Closure(def_id, _) | ty::CoroutineClosure(def_id, _) => {
-                tcx.typeck_root_def_id(def_id) != site.caller
+                tcx.typeck_root_def_id(def_id) != tcx.typeck_root_def_id(site.caller)
             }
             _ => is_callback_type(cx, ty),
         };
@@ -5454,7 +5630,15 @@ fn emit(
                 lint.name,
                 grouping.problem.as_deref().unwrap_or_default()
             );
-            let origin = (span, format!("`{}` {short}", site.caller_name));
+            // The only closure walked as a body of its own is a lazy
+            // static's initialiser (#85).
+            let subject = if cx.tcx.def_kind(site.caller) == DefKind::Closure {
+                let item = cx.tcx.typeck_root_def_id(site.caller);
+                format!("`{}`'s initialiser", fn_name(cx.tcx, item))
+            } else {
+                format!("`{}`", site.caller_name)
+            };
+            let origin = (span, format!("{subject} {short}"));
             quiet.borrow_mut().findings.push(Finding {
                 span,
                 short,
@@ -5473,24 +5657,37 @@ fn emit(
     }
 }
 
-/// Reports at `site`, a call from a function with claims to `helper`, a
-/// local function with none that was followed into its body (#66),
-/// `finding`, something the helper (or one it calls in turn) does beyond
-/// the caller's claims: under the lint it was found under, in the words a
-/// call made here would get, with the chain ("`connect` calls
-/// `write_frame`, which calls `std::time::Instant::now`, which has effect
-/// `clock` that `connect` does not declare"), a note at the place it
-/// happens, what the diagnostic there would say about the callee, and what
-/// it says about the caller. `notes` are about the call (why the helper
-/// counts as called here, if it is not called by name).
-fn report_through(
-    cx: &LateContext<'_>,
-    site: &Site<'_>,
-    helper: &str,
-    finding: &Finding,
-    notes: &[String],
-) {
-    let does = format!("{} `{helper}`, which {}", site.calls, finding.short);
+/// A local body with no claims of its own that a check follows into, and
+/// how diagnostics say so (see [`Warrant::follow_into`]).
+struct Followed<'a> {
+    /// The function or closure whose body is walked.
+    target: DefId,
+    /// How a warning about an impl that reaches it names it ("(through
+    /// `fire`)").
+    name: &'a str,
+    /// What the function at the site does, completing "`f` ..." before what
+    /// the body does: "calls `persist`, which", "forces `CONFIG`, whose
+    /// initialiser".
+    does: String,
+    /// Notes about the call: why the body counts as run here, if it is not
+    /// called by name.
+    notes: &'a [String],
+    /// The note saying why the body is checked against the caller's claims.
+    why: String,
+}
+
+/// Reports at `site`, a call from a function with claims to a local body
+/// with none that was followed into (#66: a helper; #85: a lazy static's
+/// initialiser, see [`Followed`]), `finding`, something it (or a function
+/// it calls in turn) does beyond the caller's claims: under the lint it was
+/// found under, in the words a call made here would get, with the chain
+/// ("`connect` calls `write_frame`, which calls `std::time::Instant::now`,
+/// which has effect `clock` that `connect` does not declare"), a note at
+/// the place it happens, what the diagnostic there would say about the
+/// callee, and what it says about the caller.
+fn report_through(cx: &LateContext<'_>, site: &Site<'_>, into: &Followed<'_>, finding: &Finding) {
+    let notes = into.notes;
+    let does = format!("{} {}", into.does, finding.short);
     let message = headline(site, finding.headline, &does);
     let mut context = inherited_context(cx, site);
     context.notes.extend(notes.iter().cloned());
@@ -5499,12 +5696,7 @@ fn report_through(
     context
         .span_notes
         .extend(finding.detail.span_notes.iter().cloned());
-    context.notes.push(format!(
-        "`{helper}` is a function of this crate with no claims of its own, so its body, and \
-         those of the functions with none it calls, are checked against the claims of \
-         `{}`, which calls it",
-        site.caller_name
-    ));
+    context.notes.push(into.why.clone());
     context.notes.extend(finding.detail.notes.iter().cloned());
     let repeat = finding.named.as_ref().map(|(callee, key)| Repeat {
         callee: callee.clone(),
@@ -6548,6 +6740,132 @@ fn reached_has(cx: &LateContext<'_>, reached: &Reached) -> String {
         }
         (None, _) => "has no `#[warrant]` claim and does more (see the warning on it)".into(),
     }
+}
+
+/// The table keys of the methods that force a lazy value (#85): the first
+/// force runs its initialiser, and once that has panicked every later force
+/// panics too. None has an entry; where the lint sees the initialiser, it
+/// checks that instead (see [`lazy_static`]), and elsewhere each is unknown,
+/// with a reason in `[warrant_lint.withheld]`.
+const LAZY_FORCES: [&str; 8] = [
+    "std::cell::LazyCell::deref",
+    "std::cell::LazyCell::deref_mut",
+    "std::cell::LazyCell::force",
+    "std::cell::LazyCell::force_mut",
+    "std::sync::LazyLock::deref",
+    "std::sync::LazyLock::deref_mut",
+    "std::sync::LazyLock::force",
+    "std::sync::LazyLock::force_mut",
+];
+
+/// A lazy value whose initialiser the lint sees (#85): a `static` or
+/// `const` item of this crate whose value is written `LazyLock::new(f)` or
+/// `LazyCell::new(f)`, with `f` a closure or a function named by path.
+struct LazyStatic<'tcx> {
+    /// The `static` or `const` item.
+    item: DefId,
+    /// The constructor's path, `std::sync::LazyLock::new` or
+    /// `std::cell::LazyCell::new`.
+    new: String,
+    init: Initialiser<'tcx>,
+}
+
+/// What a lazy static is initialised with.
+enum Initialiser<'tcx> {
+    /// A closure, written in the item's value.
+    Closure(DefId),
+    /// A function, named by path, with the generic arguments it is named
+    /// with.
+    Fn(DefId, GenericArgsRef<'tcx>),
+}
+
+/// For a call keyed `key` (a callee's name) that forces a lazy value (see
+/// [`LAZY_FORCES`]),
+/// where `forced` is the expression for that value (or a reference to it),
+/// the lazy static it names, if the lint sees its initialiser (see
+/// [`LazyStatic`]). `ty`, for an implicit `Deref`, is the type
+/// dereferenced, which must be the static's own (not a pointer it holds).
+/// `None` for anything else: a lazy value passed by reference, a field, a
+/// local variable, another crate's static, or one made some other way,
+/// which stay unknown.
+fn lazy_static<'tcx>(
+    cx: &LateContext<'tcx>,
+    key: &str,
+    forced: &'tcx Expr<'tcx>,
+    ty: Option<Ty<'tcx>>,
+) -> Option<LazyStatic<'tcx>> {
+    if !LAZY_FORCES.contains(&key) {
+        return None;
+    }
+    let mut inner = forced;
+    while let ExprKind::AddrOf(_, _, operand) = inner.kind {
+        inner = operand;
+    }
+    let ExprKind::Path(ref qpath) = inner.kind else {
+        return None;
+    };
+    let Res::Def(DefKind::Static { .. } | DefKind::Const, item) = cx.qpath_res(qpath, inner.hir_id)
+    else {
+        return None;
+    };
+    let local = item.as_local()?;
+    if ty.is_some_and(|ty| cx.typeck_results().expr_ty(inner) != ty) {
+        return None;
+    }
+    let (new, init) = lazy_initialiser(cx.tcx, local)?;
+    Some(LazyStatic { item, new, init })
+}
+
+/// The table key [`Warrant::resolve`] gives a call of `def_id` on
+/// `self_ty`, as far as [`lazy_static`] needs it: the type's path and the
+/// method's name for a trait method on a foreign type, otherwise the
+/// function's path. Only looked at by name, so the cheap half of a check
+/// (the facts' edges) can tell a force without resolving the call.
+fn lazy_key<'tcx>(cx: &LateContext<'tcx>, def_id: DefId, self_ty: Option<Ty<'tcx>>) -> String {
+    let tcx = cx.tcx;
+    if is_trait_method(cx, def_id)
+        && let Some(ty) = self_ty
+            .map(Ty::peel_refs)
+            .filter(|ty| paths::is_foreign_type(*ty))
+        && let Some(path) = paths::type_path(tcx, ty)
+    {
+        return format!("{path}::{}", tcx.item_name(def_id));
+    }
+    paths::function_path(tcx, def_id).unwrap_or_default()
+}
+
+/// For `item`, a local `static` or `const`, the constructor and initialiser
+/// of its value, if it is written `LazyLock::new(f)` or `LazyCell::new(f)`
+/// with `f` a closure or a function named by path.
+fn lazy_initialiser(
+    tcx: TyCtxt<'_>,
+    item: rustc_hir::def_id::LocalDefId,
+) -> Option<(String, Initialiser<'_>)> {
+    let body = tcx.hir_maybe_body_owned_by(item)?;
+    let typeck = tcx.typeck(item);
+    let ExprKind::Call(constructor, [arg]) = body.value.kind else {
+        return None;
+    };
+    let ExprKind::Path(ref qpath) = constructor.kind else {
+        return None;
+    };
+    let Res::Def(DefKind::AssocFn, new) = typeck.qpath_res(qpath, constructor.hir_id) else {
+        return None;
+    };
+    let new = paths::function_path(tcx, new).filter(|path| {
+        ["std::sync::LazyLock::new", "std::cell::LazyCell::new"].contains(&path.as_str())
+    })?;
+    let init = match arg.kind {
+        ExprKind::Closure(closure) => Initialiser::Closure(closure.def_id.to_def_id()),
+        ExprKind::Path(ref qpath) => match typeck.qpath_res(qpath, arg.hir_id) {
+            Res::Def(DefKind::Fn | DefKind::AssocFn, init) => {
+                Initialiser::Fn(init, typeck.node_args(arg.hir_id))
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((new, init))
 }
 
 /// The overloaded dereferences rustc applies to `expr` (see
@@ -8639,7 +8957,7 @@ fn call_of<'tcx>(
                     _ => None,
                 },
                 ty::Closure(def_id, _) | ty::CoroutineClosure(def_id, _)
-                    if cx.tcx.typeck_root_def_id(def_id) == caller =>
+                    if cx.tcx.typeck_root_def_id(def_id) == cx.tcx.typeck_root_def_id(caller) =>
                 {
                     None
                 }
@@ -8914,6 +9232,10 @@ mod tests {
             // claims (#66).
             "helpers_pass",
             "helpers_fail",
+            // Lazy statics, forced where the lint sees their initialiser,
+            // and elsewhere (#85).
+            "lazy_pass",
+            "lazy_fail",
         ] {
             Test::example(NAME, example).run();
         }

@@ -56,7 +56,9 @@ Don't start later milestones without being asked.
   `traits_table_*`), indirect calls, closures, macros, FFI and `async`
   (`calls_*`), callbacks: functions passed to and called by functions with
   claims (`callbacks_*`), local functions with no claims followed from
-  functions with claims (`helpers_*`, #66), the `deterministic` claim
+  functions with claims (`helpers_*`, #66), lazy statics forced where the
+  lint sees their initialiser, and elsewhere (`lazy_*`, #85), the
+  `deterministic` claim
   (`det_*`; `as` casts whose result depends on the pointer width, under
   `pointer_widths = [32, 64]`, in `det_width_*`, #72; with
   `implicit_panics = "charge"` too, in `det_width_panics_*`, #79), I/O streams (`io_*`), formatting (`fmt_*`), destructors run

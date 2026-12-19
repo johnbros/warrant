@@ -148,6 +148,7 @@ fn main() {
     let _ = receipt::receipt_sku(1);
     let _ = sku_for(1);
     let _ = quote_with_tax(1);
+    let _ = first_listed();
     let _ = taxed_note(1);
     let _ = receipt::receipt_tax(1);
     let _ = receipt::heading_text(&receipt::Heading);
@@ -164,4 +165,16 @@ fn main() {
     let _ = sim::Rule::apply(&game::Gravity, sim::Pos(1));
     let _ = sim::Rule::apply(&game::Wind, sim::Pos(1));
     game::position_hash(sim::Pos(1), &mut Default::default());
+}
+
+/// The price list, quoted the first time it is read.
+static PRICE_LIST: std::sync::LazyLock<Vec<u32>> =
+    std::sync::LazyLock::new(|| vec![pricing::quote(1), pricing::quote(2)]);
+
+/// The first price on the list. Reading `PRICE_LIST` forces it, which runs
+/// its initialiser the first time: the closure is checked against this
+/// claim, and what it calls counts as called here (#85).
+#[warrant(effects(db_read))]
+fn first_listed() -> u32 {
+    PRICE_LIST.first().copied().unwrap_or(0)
 }

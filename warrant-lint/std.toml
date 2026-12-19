@@ -397,8 +397,8 @@
 # (`&wrapper` where a `&Target` is expected); the lint checks those calls
 # like explicit ones, so std's smart pointers (`Rc`, `Arc`, `String`, `Vec`,
 # `Cow`, `Ref`, `RefMut`, the lock guards, `PathBuf`) are `pure,
-# deterministic` there through these entries, and `LazyCell`/`LazyLock` are
-# `pure` only (below).
+# deterministic` there through these entries; forcing a `LazyCell` or
+# `LazyLock` is not listed (below).
 # `Drop::drop` (#22 gaps follow-up, provisional) runs where a value is
 # dropped, with no call expression; the lint charges it to the function that
 # drops the value. Std's destructors free memory, release locks in the
@@ -446,14 +446,25 @@
 "std::ops::DerefMut::deref_mut" = "pure, deterministic"
 "std::str::FromStr::from_str" = "pure, deterministic"
 
-# Std impls of the traits above that are not deterministic, exact
-# type-qualified entries that decide alone: forcing a lazy value runs
-# an initialiser the lint can't see (and, for `LazyLock`, races other
-# threads). `OnceLock`'s `clone` and `eq` are with the locks below.
-"std::cell::LazyCell::deref" = "pure"
-"std::cell::LazyCell::deref_mut" = "pure"
-"std::sync::LazyLock::deref" = "pure"
-"std::sync::LazyLock::deref_mut" = "pure"
+# `OnceLock`'s `clone` and `eq`, std impls of the traits above that are not
+# deterministic, are with the locks below.
+# Forcing a `LazyCell` or `LazyLock` (`deref`, `deref_mut`, `force`,
+# `force_mut`) runs its initialiser the first time, and once that has
+# panicked every later force panics too (poisoning, documented on both).
+# None of them is listed (#85): where the value forced is a `static` or
+# `const` of the crate being checked made with `LazyLock::new` or
+# `LazyCell::new` from a closure or a function, the lint checks the
+# initialiser against the claims of the function that forces it, as it
+# follows a local helper with no claims (#66), and charges the force with
+# what the initialiser does (a `may_panic` there is also what poisoning
+# needs: an initialiser that can't panic can't poison it). Anywhere else (a
+# lazy value passed by reference, a field, a local, another crate's static)
+# the initialiser is out of sight, so the force is unknown, with a reason in
+# `[warrant_lint.withheld]`; the trait's entry does not vouch for it. Their
+# `deterministic` is kept where the initialiser is checked and keeps it:
+# the initialiser runs at most once, other threads that force it meanwhile
+# wait for its result, and that result doesn't depend on which thread
+# forced it first.
 
 # --- Comparison ----------------------------------------------------------------
 "std::cmp::Ord::clamp" = "deterministic, effects(may_panic)"
@@ -1950,8 +1961,8 @@
 # `OnceState` is what `call_once_force` hands its closure, and like a
 # `BarrierWaitResult` it says what other threads did (a panic, which thread
 # arrived last). `LazyLock::get` and `get_mut` read whether it was forced,
-# without forcing it; `force` and `force_mut` run its initialiser, which the
-# lint can't see, and stay unlisted.
+# without forcing it; `force` and `force_mut` run its initialiser, and stay
+# unlisted (see `Deref` above, #85).
 "std::sync::atomic::*" = "pure"
 "std::sync::atomic::Atomic::default" = "pure, deterministic"
 "std::sync::atomic::Atomic::get_mut" = "pure, deterministic"
@@ -1969,6 +1980,7 @@
 "std::sync::Condvar::wait_timeout_while" = "effects(clock, may_panic)"
 "std::sync::Condvar::wait_while" = "effects(may_panic)"
 "std::sync::LazyLock::get" = "pure"
+"std::sync::LazyLock::new" = "pure, deterministic"
 "std::sync::LazyLock::get_mut" = "pure, deterministic"
 "std::sync::Mutex::clear_poison" = "pure"
 "std::sync::Mutex::get_mut" = "pure, deterministic"
@@ -2024,10 +2036,12 @@
 # Cells are single-threaded (`!Sync`): only the thread that holds the
 # reference can change them, so what they hold follows from the program's
 # own steps, and they are `deterministic` (#15), apart from `as_ptr`, which
-# returns an address.
+# returns an address. Making a `LazyCell` (or a `LazyLock`, above) only
+# stores its initialiser; forcing one is not listed (see `Deref`, #85).
 "std::cell::Cell::*" = "pure, deterministic"
 "std::cell::Cell::as_ptr" = "pure"
 "std::cell::Cell::swap" = "deterministic, effects(may_panic)"
+"std::cell::LazyCell::new" = "pure, deterministic"
 "std::cell::OnceCell::get" = "pure, deterministic"
 "std::cell::OnceCell::get_mut" = "pure, deterministic"
 "std::cell::OnceCell::get_or_init" = "deterministic, effects(may_panic)"
@@ -2157,8 +2171,15 @@
 "std::sync::*" = "what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)"
 "std::thread::*" = "what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)"
 "std::sync::LazyLock::get" = "whether it has been forced yet depends on whether another thread forced it first; force it where the order is fixed, or pass the value in"
-"std::sync::LazyLock::*" = "forcing it runs an initialiser the lint can't see (and, for a `LazyLock`, races other threads for it); compute the value in a function with a claim of its own and pass it in"
-"std::cell::LazyCell::*" = "forcing it runs an initialiser the lint can't see (and, for a `LazyLock`, races other threads for it); compute the value in a function with a claim of its own and pass it in"
+"std::sync::LazyLock::*" = "whether it has been forced yet depends on whether another thread forced it first; force it where the order is fixed, or pass the value in"
+"std::cell::LazyCell::deref" = "forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyCell::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in"
+"std::cell::LazyCell::deref_mut" = "forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyCell::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in"
+"std::cell::LazyCell::force" = "forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyCell::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in"
+"std::cell::LazyCell::force_mut" = "forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyCell::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in"
+"std::sync::LazyLock::deref" = "forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyLock::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in"
+"std::sync::LazyLock::deref_mut" = "forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyLock::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in"
+"std::sync::LazyLock::force" = "forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyLock::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in"
+"std::sync::LazyLock::force_mut" = "forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyLock::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in"
 "std::thread::LocalKey::*" = "it reaches this thread's own copy of a thread-local, which other code on the thread may have changed; pass the value in"
 "std::thread::available_parallelism" = "it reads how many threads the machine can run, an ambient read the vocabulary has no name for; pass the count in from configuration"
 "std::any::TypeId::*" = "it shows how or where the crate was built, or the call stack, which differ between builds and machines; keep it out of results that must be deterministic"

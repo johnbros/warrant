@@ -61,6 +61,14 @@ name = "helpers_fail"
 path = "ui/helpers_fail.rs"
 
 [[example]]
+name = "lazy_pass"
+path = "ui/lazy_pass.rs"
+
+[[example]]
+name = "lazy_fail"
+path = "ui/lazy_fail.rs"
+
+[[example]]
 name = "traits_pass"
 path = "ui/traits_pass.rs"
 

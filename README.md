@@ -113,7 +113,9 @@ note: here `write_log` calls `std::fs::write`, which has effect `fs`
 
 A generic helper is checked with the types it is given: a `TcpStream` passed to `fn write_frame(w: &mut impl Write, ..)` charges `network` at the call. Recursion and helpers that call each other are walked once, and each cause is reported once per call, to every function with a claim that calls the helper.
 
-Beyond that, Warrant never assumes undeclared code is pure. A call to a function it can't see into, one of another crate with no claim or table entry, an `extern` function, a function another crate's macro generated, or a call through a function value, `dyn` or a type parameter it can't name, leaves the caller's claim unverified, and every such call is reported, at its own span:
+A lazy static is checked the same way (#85). Reading a `static` or `const` of your crate made with `LazyLock::new` or `LazyCell::new` from a closure or a function (`*CONFIG`, `CONFIG.len()`, `&CONFIG` passed as a `&str`, `LazyLock::force(&CONFIG)`) runs its initialiser the first time, so the initialiser is checked against the claims of the function that reads it, and what it does beyond them is reported there: `` `mode` is declared `pure` but implicitly forces `CONFIG`, whose initialiser calls `std::fs::read_to_string`, which has effect `fs` ``. An initialiser that may panic is charged `may_panic` at every read, since a panic poisons the value and every later read panics too; one that keeps to the claims, `deterministic` included, adds nothing (a `LazyLock` runs it once, and a thread that reads it meanwhile waits for the same result). Any other force of a `LazyLock` or `LazyCell` (one passed by reference, a field, a local, a `thread_local!`, another crate's static) is unknown: the help says why and suggests computing the value in a function with a claim of its own and passing it in.
+
+Beyond that, Warrant never assumes undeclared code is pure. A call to a function it can't see into, one of another crate with no claim or table entry, an `extern` function, a function another crate's macro generated, a call through a function value, `dyn` or a type parameter it can't name, or a lazy value forced where its initialiser is out of sight, leaves the caller's claim unverified, and every such call is reported, at its own span:
 
 - In a function declared `pure`, or `idempotent` or `deterministic` (not asserted), it is an **error**, `warrant_unverified`. Those claims are about everything the function does, and can't be shown while one call is unknown. A call that leaves two of them unverified (`pure, deterministic`) is still one diagnostic, naming both.
 - Elsewhere (only `effects(...)`, or an asserted `idempotent` or `deterministic`) it is a **warning**, `warrant_unknown_callee`, naming the claim left not fully checked.
@@ -587,7 +589,7 @@ assumed: the snapshot files are what warrant-lint computes, from a run that pass
 implicit panics: none charged (`implicit_panics` unset): `pure`, or an effects bound without `may_panic`, rules out explicit panics only
 pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked
 
-110 claim items on 74 lines in 3 files: 85 proven, 25 not
+111 claim items on 75 lines in 3 files: 86 proven, 25 not
   silenced: 11
   silenced by configuration: 0 entries
   asserted, `assert(...)`: 2
@@ -595,7 +597,7 @@ pointer widths: `deterministic` covers machines of the checked target's width (`
   asserted by configuration: 1 entry
   conditional: 10
 by file:
-  app (bin): 41 claim items on 32 lines: 32 proven, 9 not
+  app (bin): 42 claim items on 33 lines: 33 proven, 9 not
   sim (lib): 24 claim items on 13 lines: 13 proven, 11 not
   store (lib): 45 claim items on 29 lines: 40 proven, 5 not
 

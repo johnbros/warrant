@@ -7,6 +7,7 @@ audit::append = effects(fs)
 audit_lines = pure
 cart_total = pure
 checkout = effects(db_read, db_write)
+first_listed = effects(db_read)
 game::camera = deterministic, pure
 game::narrate = pure
 game::position_hash = deterministic, pure

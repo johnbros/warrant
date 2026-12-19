@@ -9,6 +9,7 @@ app (bin)
   fn audit_lines = pure
   fn cart_total = pure
   fn checkout = effects(db_read, db_write)
+  fn first_listed = effects(db_read)
   fn game::camera = deterministic, pure
   fn game::narrate = pure
   fn game::position_hash = deterministic, pure
@@ -47,6 +48,7 @@ app (bin)
   call cart_total -> cart::Cart::add in store
   call cart_total -> cart::Cart::new in store
   call checkout -> orders::place_order in store
+  call first_listed -> pricing::quote in store
   call game::camera -> render::sway in sim
   call game::narrate -> trace in sim
   call game::position_hash -> <Pos as std::hash::Hash>::hash in sim
@@ -70,6 +72,7 @@ app (bin)
   call main -> cart::Cart::new in store
   call main -> cart_total
   call main -> checkout
+  call main -> first_listed
   call main -> game::camera
   call main -> game::narrate
   call main -> game::position_hash
@@ -117,7 +120,7 @@ app (bin)
   call taxed_note -> audit::append
   call taxed_note -> pricing::sales_tax in store
   vouched game::position_hash (declared: deterministic, pure) -> <Pos as std::hash::Hash>::hash in sim, taken as deterministic, pure: calls `<sim::Pos as std::hash::Hash>::hash`, at app/src/game.rs:54:5
-  snapshot: 33 lines
+  snapshot: 34 lines
 labels (lib)
   fn derive_label
   snapshot: none

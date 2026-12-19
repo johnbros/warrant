@@ -251,9 +251,7 @@ LL |     err.into_inner() + *std::sync::LazyLock::force(lazy)
    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
-   = help: declare its claims in `dylint.toml`, written as in `#[warrant(...)]`:
-           [warrant_lint.claims]
-           "std::sync::LazyLock::force" = "..."
+   = help: the built-in table leaves `std::sync::LazyLock::force` out on purpose, so its claims stay unknown: forcing it runs its initialiser, which the lint checks only where the value forced is a `static` or `const` of this crate made with `LazyLock::new` from a closure or a function; compute the value in a function with a claim of its own and pass it in
    = help: otherwise, if `pure_but_waits` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `builds_a_hash_map` is declared `pure` but calls `std::collections::HashMap::new`, which has no `#[warrant]` claim or table entry

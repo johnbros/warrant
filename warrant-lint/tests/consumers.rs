@@ -96,6 +96,7 @@ store (lib)
       effect added: db_write
       consumers:
         app (bin)
+          breaks: first_listed = effects(db_read)
           breaks: publish_price = idempotent, effects(db_read, fs)
           breaks: quote_and_log = effects(db_read, fs)
           propagated: quote_with_tax = effects(db_read, db_write)  # warn(warrant_unknown_callee)
@@ -216,6 +217,9 @@ fn consumers_of_a_voiding_change() {
         "error: `receipt::receipt_line` is declared `pure` but calls \
          `store::pricing::apply_discount`",
         "error: `sku_for` calls `store::legacy::sku`, which has effect `network`",
+        // Through a lazy static's initialiser (#85).
+        "error: `first_listed` implicitly forces `PRICE_LIST`, whose initialiser calls \
+         `store::pricing::quote`, which has effect `db_write`",
     ] {
         assert!(
             stderr.contains(reported),

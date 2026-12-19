@@ -1012,6 +1012,17 @@ mod tests {
             "std::process::Stdio::from",
             "std::process::Stdio::from_raw_fd",
             "std::process::Stdio::from_raw_handle",
+            // Forcing a lazy value (#85): checked through its initialiser
+            // where the lint sees it, unknown elsewhere, though the trait's
+            // entry would match `deref`.
+            "std::cell::LazyCell::deref",
+            "std::cell::LazyCell::deref_mut",
+            "std::cell::LazyCell::force",
+            "std::cell::LazyCell::force_mut",
+            "std::sync::LazyLock::deref",
+            "std::sync::LazyLock::deref_mut",
+            "std::sync::LazyLock::force",
+            "std::sync::LazyLock::force_mut",
         ];
         for (pattern, reason) in &config.withheld {
             assert!(!reason.is_empty(), "{pattern}");

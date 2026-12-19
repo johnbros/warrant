@@ -3,7 +3,7 @@ assumed: the snapshot files are what warrant-lint computes, from a run that pass
 implicit panics: none charged (`implicit_panics` unset): `pure`, or an effects bound without `may_panic`, rules out explicit panics only
 pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked
 
-110 claim items on 74 lines in 3 files: 85 proven, 25 not
+111 claim items on 75 lines in 3 files: 86 proven, 25 not
   silenced: 11
   silenced by configuration: 0 entries
   asserted, `assert(...)`: 2
@@ -11,7 +11,7 @@ pointer widths: `deterministic` covers machines of the checked target's width (`
   asserted by configuration: 1 entry
   conditional: 10
 by file:
-  app (bin): 41 claim items on 32 lines: 32 proven, 9 not
+  app (bin): 42 claim items on 33 lines: 33 proven, 9 not
   sim (lib): 24 claim items on 13 lines: 13 proven, 11 not
   store (lib): 45 claim items on 29 lines: 40 proven, 5 not
 
