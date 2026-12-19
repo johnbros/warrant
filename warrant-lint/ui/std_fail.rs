@@ -154,6 +154,17 @@ fn pure_but_locks(
     let _ = counter.load(std::sync::atomic::Ordering::Relaxed);
 }
 
+// A poisoned `Once` panics in `call_once` and `wait` (#81), and
+// `PoisonError::new` panics in a std built with `panic = "abort"`.
+// Forcing a `LazyLock` runs an initialiser the lint can't see: unknown.
+#[warrant(pure)]
+fn pure_but_waits(once: &std::sync::Once, lazy: &std::sync::LazyLock<u32>) -> u32 {
+    once.call_once(|| ());
+    once.wait();
+    let err = std::sync::PoisonError::new(1u32);
+    err.into_inner() + *std::sync::LazyLock::force(lazy)
+}
+
 // Still unknown: a hasher seeded from per-process randomness.
 #[warrant(pure)]
 fn builds_a_hash_map() -> std::collections::HashMap<u32, u32> {
@@ -372,6 +383,7 @@ fn every_other_argument(step: usize) -> Vec<String> {
 }
 
 fn main() {
+    let _ = pure_but_waits(&std::sync::Once::new(), &std::sync::LazyLock::new(|| 1));
     let _ = clamp_reversed(1, 0.5, 0.0);
     let _ = clamp_expressions(1, 2);
     let _ = swap_unchecked(1, 0, &mut [1, 2], &mut vec![1, 2]);

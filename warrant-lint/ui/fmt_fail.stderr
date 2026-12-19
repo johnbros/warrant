@@ -168,7 +168,7 @@ LL |     tags.to_string()
    = help: if `tags` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `threads` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::sync::Mutex<T> as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:88:5
+  --> $DIR/fmt_fail.rs:90:5
    |
 LL |     format!("{lock:?}")
    |     ^^^^^^^^^^^^^^^^^^^
@@ -180,7 +180,7 @@ LL |     format!("{lock:?}")
    = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `threads` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::sync::RwLock<T> as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:89:12
+  --> $DIR/fmt_fail.rs:91:12
    |
 LL |         + &format!("{rw:?}")
    |            ^^^^^^^^^^^^^^^^^
@@ -192,7 +192,7 @@ LL |         + &format!("{rw:?}")
    = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `threads` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::sync::OnceLock<T> as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:90:12
+  --> $DIR/fmt_fail.rs:92:12
    |
 LL |         + &format!("{once:?}")
    |            ^^^^^^^^^^^^^^^^^^^
@@ -204,7 +204,7 @@ LL |         + &format!("{once:?}")
    = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `threads` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::thread::ThreadId as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:91:12
+  --> $DIR/fmt_fail.rs:93:12
    |
 LL |         + &format!("{id:?}")
    |            ^^^^^^^^^^^^^^^^^
@@ -216,7 +216,7 @@ LL |         + &format!("{id:?}")
    = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `threads` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::thread::Thread as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:92:12
+  --> $DIR/fmt_fail.rs:94:12
    |
 LL |         + &format!("{thread:?}")
    |            ^^^^^^^^^^^^^^^^^^^^^
@@ -228,7 +228,7 @@ LL |         + &format!("{thread:?}")
    = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `threads` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::hash::DefaultHasher as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:93:12
+  --> $DIR/fmt_fail.rs:95:12
    |
 LL |         + &format!("{hasher:?}")
    |            ^^^^^^^^^^^^^^^^^^^^^
@@ -239,8 +239,32 @@ LL |         + &format!("{hasher:?}")
    = help: the built-in table leaves `std::hash::DefaultHasher::fmt` without `deterministic` on purpose: `finish` depends on the hasher's keys, fixed for `DefaultHasher::new` but random for one a `RandomState` built, and the type doesn't say which; hash with a hasher whose crate documents its output as stable (a project that only uses `DefaultHasher::new` may say so in its own `dylint.toml`)
    = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
+error: `threads` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::sync::BarrierWaitResult as std::fmt::Debug>::fmt`, which is not
+  --> $DIR/fmt_fail.rs:96:12
+   |
+LL |         + &format!("{leader:?}")
+   |            ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `std::sync::BarrierWaitResult` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::sync::BarrierWaitResult as std::fmt::Debug>::fmt` has `pure` from the table, under `std::sync::BarrierWaitResult::fmt`
+   = note: the claims on `std::sync::BarrierWaitResult::fmt` come from the built-in table: `"std::sync::BarrierWaitResult::fmt" = "pure"`
+   = note: `<std::sync::BarrierWaitResult as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
+   = help: the built-in table leaves `std::sync::BarrierWaitResult::fmt` without `deterministic` on purpose: what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)
+   = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: `threads` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::sync::OnceState as std::fmt::Debug>::fmt`, which is not
+  --> $DIR/fmt_fail.rs:97:12
+   |
+LL |         + &format!("{state:?}")
+   |            ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `std::sync::OnceState` is passed to `core::fmt::rt::Argument::new_debug`, whose claims hold for implementations of `std::fmt::Debug::fmt` that keep to the table's; `<std::sync::OnceState as std::fmt::Debug>::fmt` has `pure` from the table, under `std::sync::OnceState::fmt`
+   = note: the claims on `std::sync::OnceState::fmt` come from the built-in table: `"std::sync::OnceState::fmt" = "pure"`
+   = note: `<std::sync::OnceState as std::fmt::Debug>::fmt` is not declared `deterministic`, so it may give different results on different runs or machines
+   = help: the built-in table leaves `std::sync::OnceState::fmt` without `deterministic` on purpose: what it shows or does depends on other threads and on when the OS runs them; pass the value in, or read it where the order is fixed (after `join`)
+   = help: if `threads` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
 error: `build` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::any::TypeId as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:103:5
+  --> $DIR/fmt_fail.rs:107:5
    |
 LL |     format!("{ty:?}") + &format!("{at}") + &format!("{trace}")
    |     ^^^^^^^^^^^^^^^^^
@@ -252,7 +276,7 @@ LL |     format!("{ty:?}") + &format!("{at}") + &format!("{trace}")
    = help: if `build` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `build` is declared `deterministic` but calls `core::fmt::rt::Argument::new_display`, which may call `<std::panic::Location<'_> as std::fmt::Display>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:103:26
+  --> $DIR/fmt_fail.rs:107:26
    |
 LL |     format!("{ty:?}") + &format!("{at}") + &format!("{trace}")
    |                          ^^^^^^^^^^^^^^^
@@ -264,7 +288,7 @@ LL |     format!("{ty:?}") + &format!("{at}") + &format!("{trace}")
    = help: if `build` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `build` is declared `deterministic` but calls `core::fmt::rt::Argument::new_display`, which may call `<std::backtrace::Backtrace as std::fmt::Display>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:103:45
+  --> $DIR/fmt_fail.rs:107:45
    |
 LL |     format!("{ty:?}") + &format!("{at}") + &format!("{trace}")
    |                                             ^^^^^^^^^^^^^^^^^^
@@ -276,7 +300,7 @@ LL |     format!("{ty:?}") + &format!("{at}") + &format!("{trace}")
    = help: if `build` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::time::Instant as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:121:5
+  --> $DIR/fmt_fail.rs:125:5
    |
 LL |     format!("{now:?}")
    |     ^^^^^^^^^^^^^^^^^^
@@ -288,7 +312,7 @@ LL |     format!("{now:?}")
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::time::SystemTime as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:122:12
+  --> $DIR/fmt_fail.rs:126:12
    |
 LL |         + &format!("{wall:?}")
    |            ^^^^^^^^^^^^^^^^^^^
@@ -300,7 +324,7 @@ LL |         + &format!("{wall:?}")
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_display`, which may call `<std::io::Error as std::fmt::Display>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:123:12
+  --> $DIR/fmt_fail.rs:127:12
    |
 LL |         + &format!("{error}")
    |            ^^^^^^^^^^^^^^^^^^
@@ -312,7 +336,7 @@ LL |         + &format!("{error}")
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_display`, which may call `<std::process::ExitStatus as std::fmt::Display>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:124:12
+  --> $DIR/fmt_fail.rs:128:12
    |
 LL |         + &format!("{status}")
    |            ^^^^^^^^^^^^^^^^^^^
@@ -324,7 +348,7 @@ LL |         + &format!("{status}")
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_display`, which may call `<std::env::VarError as std::fmt::Display>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:125:12
+  --> $DIR/fmt_fail.rs:129:12
    |
 LL |         + &format!("{var}")
    |            ^^^^^^^^^^^^^^^^
@@ -336,7 +360,7 @@ LL |         + &format!("{var}")
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::process::Output as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:126:12
+  --> $DIR/fmt_fail.rs:130:12
    |
 LL |         + &format!("{output:?}")
    |            ^^^^^^^^^^^^^^^^^^^^^
@@ -348,7 +372,7 @@ LL |         + &format!("{output:?}")
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::fs::Metadata as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:127:12
+  --> $DIR/fmt_fail.rs:131:12
    |
 LL |         + &format!("{meta:?}")
    |            ^^^^^^^^^^^^^^^^^^^
@@ -360,7 +384,7 @@ LL |         + &format!("{meta:?}")
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::fs::Permissions as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:128:12
+  --> $DIR/fmt_fail.rs:132:12
    |
 LL |         + &format!("{perms:?}")
    |            ^^^^^^^^^^^^^^^^^^^^
@@ -372,7 +396,7 @@ LL |         + &format!("{perms:?}")
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::fs::FileType as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:129:12
+  --> $DIR/fmt_fail.rs:133:12
    |
 LL |         + &format!("{kind:?}")
    |            ^^^^^^^^^^^^^^^^^^^
@@ -384,7 +408,7 @@ LL |         + &format!("{kind:?}")
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::process::ExitCode as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:130:12
+  --> $DIR/fmt_fail.rs:134:12
    |
 LL |         + &format!("{code:?}")
    |            ^^^^^^^^^^^^^^^^^^^
@@ -396,7 +420,7 @@ LL |         + &format!("{code:?}")
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `platform` is declared `deterministic` but calls `std::process::ExitStatus::to_string`, which may call `<std::process::ExitStatus as std::fmt::Display>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:131:12
+  --> $DIR/fmt_fail.rs:135:12
    |
 LL |         + &status.to_string()
    |            ^^^^^^^^^^^^^^^^^^
@@ -408,7 +432,7 @@ LL |         + &status.to_string()
    = help: if `platform` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `paths` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::path::Path as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:137:5
+  --> $DIR/fmt_fail.rs:141:5
    |
 LL |     format!("{path:?}") + &format!("{}", path.display()) + &format!("{os:?}")
    |     ^^^^^^^^^^^^^^^^^^^
@@ -420,7 +444,7 @@ LL |     format!("{path:?}") + &format!("{}", path.display()) + &format!("{os:?}
    = help: if `paths` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `paths` is declared `deterministic` but calls `std::path::Path::display`, which is not
-  --> $DIR/fmt_fail.rs:137:42
+  --> $DIR/fmt_fail.rs:141:42
    |
 LL |     format!("{path:?}") + &format!("{}", path.display()) + &format!("{os:?}")
    |                                          ^^^^^^^^^^^^^^
@@ -432,7 +456,7 @@ LL |     format!("{path:?}") + &format!("{}", path.display()) + &format!("{os:?}
    = help: if `paths` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `paths` is declared `deterministic` but calls `core::fmt::rt::Argument::new_display`, which may call `<std::path::Display<'_> as std::fmt::Display>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:137:28
+  --> $DIR/fmt_fail.rs:141:28
    |
 LL |     format!("{path:?}") + &format!("{}", path.display()) + &format!("{os:?}")
    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -444,7 +468,7 @@ LL |     format!("{path:?}") + &format!("{}", path.display()) + &format!("{os:?}
    = help: if `paths` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
 error: `paths` is declared `deterministic` but calls `core::fmt::rt::Argument::new_debug`, which may call `<std::ffi::OsStr as std::fmt::Debug>::fmt`, which is not
-  --> $DIR/fmt_fail.rs:137:61
+  --> $DIR/fmt_fail.rs:141:61
    |
 LL |     format!("{path:?}") + &format!("{}", path.display()) + &format!("{os:?}")
    |                                                             ^^^^^^^^^^^^^^^^^
@@ -455,5 +479,5 @@ LL |     format!("{path:?}") + &format!("{}", path.display()) + &format!("{os:?}
    = help: the built-in table leaves `std::ffi::OsStr::fmt` without `deterministic` on purpose: paths use the operating system's syntax and encoding (separators, prefixes, `OsStr` bytes), which differ between platforms; keep paths out of results that must be deterministic, or work on `str`s with a separator the program fixes
    = help: if `paths` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-error: aborting due to 38 previous errors
+error: aborting due to 40 previous errors
 

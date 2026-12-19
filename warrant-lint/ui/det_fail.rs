@@ -153,6 +153,17 @@ fn sharing(shared: &Arc<u32>, cell: &Cell<u32>) -> usize {
     Arc::strong_count(shared) + cell.as_ptr() as usize
 }
 
+// Which thread a barrier made its leader, whether a `Once` has run and
+// whether a `LazyLock` was forced depend on other threads (#81).
+#[warrant(pure, deterministic)]
+fn rendezvous(
+    barrier: &std::sync::Barrier,
+    once: &std::sync::Once,
+    lazy: &std::sync::LazyLock<u32>,
+) -> bool {
+    barrier.wait().is_leader() && once.is_completed() && std::sync::LazyLock::get(lazy).is_some()
+}
+
 // Formatting an integer is `deterministic`, but `{:p}` prints an address
 // and `{:?}` on a path follows the OS's syntax, as do paths themselves, and
 // `size_of` is a fact about the target. The two `{:p}` are one diagnostic,
@@ -447,6 +458,11 @@ fn digests_an_address(value: &u32) -> u64 {
 
 fn main() {
     let _ = unit_interval(0.5);
+    let _ = rendezvous(
+        &std::sync::Barrier::new(1),
+        &std::sync::Once::new(),
+        &std::sync::LazyLock::new(|| 1),
+    );
     let _ = (clocked_digest(1), unclaimed_digest(1), stamps(Stamp(1)));
     let _ = digests_an_address(&1);
     let _ = (seeded(1), default_hasher(1), name_seed("a"));
