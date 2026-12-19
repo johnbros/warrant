@@ -65,6 +65,14 @@
 //! is their divisor (#74), in `[warrant_lint.divisor]`, with the divisors
 //! that make them panic: a call to one by a constant that is none of those
 //! can't panic, and is not charged ([`Divisor`]).
+//!
+//! And `std.toml` marks the entries whose only documented panic is ruled
+//! out by the shape of an argument (#83): in `[warrant_lint.index]`, those
+//! whose only panic is their index, the argument after `self`, past the end
+//! or off a char boundary, which an index of `0` never is ([`IndexPanic`]);
+//! in `[warrant_lint.range]`, those whose only panic is their range, the
+//! argument after `self`, with its bounds out of order (or also past the
+//! end), which a range with one bound (or none) never has ([`RangePanic`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -110,6 +118,40 @@ const WITHHELD: &str = "withheld";
 /// their divisor (#74): only `implicit_panics.toml` may set it.
 const DIVISOR: &str = "divisor";
 
+/// The key for the built-in table's entries whose only panic is their
+/// index (#83): only `std.toml` may set it.
+const INDEX: &str = "index";
+
+/// The key for the built-in table's entries whose only panic is their
+/// range (#83): only `std.toml` may set it.
+const RANGE: &str = "range";
+
+/// A value of one of the tables that mark entries by what makes them panic
+/// (`[warrant_lint.divisor]`, `index`, `range`), spelled as in the file.
+pub trait Mark: Copy + Sized + 'static {
+    /// Each value's spelling, in the order an error lists them.
+    const VALUES: &'static [(&'static str, Self)];
+
+    /// Reads a value.
+    fn parse(text: &str) -> Option<Self> {
+        Self::VALUES
+            .iter()
+            .find(|(spelling, _)| *spelling == text)
+            .map(|&(_, mark)| mark)
+    }
+
+    /// How the file spells it.
+    fn spelling(self) -> &'static str
+    where
+        Self: PartialEq,
+    {
+        Self::VALUES
+            .iter()
+            .find(|(_, mark)| *mark == self)
+            .map_or("", |(spelling, _)| spelling)
+    }
+}
+
 /// Which divisors make a call panic, for an entry of `implicit_panics.toml`
 /// whose only implicit panic is its divisor, the argument after `self`
 /// (#74): `[warrant_lint.divisor]` there, `"i64::div_euclid" = "zero or
@@ -125,15 +167,78 @@ pub enum Divisor {
     ZeroOrMinusOne,
 }
 
-impl Divisor {
-    /// Reads a value of `[warrant_lint.divisor]`.
-    pub fn parse(text: &str) -> Option<Divisor> {
-        match text {
-            "zero" => Some(Divisor::Zero),
-            "zero or -1" => Some(Divisor::ZeroOrMinusOne),
-            _ => None,
-        }
+impl Mark for Divisor {
+    const VALUES: &'static [(&'static str, Divisor)] = &[
+        ("zero", Divisor::Zero),
+        ("zero or -1", Divisor::ZeroOrMinusOne),
+    ];
+}
+
+/// Which indices make a call panic, for an entry of `std.toml` whose only
+/// documented panic is its index, the argument after `self` (#83):
+/// `[warrant_lint.index]` there, `"std::vec::Vec::insert" = "past the
+/// end"`. An index of `0` is neither, so a call whose index folds to `0`
+/// can't panic, and is not charged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexPanic {
+    /// `"past the end"`: greater than the length (`Vec::insert`).
+    PastEnd,
+    /// `"off a char boundary"`: inside a character's UTF-8 encoding
+    /// (`String::truncate`, which ignores an index past the end).
+    OffCharBoundary,
+    /// `"past the end or off a char boundary"` (`String::insert`).
+    PastEndOrOffCharBoundary,
+}
+
+impl Mark for IndexPanic {
+    const VALUES: &'static [(&'static str, IndexPanic)] = &[
+        ("past the end", IndexPanic::PastEnd),
+        ("off a char boundary", IndexPanic::OffCharBoundary),
+        (
+            "past the end or off a char boundary",
+            IndexPanic::PastEndOrOffCharBoundary,
+        ),
+    ];
+}
+
+/// Which ranges make a call panic, for an entry of `std.toml` whose only
+/// documented panic is its range, the argument after `self` (#83):
+/// `[warrant_lint.range]` there, `"std::collections::BTreeMap::range" =
+/// "out of order"`. Which ranges can't panic follows: with bounds that can
+/// only be out of order, a range with one bound or none (`a..`, `..b`,
+/// `..=b`, `..`); with bounds that can also be past the end, only `..`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangePanic {
+    /// `"out of order"`: the start after the end, or both excluded and
+    /// equal (`BTreeMap::range`).
+    OutOfOrder,
+    /// `"out of order or past the end"` (`Vec::drain`).
+    OutOfOrderOrPastEnd,
+    /// `"out of order, past the end or off a char boundary"`
+    /// (`String::drain`).
+    OutOfOrderPastEndOrOffCharBoundary,
+}
+
+impl RangePanic {
+    /// Whether a range with one bound (`a..`, `..b`, `..=b`) can't panic:
+    /// it has no pair of bounds to be out of order, and nothing else panics.
+    pub fn one_bound_accepted(self) -> bool {
+        self == RangePanic::OutOfOrder
     }
+}
+
+impl Mark for RangePanic {
+    const VALUES: &'static [(&'static str, RangePanic)] = &[
+        ("out of order", RangePanic::OutOfOrder),
+        (
+            "out of order or past the end",
+            RangePanic::OutOfOrderOrPastEnd,
+        ),
+        (
+            "out of order, past the end or off a char boundary",
+            RangePanic::OutOfOrderPastEndOrOffCharBoundary,
+        ),
+    ];
 }
 
 /// Where a table entry came from.
@@ -186,6 +291,12 @@ pub struct Config {
     /// their divisor, by exact key, with the divisors that make them panic
     /// (#74). Only looked up.
     pub divisors: BTreeMap<String, Divisor>,
+    /// The entries of `std.toml` whose only documented panic is their
+    /// index, by exact key, with what makes it panic (#83). Only looked up.
+    pub indices: BTreeMap<String, IndexPanic>,
+    /// The entries of `std.toml` whose only documented panic is their
+    /// range, by exact key, with what makes it panic (#83). Only looked up.
+    pub ranges: BTreeMap<String, RangePanic>,
     pub errors: Vec<String>,
 }
 
@@ -236,7 +347,7 @@ impl Config {
         };
         for key in section.keys().filter(|key| {
             ![CLAIMS, DEFAULT, IMPLICIT, SNAPSHOT, WIDTHS].contains(&key.as_str())
-                && !(key.as_str() == WITHHELD && origin == Origin::Builtin)
+                && !([WITHHELD, INDEX, RANGE].contains(&key.as_str()) && origin == Origin::Builtin)
                 && !(key.as_str() == DIVISOR && origin == Origin::ImplicitPanics)
         }) {
             self.errors.push(format!(
@@ -264,7 +375,15 @@ impl Config {
         if origin == Origin::ImplicitPanics
             && let Some(divisors) = section.get(DIVISOR)
         {
-            self.add_divisors(divisors);
+            self.divisors = self.marks(DIVISOR, divisors, origin);
+        }
+        if origin == Origin::Builtin {
+            if let Some(indices) = section.get(INDEX) {
+                self.indices = self.marks(INDEX, indices, origin);
+            }
+            if let Some(ranges) = section.get(RANGE) {
+                self.ranges = self.marks(RANGE, ranges, origin);
+            }
         }
         let Some(claims) = section.get(CLAIMS) else {
             return;
@@ -446,29 +565,46 @@ impl Config {
         }
     }
 
-    /// Reads `[warrant_lint.divisor]` in the implicit table: `"key" = "zero"`
-    /// or `"zero or -1"`, for each entry whose only implicit panic is its
-    /// divisor (#74).
-    fn add_divisors(&mut self, divisors: &toml::Value) {
-        let origin = Origin::ImplicitPanics;
-        let Some(divisors) = divisors.as_table() else {
-            self.errors.push(format!(
-                "in {origin}, `{SECTION}.{DIVISOR}` must be a table of \"path\" = \"zero\" or \
-                 \"zero or -1\""
-            ));
-            return;
+    /// Reads `[warrant_lint.<name>]` in a table shipped with the lint,
+    /// which marks entries by what makes them panic: `"key" = "<value>"`,
+    /// one of `M`'s values (`[warrant_lint.divisor]`, #74; `index` and
+    /// `range`, #83).
+    fn marks<M: Mark>(
+        &mut self,
+        name: &str,
+        marks: &toml::Value,
+        origin: Origin,
+    ) -> BTreeMap<String, M> {
+        let spellings: Vec<String> = M::VALUES
+            .iter()
+            .map(|(spelling, _)| format!("\"{spelling}\""))
+            .collect();
+        let (last, rest) = spellings.split_last().expect("a value");
+        let one_of = |quote: &str| {
+            let rest: Vec<String> = rest.iter().map(|s| format!("{quote}{s}{quote}")).collect();
+            format!("{} or {quote}{last}{quote}", rest.join(", "))
         };
-        for (key, value) in divisors {
-            match value.as_str().and_then(Divisor::parse) {
-                Some(divisor) => {
-                    self.divisors.insert(key.clone(), divisor);
+        let mut read = BTreeMap::new();
+        let Some(marks) = marks.as_table() else {
+            self.errors.push(format!(
+                "in {origin}, `{SECTION}.{name}` must be a table of \"path\" = {}",
+                one_of("")
+            ));
+            return read;
+        };
+        for (key, value) in marks {
+            match value.as_str().and_then(M::parse) {
+                Some(mark) => {
+                    read.insert(key.clone(), mark);
                 }
                 None => self.errors.push(format!(
-                    "in {origin}, `[{SECTION}.{DIVISOR}]` entry `\"{key}\"` must be `\"zero\"` or \
-                     `\"zero or -1\"`; found `{value}`"
+                    "in {origin}, `[{SECTION}.{name}]` entry `\"{key}\"` must be {}; found \
+                     `{value}`",
+                    one_of("`")
                 )),
             }
         }
+        read
     }
 
     /// The built-in table's reason for withholding something from `key`, a
@@ -1088,6 +1224,120 @@ mod tests {
                 "in the built-in table's implicit panics (`implicit_panics` in `dylint.toml`), \
                  `[warrant_lint.divisor]` entry `\"i32::div\"` must be `\"zero\"` or `\"zero or \
                  -1\"`; found `\"nonzero\"`"
+            ]
+        );
+    }
+
+    /// `[warrant_lint.index]` and `[warrant_lint.range]` mark exactly the
+    /// built-in entries whose only documented panic an index of `0`, or a
+    /// range with one bound or none, rules out (#83), each read against the
+    /// pinned nightly's std. Spelled out here, so a key added to or dropped
+    /// from `std.toml` fails the test; and only `std.toml` may set them.
+    #[test]
+    fn index_and_range_entries_are_the_families() {
+        let mut builtin = Config::default();
+        builtin.add_builtin();
+        assert_eq!(builtin.errors, Vec::<String>::new());
+        let past_end = IndexPanic::PastEnd;
+        let both = IndexPanic::PastEndOrOffCharBoundary;
+        let expected: BTreeMap<String, IndexPanic> = [
+            ("slice::rotate_left", past_end),
+            ("slice::rotate_right", past_end),
+            ("slice::split_at", past_end),
+            ("slice::split_at_mut", past_end),
+            ("std::collections::VecDeque::insert", past_end),
+            ("std::collections::VecDeque::rotate_left", past_end),
+            ("std::collections::VecDeque::rotate_right", past_end),
+            ("std::collections::VecDeque::split_off", past_end),
+            ("std::vec::Vec::insert", past_end),
+            ("std::vec::Vec::split_off", past_end),
+            ("std::string::String::insert", both),
+            ("std::string::String::insert_str", both),
+            ("std::string::String::split_off", both),
+            ("std::string::String::truncate", IndexPanic::OffCharBoundary),
+            ("str::split_at", both),
+            ("str::split_at_mut", both),
+        ]
+        .into_iter()
+        .map(|(key, mark)| (key.to_owned(), mark))
+        .collect();
+        assert_eq!(builtin.indices, expected);
+        let order = RangePanic::OutOfOrder;
+        let past_end = RangePanic::OutOfOrderOrPastEnd;
+        let chars = RangePanic::OutOfOrderPastEndOrOffCharBoundary;
+        let expected: BTreeMap<String, RangePanic> = [
+            ("std::collections::BTreeMap::range", order),
+            ("std::collections::BTreeMap::range_mut", order),
+            ("std::collections::BTreeSet::range", order),
+            ("std::collections::VecDeque::drain", past_end),
+            ("std::collections::VecDeque::range", past_end),
+            ("std::vec::Vec::drain", past_end),
+            ("std::vec::Vec::extend_from_within", past_end),
+            ("std::vec::Vec::splice", past_end),
+            ("std::string::String::drain", chars),
+            ("std::string::String::replace_range", chars),
+        ]
+        .into_iter()
+        .map(|(key, mark)| (key.to_owned(), mark))
+        .collect();
+        assert_eq!(builtin.ranges, expected);
+        // Each is an exact entry of the table, whose only effect is
+        // `may_panic`, so taking it leaves `pure, deterministic`.
+        for key in builtin.indices.keys().chain(builtin.ranges.keys()) {
+            let entry = builtin.table.lookup(key).expect("listed in the claims");
+            assert_eq!(entry.pattern.as_str(), key);
+            assert_eq!(
+                entry.claims.to_string(),
+                "deterministic, effects(may_panic)",
+                "{key}"
+            );
+        }
+        // An index of `0` does not help these: they panic on an empty one.
+        for key in [
+            "std::vec::Vec::remove",
+            "std::vec::Vec::swap_remove",
+            "std::string::String::remove",
+        ] {
+            assert!(builtin.table.lookup(key).is_some(), "{key}");
+            assert!(!builtin.indices.contains_key(key), "{key}");
+        }
+
+        // Only the built-in table may say it.
+        let mut config = Config::default();
+        config.add_section(
+            &section(
+                "[warrant_lint.index]\n\"my::insert\" = \"past the end\"\n\
+                 [warrant_lint.range]\n\"my::range\" = \"out of order\"",
+            ),
+            Origin::DylintToml,
+        );
+        assert_eq!(
+            config.errors,
+            [
+                "in `dylint.toml`, `[warrant_lint]` has an unknown key `index`; expected `claims`, \
+                 `default`, `implicit_panics`, `pointer_widths` or `snapshot`",
+                "in `dylint.toml`, `[warrant_lint]` has an unknown key `range`; expected `claims`, \
+                 `default`, `implicit_panics`, `pointer_widths` or `snapshot`",
+            ]
+        );
+        assert!(config.indices.is_empty() && config.ranges.is_empty());
+        let mut config = Config::default();
+        config.add_section(
+            &section(
+                "[warrant_lint.index]\n\"my::insert\" = \"zero\"\n\
+                 [warrant_lint]\nrange = 3",
+            ),
+            Origin::Builtin,
+        );
+        assert_eq!(
+            config.errors,
+            [
+                "in the built-in table, `[warrant_lint.index]` entry `\"my::insert\"` must be \
+                 `\"past the end\"`, `\"off a char boundary\"` or `\"past the end or off a char \
+                 boundary\"`; found `\"zero\"`",
+                "in the built-in table, `warrant_lint.range` must be a table of \"path\" = \"out \
+                 of order\", \"out of order or past the end\" or \"out of order, past the end or \
+                 off a char boundary\"",
             ]
         );
     }

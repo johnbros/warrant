@@ -50,7 +50,8 @@ Don't start later milestones without being asked.
   `implicit_*.rs`, `det_width_*.rs` and `consts_pass.rs` run with the
   `*.dylint.toml` next to
   them, through `ui_with_config`. Grouped by topic: plain calls (`pass`/`fail`), the
-  standard library's claims table (`std_*`), traits and impl conformance
+  standard library's claims table (`std_*`; calls whose only panic an
+  index of `0` or a range with one bound rules out in `std_shape_*`, #83), traits and impl conformance
   (`traits_*`; traits whose claims come from the table in
   `traits_table_*`), indirect calls, closures, macros, FFI and `async`
   (`calls_*`), callbacks: functions passed to and called by functions with
