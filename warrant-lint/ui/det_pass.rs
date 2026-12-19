@@ -570,10 +570,10 @@ fn copied(dst: &mut [u8; 4], src: &[u8; 4], names: &mut [String; 2], from: &[Str
 // the width of the target being checked, so no cast is checked for one
 // whose result depends on the width.
 #[warrant(pure, deterministic)]
-fn width_casts(hash: u64, len: usize, delta: isize) -> (usize, u32, isize, usize) {
+fn width_casts(hash: u64, len: usize, delta: isize) -> (usize, usize, isize, usize) {
     (
         hash as usize % len,
-        len as u32,
+        hash as usize,
         len as isize,
         delta as usize,
     )
