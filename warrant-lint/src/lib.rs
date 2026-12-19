@@ -6567,10 +6567,11 @@ fn check_deterministic(
 }
 
 /// Reports `expr`, an `as` cast of `inner`, made where `deterministic` is
-/// checked, if its result can differ between the pointer widths `widths`
-/// lists (#72; the rule is `warrant_core::widths`): to `usize` or `isize`
-/// from a type that does not fit it at the narrowest width, from them (or
-/// an address) to a type narrower than the widest, and between them. A
+/// checked, if it can give a value that exists at every pointer width
+/// `widths` lists a different result at two of them (#72; the rule is
+/// `warrant_core::widths`): to `usize` or `isize` from a type that does not
+/// fit it at the narrowest width, and between them. A cast from them to a
+/// fixed-width type is defined on the value, and is not reported (#80). A
 /// cast of a constant that fits the target type at every width is not
 /// reported. Code evaluated at compile time (an inline `const { }` block,
 /// an array length) is not a function body, and is not read (#24). Where
@@ -6614,13 +6615,20 @@ fn check_cast<'tcx>(
     };
     let to_name = to.name();
     let how = &differs.how;
+    // Over several lines, longer than a snippet, or from a macro: the
+    // types instead, so that it still reads as the same finding (#80).
     let does = match snippet(expr.span) {
         Some(text) => format!("casts `{text}`, which {how}"),
-        None => format!("casts to `{to_name}` with `as`, which {how}"),
+        None => format!(
+            "casts {} to `{to_name}` with `as`, which {how}",
+            from.name()
+        ),
     };
-    let operand = snippet(inner.span)
-        .map_or_else(|| "..".to_owned(), |text| without_parens(&text).to_owned());
-    let try_from = format!("`{to_name}::try_from({operand})`");
+    let operand = snippet(inner.span).map(|text| without_parens(&text).to_owned());
+    let try_from = match &operand {
+        Some(operand) => format!("`{to_name}::try_from({operand})`"),
+        None => format!("`{to_name}::try_from`"),
+    };
     // Whether the value is cut to the narrowest width, rather than read
     // with the other sign.
     let truncated = match from {
@@ -6630,13 +6638,14 @@ fn check_cast<'tcx>(
         widths::Source::Char => 21 > differs.narrow,
         _ => false,
     };
-    let help = match (from, differs.into_size) {
-        (widths::Source::Float(bits), _) => format!(
+    let help = match from {
+        widths::Source::Float(bits) => format!(
             "cast to a fixed-width integer first, which saturates at the same bounds on every \
-             target (`{operand} as {}{bits}`), then convert that with `{to_name}::try_from`",
+             target (`{} as {}{bits}`), then convert that with `{to_name}::try_from`",
+            operand.as_deref().unwrap_or(".."),
             if to.signed { 'i' } else { 'u' }
         ),
-        (_, true) if truncated => {
+        _ if truncated => {
             // Under `implicit_panics`, `%` by a value not known to be
             // non-zero is charged `may_panic`: lead with the remainder
             // that is not (#79).
@@ -6659,27 +6668,16 @@ fn check_cast<'tcx>(
                  fixed-width type"
             )
         }
-        (_, true) => format!(
+        _ => format!(
             "convert it with {try_from}, which returns an error where the value does not fit \
              instead of changing its sign on some widths; or keep it in a fixed-width type"
         ),
-        (_, false) => {
-            let signed = matches!(from, widths::Source::Int(widths::Int { signed: true, .. }));
-            format!(
-                "convert it with {try_from}, which returns an error where the value does not \
-                 fit instead of keeping its low bits on wider targets; or widen it first to a \
-                 type of {wide} bits or more (`{operand} as {}{wide}`), which holds it at every \
-                 width listed",
-                if signed { 'i' } else { 'u' },
-                wide = differs.wide
-            )
-        }
     };
     let mut context = inherited_context(cx, site);
     context.notes.push(format!(
         "`pointer_widths = {widths}` in `dylint.toml` says `deterministic` code gives the same \
          results on {} targets, and `usize` and `isize` are as wide as a pointer, so a cast to \
-         or from them can depend on the target",
+         them can depend on the target",
         widths.phrase()
     ));
     let headline_kind = Headline::Breaks(Property::Deterministic);

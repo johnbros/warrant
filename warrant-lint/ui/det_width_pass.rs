@@ -2,9 +2,9 @@
 // targets (#72): run with `det_width_pass.dylint.toml`, which lists both.
 // Casts that keep every value at both widths, casts of constants and of
 // values reduced to fit, the conversions that fail instead of truncating
-// (`try_from`), those that can't fail (`from`), and casts in code the
-// compiler evaluates or that `deterministic` does not check. The lint is
-// silent.
+// (`try_from`), those that can't fail (`from`), casts out of `usize` and
+// `isize` to fixed-width types, and casts in code the compiler evaluates or
+// that `deterministic` does not check. The lint is silent.
 
 use warrant_macros::warrant;
 
@@ -27,6 +27,28 @@ fn lossless(a: u32, b: u16, c: i32, d: bool, e: char, len: usize, delta: isize) 
 
 const LIMIT: u64 = 1_000;
 const N: usize = 7;
+
+// From `usize`, `isize` or an address to a fixed-width type narrower than
+// 64 bits (#80). An `as` cast between integers is defined on the value
+// alone: the value modulo 2^N, read in two's complement, a signed source
+// sign-extended. So `len as u32` keeps the same 32 bits at both widths for
+// any `len` both widths can hold; the machines can only disagree if `len`
+// does, which started upstream, at a cast into `usize` (reported there) or
+// in what is not checked (`usize::MAX`, `size_of`, overflow). An address
+// is cast as the `usize` of its value. `(len % 256) as u8` and `len as u8`
+// are the same function, and neither is reported.
+#[warrant(pure, deterministic)]
+fn narrowed(len: usize, offset: isize, at: &u8) -> (u32, u8, i16, u32, u32, i32) {
+    let address = at as *const u8;
+    (
+        len as u32,
+        len as u8,
+        offset as i16,
+        offset as u32,
+        address as u32,
+        len.wrapping_mul(31) as i32,
+    )
+}
 
 // Constants that fit 32 bits, by value, however they are written.
 #[warrant(pure, deterministic)]
@@ -106,6 +128,7 @@ fn compile_time() -> usize {
 
 fn main() {
     let _ = lossless(1, 2, 3, true, 'x', 4, 5);
+    let _ = narrowed(1, 2, &7);
     let _ = constants();
     let _ = reduced(1, 2, 3);
     let _ = converted(1, 2, 3);
