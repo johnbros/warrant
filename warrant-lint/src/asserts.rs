@@ -36,8 +36,10 @@
 //! (`unconditional_panic`), and is charged.
 //!
 //! The same folding decides the divisor of a call whose only implicit
-//! panic is its divisor (#74; [`constant_divisor`]): `x.div_euclid(CELL)`
-//! can't panic for the reason `x / CELL` can't.
+//! panic is its divisor (#74; [`constant_argument`]): `x.div_euclid(CELL)`
+//! can't panic for the reason `x / CELL` can't. And the index of a call
+//! whose only panic is its index past the end (#83): `v.insert(0, x)`
+//! can't panic, as no length is below `0`.
 //!
 //! Constants, statics, array lengths, repeat counts, const generic
 //! arguments, enum discriminants and inline `const { }` blocks are evaluated
@@ -125,16 +127,16 @@ fn with_mir<'tcx, R>(
     Some(f(&elaborated.borrow()))
 }
 
-/// A divisor [`constant_divisor`] folded: its bits, truncated to its
-/// integer type, and that type's size in bits and signedness.
+/// An integer argument [`constant_argument`] folded: its bits, truncated
+/// to its integer type, and that type's size in bits and signedness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ConstDivisor {
+pub struct ConstArg {
     bits: u128,
     size: u64,
     signed: bool,
 }
 
-impl ConstDivisor {
+impl ConstArg {
     pub fn is_zero(self) -> bool {
         self.bits == 0
     }
@@ -154,20 +156,21 @@ impl ConstDivisor {
     }
 }
 
-/// The divisor passed to the call of `callee` at `span` in the body of
-/// `def` (a function, closure or coroutine), the argument at `index`, if it
-/// folds to a constant with what [`Fold`] knows: a literal, a `const` item,
-/// a local assigned once from them, through the operators between them; a
-/// `#[repr(transparent)]` wrapper of one integer (`Wrapping(3)`,
-/// `Saturating(N)`) gives the integer. `None` if it does not, if no such
-/// call is in the MIR, or if more than one is and they differ (#74).
-pub fn constant_divisor(
+/// The integer argument at `index` of the call of `callee` at `span` in
+/// the body of `def` (a function, closure or coroutine), a divisor (#74)
+/// or an index (#83), if it folds to a constant with what [`Fold`] knows: a
+/// literal, a `const` item, a local assigned once from them, through the
+/// operators between them; a `#[repr(transparent)]` wrapper of one integer
+/// (`Wrapping(3)`, `Saturating(N)`) gives the integer. `None` if it does
+/// not, if no such call is in the MIR, or if more than one is and they
+/// differ.
+pub fn constant_argument(
     tcx: TyCtxt<'_>,
     def: LocalDefId,
     span: Span,
     callee: DefId,
     index: usize,
-) -> Option<ConstDivisor> {
+) -> Option<ConstArg> {
     with_mir(tcx, def, |body| {
         if body.tainted_by_errors.is_some() {
             return None;
@@ -191,11 +194,11 @@ pub fn constant_divisor(
             if called != callee {
                 continue;
             }
-            let divisor = fold.divisor(&args.get(index)?.node)?;
-            if found.is_some_and(|other| other != divisor) {
+            let constant = fold.int_argument(&args.get(index)?.node)?;
+            if found.is_some_and(|other| other != constant) {
                 return None;
             }
-            found = Some(divisor);
+            found = Some(constant);
         }
         found
     })
@@ -371,21 +374,21 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
         Some((size.bits(), signed))
     }
 
-    /// `operand`, a divisor, if it folds to a constant integer, or to a
-    /// `#[repr(transparent)]` struct of one (`Wrapping(3)`), built here or
-    /// a constant.
-    fn divisor(&self, operand: &Operand<'tcx>) -> Option<ConstDivisor> {
+    /// `operand`, a call's argument, if it folds to a constant integer, or
+    /// to a `#[repr(transparent)]` struct of one (`Wrapping(3)`), built
+    /// here or a constant.
+    fn int_argument(&self, operand: &Operand<'tcx>) -> Option<ConstArg> {
         let ty = operand.ty(&self.body.local_decls, self.tcx);
         if let Some((size, signed)) = self.int(ty) {
             let Val::Int(bits) = self.operand(operand, 0)? else {
                 return None;
             };
-            return Some(ConstDivisor { bits, size, signed });
+            return Some(ConstArg { bits, size, signed });
         }
         let inner = transparent_int(self.tcx, ty)?;
         let (size, signed) = self.int(inner)?;
         let bits = self.wrapped(operand, 0)?;
-        Some(ConstDivisor {
+        Some(ConstArg {
             bits: truncate(bits, size),
             size,
             signed,

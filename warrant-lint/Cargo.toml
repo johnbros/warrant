@@ -29,6 +29,14 @@ name = "std_fail"
 path = "ui/std_fail.rs"
 
 [[example]]
+name = "std_shape_pass"
+path = "ui/std_shape_pass.rs"
+
+[[example]]
+name = "std_shape_fail"
+path = "ui/std_shape_fail.rs"
+
+[[example]]
 name = "drop_pass"
 path = "ui/drop_pass.rs"
 

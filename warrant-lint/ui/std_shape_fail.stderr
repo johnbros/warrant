@@ -1,0 +1,107 @@
+error: `insert_second` is declared `pure` but calls `std::vec::Vec::insert`, which has effect `may_panic`
+  --> $DIR/std_shape_fail.rs:17:5
+   |
+LL |     v.insert(1, x);
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `std::vec::Vec::insert` panics only if its index is past the end, so an index of `0` is accepted (a literal, a `const` item, or a local assigned once from them); this index is the constant `1`
+   = note: the claims on `std::vec::Vec::insert` come from the built-in table: `"std::vec::Vec::insert" = "deterministic, effects(may_panic)"`
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `insert_at` is declared `pure` but calls `std::collections::VecDeque::insert`, which has effect `may_panic`
+  --> $DIR/std_shape_fail.rs:22:5
+   |
+LL |     v.insert(i, x);
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `std::collections::VecDeque::insert` panics only if its index is past the end, so an index of `0` is accepted (a literal, a `const` item, or a local assigned once from them); this index was not recognised as constant
+   = note: the claims on `std::collections::VecDeque::insert` come from the built-in table: `"std::collections::VecDeque::insert" = "deterministic, effects(may_panic)"`
+
+error: `split_after_one` is declared `pure` but calls `str::split_at`, which has effect `may_panic`
+  --> $DIR/std_shape_fail.rs:27:5
+   |
+LL |     s.split_at(ONE)
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `str::split_at` panics only if its index is past the end or off a char boundary, so an index of `0` is accepted (a literal, a `const` item, or a local assigned once from them); this index is the constant `1`
+   = note: the claims on `str::split_at` come from the built-in table: `"str::split_at" = "deterministic, effects(may_panic)"`
+
+error: `split_reassigned` is declared `pure` but calls `slice::split_at`, which has effect `may_panic`
+  --> $DIR/std_shape_fail.rs:36:5
+   |
+LL |     xs.split_at(mid).1.len()
+   |     ^^^^^^^^^^^^^^^^
+   |
+   = note: `slice::split_at` panics only if its index is past the end, so an index of `0` is accepted (a literal, a `const` item, or a local assigned once from them); this index was not recognised as constant
+   = note: the claims on `slice::split_at` come from the built-in table: `"slice::split_at" = "deterministic, effects(may_panic)"`
+   = help: use `split_at_checked`, which returns `None` instead of panicking
+
+error: `between_inclusive` is declared `pure` but calls `std::collections::BTreeMap::range`, which has effect `may_panic`
+  --> $DIR/std_shape_fail.rs:43:5
+   |
+LL |     m.range(a..=b).count()
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `std::collections::BTreeMap::range` panics only if its range's bounds are out of order, so a range with one bound or none is accepted (`a..`, `..b`, `..=b` or `..`); this range is a `std::ops::RangeInclusive<u64>`
+   = note: the claims on `std::collections::BTreeMap::range` come from the built-in table: `"std::collections::BTreeMap::range" = "deterministic, effects(may_panic)"`
+   = help: a range with one bound can't panic: for the keys from `a` to `b`, write `range(a..)` and stop with `take_while`, which keeps the ordered lookup
+
+error: `between` is declared `pure` but calls `std::collections::BTreeMap::range`, which has effect `may_panic`
+  --> $DIR/std_shape_fail.rs:48:5
+   |
+LL |     m.range(a..b).count()
+   |     ^^^^^^^^^^^^^
+   |
+   = note: `std::collections::BTreeMap::range` panics only if its range's bounds are out of order, so a range with one bound or none is accepted (`a..`, `..b`, `..=b` or `..`); this range is a `std::ops::Range<u64>`
+   = note: the claims on `std::collections::BTreeMap::range` come from the built-in table: `"std::collections::BTreeMap::range" = "deterministic, effects(may_panic)"`
+   = help: a range with one bound can't panic: for the keys from `a` to `b`, write `range(a..)` and stop with `take_while`, which keeps the ordered lookup
+
+error: `bounds` is declared `pure` but calls `std::collections::BTreeMap::range`, which has effect `may_panic`
+  --> $DIR/std_shape_fail.rs:53:5
+   |
+LL |     m.range((Bound::Excluded(a), Bound::Unbounded)).count()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `std::collections::BTreeMap::range` panics only if its range's bounds are out of order, so a range with one bound or none is accepted (`a..`, `..b`, `..=b` or `..`); this range is a `(std::ops::Bound<u64>, std::ops::Bound<u64>)`
+   = note: the claims on `std::collections::BTreeMap::range` come from the built-in table: `"std::collections::BTreeMap::range" = "deterministic, effects(may_panic)"`
+   = help: a range with one bound can't panic: for the keys from `a` to `b`, write `range(a..)` and stop with `take_while`, which keeps the ordered lookup
+
+error: `guarded` is declared `pure` but calls `std::collections::BTreeMap::range`, which has effect `may_panic`
+  --> $DIR/std_shape_fail.rs:63:5
+   |
+LL |     m.range(a..=b).map(|(_, v)| *v).sum()
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `std::collections::BTreeMap::range` panics only if its range's bounds are out of order, so a range with one bound or none is accepted (`a..`, `..b`, `..=b` or `..`); this range is a `std::ops::RangeInclusive<u64>`
+   = note: the claims on `std::collections::BTreeMap::range` come from the built-in table: `"std::collections::BTreeMap::range" = "deterministic, effects(may_panic)"`
+   = help: a range with one bound can't panic: for the keys from `a` to `b`, write `range(a..)` and stop with `take_while`, which keeps the ordered lookup
+
+error: `drain_from` is declared `pure` but calls `std::vec::Vec::drain`, which has effect `may_panic`
+  --> $DIR/std_shape_fail.rs:69:5
+   |
+LL |     v.drain(a..).count() + d.range(..a).count() + s.drain(..=a).count()
+   |     ^^^^^^^^^^^^
+   |
+   = note: `std::vec::Vec::drain` panics only if its range's bounds are out of order or past the end, so `..`, the whole range, is accepted; this range is a `std::ops::RangeFrom<usize>`
+   = note: the claims on `std::vec::Vec::drain` come from the built-in table: `"std::vec::Vec::drain" = "deterministic, effects(may_panic)"`
+
+error: `drain_from` is declared `pure` but calls `std::collections::VecDeque::range`, which has effect `may_panic`
+  --> $DIR/std_shape_fail.rs:69:28
+   |
+LL |     v.drain(a..).count() + d.range(..a).count() + s.drain(..=a).count()
+   |                            ^^^^^^^^^^^^
+   |
+   = note: `std::collections::VecDeque::range` panics only if its range's bounds are out of order or past the end, so `..`, the whole range, is accepted; this range is a `std::ops::RangeTo<usize>`
+   = note: the claims on `std::collections::VecDeque::range` come from the built-in table: `"std::collections::VecDeque::range" = "deterministic, effects(may_panic)"`
+
+error: `drain_from` is declared `pure` but calls `std::string::String::drain`, which has effect `may_panic`
+  --> $DIR/std_shape_fail.rs:69:51
+   |
+LL |     v.drain(a..).count() + d.range(..a).count() + s.drain(..=a).count()
+   |                                                   ^^^^^^^^^^^^^
+   |
+   = note: `std::string::String::drain` panics only if its range's bounds are out of order, past the end or off a char boundary, so `..`, the whole range, is accepted; this range is a `std::ops::RangeToInclusive<usize>`
+   = note: the claims on `std::string::String::drain` come from the built-in table: `"std::string::String::drain" = "deterministic, effects(may_panic)"`
+
+error: aborting due to 11 previous errors
+

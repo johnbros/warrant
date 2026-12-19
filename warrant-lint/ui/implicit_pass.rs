@@ -166,6 +166,14 @@ fn counts(items: &[char]) -> usize {
         .unwrap_or_default()
 }
 
+// The built-in table's calls whose only panic an index of `0` or a range
+// with one bound rules out (#83) are accepted under the setting too.
+#[warrant(pure, deterministic)]
+fn shapes(v: &mut Vec<u64>, m: &BTreeMap<u64, u32>, a: u64) -> usize {
+    v.insert(0, a);
+    m.range(a..).count()
+}
+
 // A function that declares `may_panic` may call them all.
 #[warrant(deterministic, effects(may_panic))]
 fn may_panic(x: u64, v: &[u64], i: usize) -> u64 {
