@@ -28,12 +28,15 @@
 //! condition rustc's constant folding would remove later is still there. So
 //! the condition is folded here, with what is known in the body without
 //! any flow analysis ([`Fold`]): constants, locals assigned once from them,
-//! and the shapes #32 accepts as indices of an array (`i % N`, `i & M`). An
-//! assert that can't fail is left out: a constant index below an array's
-//! length, a constant non-zero divisor (and, for a signed one, not `-1`), a
-//! constant shift below the width, arithmetic on constants that does not
-//! overflow. One that always fails is a compile error already
-//! (`unconditional_panic`), and is charged.
+//! and the values an operand may hold as far as its expression shows
+//! (#82): the shapes #32 accepts as indices of an array (`i % N`, `i & M`),
+//! `>>` by a constant, casts that keep every value, `clamp`, and the
+//! operators between them. An assert that can't fail is left out: a
+//! constant index below an array's length, a constant non-zero divisor
+//! (and, for a signed one, not `-1`), a constant shift below the width,
+//! arithmetic whose operands' ranges keep the result in its type. One that
+//! always fails is a compile error already (`unconditional_panic`), and is
+//! charged.
 //!
 //! The same folding decides the divisor of a call whose only implicit
 //! panic is its divisor (#74; [`constant_divisor`]): `x.div_euclid(CELL)`
@@ -44,6 +47,8 @@
 //! at compile time, where a failing check is a compile error, not a panic:
 //! they are not function bodies, and are never read here (#24).
 
+use std::cell::RefCell;
+
 use rustc_hir::HirId;
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_middle::mir::{
@@ -51,7 +56,7 @@ use rustc_middle::mir::{
     StatementKind, TerminatorKind, UnOp,
 };
 use rustc_middle::ty::{self, Ty, TyCtxt};
-use rustc_span::Span;
+use rustc_span::{Span, Spanned, Symbol, sym};
 use warrant_core::implicit::{ImplicitPanics, PanicKind};
 
 /// What an assert checks, by what it says panics.
@@ -88,6 +93,9 @@ pub struct Assert<'tcx> {
     pub span: Span,
     /// Where lint levels are read for it.
     pub hir_id: HirId,
+    /// For an overflow check of `+`, `-`, `*` or negation, what its
+    /// operands were found to hold (#82).
+    pub ranges: Option<Ranges>,
 }
 
 /// The asserts in the body of `def` (a function, closure or coroutine)
@@ -266,51 +274,178 @@ fn asserts_of<'tcx>(
         else {
             continue;
         };
+        let ranges = match &**msg {
+            AssertKind::Overflow(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), lhs, rhs) => {
+                fold.ranges(Some(*op), lhs, Some(rhs))
+            }
+            AssertKind::OverflowNeg(operand) => fold.ranges(None, operand, None),
+            _ => None,
+        };
         out.push(Assert {
             check,
             span: terminator.source_info.span,
             hir_id: scope.lint_root,
+            ranges,
         });
     }
     out
 }
 
-/// A value [`Fold`] knows: a boolean, an integer's bits (truncated to its
-/// size), or an unsigned integer at most this.
+/// A value [`Fold`] knows: a boolean, or an integer's bits (truncated to
+/// its size).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Val {
     Bool(bool),
     Int(u128),
-    AtMost(u128),
+}
+
+/// The values an integer may hold, as numbers rather than bits: from `lo`
+/// to `hi`, both included (#82). Only for types narrower than 128 bits, so
+/// that every bound fits an `i128`, and the exact result of `+`, `-` or
+/// `*` of two of them does too, or is found not to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Range {
+    pub lo: i128,
+    pub hi: i128,
+}
+
+impl Range {
+    fn point(value: i128) -> Self {
+        Range {
+            lo: value,
+            hi: value,
+        }
+    }
+
+    fn as_point(self) -> Option<i128> {
+        (self.lo == self.hi).then_some(self.lo)
+    }
+
+    pub fn within(self, outer: Range) -> bool {
+        outer.lo <= self.lo && self.hi <= outer.hi
+    }
+}
+
+/// What [`Fold`] found an operand of an overflow check that may fail can
+/// hold, for the diagnostic to say why the check was not left out (#82).
+#[derive(Clone, Copy, Debug)]
+pub struct Bound {
+    /// The values it may hold, as far as the expression shows.
+    pub range: Range,
+    /// Whether that is every value of its type: nothing narrower was found.
+    pub any: bool,
+    /// Whether it is written as a constant (a literal or a `const` item).
+    pub constant: bool,
+    /// The variable it is, if it is one.
+    pub name: Option<Symbol>,
+    /// The expression it is.
+    pub span: Option<Span>,
+}
+
+/// The operands of an overflow check that may fail (one, for a negation),
+/// what each was found to hold, and for `+`, `-` and `*` the result's
+/// range, if it fits an `i128` (#82).
+#[derive(Clone, Copy, Debug)]
+pub struct Ranges {
+    pub operands: [Option<Bound>; 2],
+    pub result: Option<Range>,
+    /// Every value of the operator's type.
+    pub full: Range,
+}
+
+/// `a op b` for every value of `a` and `b`, for `+`, `-` and `*` (their
+/// unchecked and `WithOverflow` forms too): the exact result's range, or
+/// `None` if a bound does not fit an `i128`.
+fn arith(op: BinOp, a: Range, b: Range) -> Option<Range> {
+    match op {
+        BinOp::Add | BinOp::AddUnchecked | BinOp::AddWithOverflow => Some(Range {
+            lo: a.lo.checked_add(b.lo)?,
+            hi: a.hi.checked_add(b.hi)?,
+        }),
+        BinOp::Sub | BinOp::SubUnchecked | BinOp::SubWithOverflow => Some(Range {
+            lo: a.lo.checked_sub(b.hi)?,
+            hi: a.hi.checked_sub(b.lo)?,
+        }),
+        BinOp::Mul | BinOp::MulUnchecked | BinOp::MulWithOverflow => {
+            let corners = [
+                a.lo.checked_mul(b.lo)?,
+                a.lo.checked_mul(b.hi)?,
+                a.hi.checked_mul(b.lo)?,
+                a.hi.checked_mul(b.hi)?,
+            ];
+            Some(Range {
+                lo: corners.into_iter().min()?,
+                hi: corners.into_iter().max()?,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `x op y` for every value of `x` and `y`, if that is known.
+fn compare_ranges(op: BinOp, x: Range, y: Range) -> Option<bool> {
+    let disjoint = x.hi < y.lo || y.hi < x.lo;
+    let equal = x.as_point().is_some() && x == y;
+    match op {
+        BinOp::Lt if x.hi < y.lo => Some(true),
+        BinOp::Lt if x.lo >= y.hi => Some(false),
+        BinOp::Le if x.hi <= y.lo => Some(true),
+        BinOp::Le if x.lo > y.hi => Some(false),
+        BinOp::Gt if x.lo > y.hi => Some(true),
+        BinOp::Gt if x.hi <= y.lo => Some(false),
+        BinOp::Ge if x.lo >= y.hi => Some(true),
+        BinOp::Ge if x.hi < y.lo => Some(false),
+        BinOp::Eq | BinOp::Ne if disjoint || equal => Some(equal == (op == BinOp::Eq)),
+        _ => None,
+    }
 }
 
 /// How deep [`Fold`] follows locals' definitions.
 const DEPTH: usize = 32;
+
+/// A local's one definition.
+#[derive(Clone, Copy)]
+enum Def<'a, 'tcx> {
+    Rvalue(&'a Rvalue<'tcx>),
+    /// The value a call returns: the function and its arguments.
+    Call(&'a Operand<'tcx>, &'a [Spanned<Operand<'tcx>>]),
+}
 
 /// Folds an assert's condition with what the body says without flow
 /// analysis: constants (evaluated as rustc evaluates them), and locals
 /// assigned exactly once, never borrowed and not parameters, through the
 /// operators MIR building puts between them and the assert (comparisons,
 /// `!`, `&` and `|` on booleans, integer casts, arithmetic on constants and
-/// its overflow flag), plus what an index's range can be shown with: `x %
-/// N` and `x & M` on an unsigned `x` (#32's shapes) are at most `N - 1` and
-/// `M`, whatever `x` is. Anything else is unknown, and an assert whose
-/// condition is unknown may fail.
+/// its overflow flag). Where a comparison or an overflow flag is not
+/// constant, the values each side may hold decide it when they can
+/// ([`Fold::range`], #82): `x % N` is below `N` and `x & M` at most `M`
+/// whatever `x` is (#32's index shapes), and `+`, `-` and `*` of operands
+/// whose ranges keep the result in its type can't overflow. Anything else
+/// is unknown, and an assert whose condition is unknown may fail.
 struct Fold<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     typing_env: ty::TypingEnv<'tcx>,
     body: &'a mir::Body<'tcx>,
     /// Each local's one definition, if it has exactly one and is a plain
     /// local that is never borrowed.
-    defs: Vec<Option<&'a Rvalue<'tcx>>>,
+    defs: Vec<Option<Def<'a, 'tcx>>>,
+    /// The range found for each local's definition, once worked out.
+    found: RefCell<Vec<Option<Option<Range>>>>,
 }
 
 impl<'a, 'tcx> Fold<'a, 'tcx> {
     fn new(tcx: TyCtxt<'tcx>, def: LocalDefId, body: &'a mir::Body<'tcx>) -> Self {
         let n = body.local_decls.len();
         let mut count = vec![0_u32; n];
-        let mut defs: Vec<Option<&'a Rvalue<'tcx>>> = vec![None; n];
+        let mut defs: Vec<Option<Def<'a, 'tcx>>> = vec![None; n];
         let mut borrowed = vec![false; n];
+        let fold = |defs| Fold {
+            tcx,
+            typing_env: ty::TypingEnv::post_analysis(tcx, def.to_def_id()),
+            body,
+            defs,
+            found: RefCell::new(vec![None; n]),
+        };
         for data in body.basic_blocks.iter() {
             for statement in &data.statements {
                 let StatementKind::Assign(assign) = &statement.kind else {
@@ -322,7 +457,7 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                 let (place, rvalue) = &**assign;
                 if place.projection.is_empty() {
                     count[place.local.as_usize()] += 1;
-                    defs[place.local.as_usize()] = Some(rvalue);
+                    defs[place.local.as_usize()] = Some(Def::Rvalue(rvalue));
                 } else {
                     count[place.local.as_usize()] += 2;
                 }
@@ -333,17 +468,26 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                 }
             }
             match &data.terminator().kind {
-                TerminatorKind::Call { destination, .. } => {
-                    count[destination.local.as_usize()] += 2;
+                TerminatorKind::Call {
+                    func,
+                    args,
+                    destination,
+                    ..
+                } => {
+                    if destination.projection.is_empty() {
+                        count[destination.local.as_usize()] += 1;
+                        defs[destination.local.as_usize()] = Some(Def::Call(func, args));
+                    } else {
+                        count[destination.local.as_usize()] += 2;
+                    }
+                }
+                // Written again at each resume.
+                TerminatorKind::Yield { resume_arg, .. } => {
+                    count[resume_arg.local.as_usize()] += 2;
                 }
                 TerminatorKind::InlineAsm { .. } => {
                     // Its outputs are not followed: give up on the body.
-                    return Fold {
-                        tcx,
-                        typing_env: ty::TypingEnv::post_analysis(tcx, def.to_def_id()),
-                        body,
-                        defs: vec![None; n],
-                    };
+                    return fold(vec![None; n]);
                 }
                 _ => {}
             }
@@ -354,11 +498,14 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                 *def = None;
             }
         }
-        Fold {
-            tcx,
-            typing_env: ty::TypingEnv::post_analysis(tcx, def.to_def_id()),
-            body,
-            defs,
+        fold(defs)
+    }
+
+    /// The one definition of `local`, if it is an assignment.
+    fn rvalue(&self, local: Local) -> Option<&'a Rvalue<'tcx>> {
+        match self.defs[local.as_usize()]? {
+            Def::Rvalue(rvalue) => Some(rvalue),
+            Def::Call(..) => None,
         }
     }
 
@@ -369,6 +516,340 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
         }
         let (size, signed) = ty.int_size_and_signed(self.tcx);
         Some((size.bits(), signed))
+    }
+
+    /// Every value of `ty`, an integer type narrower than 128 bits, or
+    /// `bool` (`0` and `1`, as `as` casts it); `None` for any other type.
+    fn full(&self, ty: Ty<'tcx>) -> Option<Range> {
+        if ty.is_bool() {
+            return Some(Range { lo: 0, hi: 1 });
+        }
+        let (bits, signed) = self.int(ty)?;
+        if bits >= 128 {
+            return None;
+        }
+        Some(if signed {
+            Range {
+                lo: -(1_i128 << (bits - 1)),
+                hi: (1_i128 << (bits - 1)) - 1,
+            }
+        } else {
+            Range {
+                lo: 0,
+                hi: (1_i128 << bits) - 1,
+            }
+        })
+    }
+
+    /// The values `operand` may hold, as far as the expression it comes
+    /// from shows (#82): its type's range, narrowed by what its definition
+    /// says, followed through locals assigned once as [`Fold`] follows
+    /// them. Nothing about a parameter, a field or what a call returns is
+    /// known, but for the calls below. The sources:
+    ///
+    /// - a constant;
+    /// - `x & y` where either is never negative (a constant mask `M >= 0`):
+    ///   at most it, and not negative;
+    /// - `x >> K` by a constant: `x`'s range shifted; by a value: between
+    ///   `x`'s range and zero;
+    /// - `x << K` by a constant, `x`'s range times `2^K`, if that fits;
+    /// - `x % N` by a constant other than zero: below `|N|` in size, with
+    ///   `x`'s sign;
+    /// - `x / D` by a constant other than zero: `x`'s range divided;
+    /// - an integer cast (`x as T`) keeps `x`'s range if `T` holds all of
+    ///   it, as a widening cast always does;
+    /// - `From::from` and `Into::into` between integer types (or from
+    ///   `bool`), which std implements only where every value fits;
+    /// - `Ord::clamp`, `min` and `max` on integers, from their arguments'
+    ///   ranges: `x.clamp(LO, HI)` is in `[LO, HI]`;
+    /// - `+`, `-`, `*` and negation of ranges, when the result fits the
+    ///   type: the result of a previous operator in the same expression.
+    ///
+    /// `None` only for a type [`Fold::full`] has no range for (`u128`,
+    /// `i128`, anything not an integer).
+    fn range(&self, operand: &Operand<'tcx>, depth: usize) -> Option<Range> {
+        let full = self.full(operand.ty(&self.body.local_decls, self.tcx))?;
+        let found = if depth > DEPTH {
+            None
+        } else {
+            self.found(operand, depth)
+        };
+        Some(found.filter(|range| range.within(full)).unwrap_or(full))
+    }
+
+    /// The range [`Fold::range`] finds for `operand` beyond its type's, or
+    /// one that may not fit its type (which then says nothing).
+    fn found(&self, operand: &Operand<'tcx>, depth: usize) -> Option<Range> {
+        match operand {
+            Operand::Constant(constant) => {
+                let ty = constant.const_.ty();
+                match self.operand(operand, depth)? {
+                    Val::Bool(b) => Some(Range::point(i128::from(b))),
+                    Val::Int(bits) => {
+                        let (size, signed) = self.int(ty)?;
+                        Some(Range::point(if signed {
+                            sign_extend(bits, size)
+                        } else {
+                            i128::try_from(bits).ok()?
+                        }))
+                    }
+                }
+            }
+            Operand::Copy(place) | Operand::Move(place) => match place.projection.as_slice() {
+                [] => {
+                    let index = place.local.as_usize();
+                    if let Some(found) = self.found.borrow()[index] {
+                        return found;
+                    }
+                    let found = self.local_range(place.local, depth + 1);
+                    self.found.borrow_mut()[index] = Some(found);
+                    found
+                }
+                // The value of arithmetic with overflow checks
+                // (`(_5.0: i64)`).
+                [ProjectionElem::Field(field, _)] if field.as_usize() == 0 => {
+                    let Rvalue::BinaryOp(op, operands) = self.rvalue(place.local)? else {
+                        return None;
+                    };
+                    let (lhs, rhs) = &**operands;
+                    arith(
+                        *op,
+                        self.range(lhs, depth + 1)?,
+                        self.range(rhs, depth + 1)?,
+                    )
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn local_range(&self, local: Local, depth: usize) -> Option<Range> {
+        match self.defs[local.as_usize()]? {
+            Def::Rvalue(rvalue) => match rvalue {
+                Rvalue::Use(operand, ..) | Rvalue::Cast(mir::CastKind::IntToInt, operand, _) => {
+                    self.range(operand, depth)
+                }
+                Rvalue::UnaryOp(UnOp::Neg, operand) => {
+                    let range = self.range(operand, depth)?;
+                    Some(Range {
+                        lo: range.hi.checked_neg()?,
+                        hi: range.lo.checked_neg()?,
+                    })
+                }
+                Rvalue::BinaryOp(op, operands) => {
+                    let (lhs, rhs) = &**operands;
+                    self.binary_range(*op, lhs, rhs, depth)
+                }
+                _ => None,
+            },
+            Def::Call(func, args) => self.call_range(func, args, depth),
+        }
+    }
+
+    fn binary_range(
+        &self,
+        op: BinOp,
+        lhs: &Operand<'tcx>,
+        rhs: &Operand<'tcx>,
+        depth: usize,
+    ) -> Option<Range> {
+        let (bits, _) = self.int(lhs.ty(&self.body.local_decls, self.tcx))?;
+        let a = self.range(lhs, depth)?;
+        let b = self.range(rhs, depth)?;
+        // A shift's amount, if it is a constant below the width.
+        let amount = || {
+            b.as_point()
+                .filter(|k| (0..i128::from(bits)).contains(k))
+                .and_then(|k| u32::try_from(k).ok())
+        };
+        match op {
+            BinOp::Add | BinOp::AddUnchecked | BinOp::Sub | BinOp::SubUnchecked => arith(op, a, b),
+            BinOp::Mul | BinOp::MulUnchecked => arith(op, a, b),
+            BinOp::Div => {
+                let d = b.as_point().filter(|d| *d != 0)?;
+                // Division that truncates is monotonic in `x`.
+                let (lo, hi) = (a.lo.checked_div(d)?, a.hi.checked_div(d)?);
+                Some(Range {
+                    lo: lo.min(hi),
+                    hi: lo.max(hi),
+                })
+            }
+            BinOp::Rem => {
+                let n = b.as_point().filter(|n| *n != 0)?;
+                if let Some(x) = a.as_point() {
+                    return Some(Range::point(x.checked_rem(n)?));
+                }
+                // `x % n` has `x`'s sign and is below `|n|` in size.
+                let m = n.checked_abs()? - 1;
+                Some(if a.lo >= 0 {
+                    Range {
+                        lo: 0,
+                        hi: a.hi.min(m),
+                    }
+                } else if a.hi <= 0 {
+                    Range {
+                        lo: a.lo.max(-m),
+                        hi: 0,
+                    }
+                } else {
+                    Range { lo: -m, hi: m }
+                })
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+                if a.as_point().is_some() && b.as_point().is_some() =>
+            {
+                let (x, y) = (a.lo, b.lo);
+                Some(Range::point(match op {
+                    BinOp::BitAnd => x & y,
+                    BinOp::BitOr => x | y,
+                    _ => x ^ y,
+                }))
+            }
+            // A value that is never negative has its sign bit clear, and
+            // `&` keeps only bits it has.
+            BinOp::BitAnd => match (a.lo >= 0, b.lo >= 0) {
+                (true, true) => Some(Range {
+                    lo: 0,
+                    hi: a.hi.min(b.hi),
+                }),
+                (true, false) => Some(Range { lo: 0, hi: a.hi }),
+                (false, true) => Some(Range { lo: 0, hi: b.hi }),
+                (false, false) => None,
+            },
+            BinOp::Shl | BinOp::ShlUnchecked => {
+                let factor = 1_i128 << amount()?;
+                Some(Range {
+                    lo: a.lo.checked_mul(factor)?,
+                    hi: a.hi.checked_mul(factor)?,
+                })
+            }
+            // `>>` on an `i128` is arithmetic, as on a signed type, and the
+            // same as logical on a value that is never negative.
+            BinOp::Shr | BinOp::ShrUnchecked => Some(match amount() {
+                Some(k) => Range {
+                    lo: a.lo >> k,
+                    hi: a.hi >> k,
+                },
+                None => Range {
+                    lo: a.lo.min(0),
+                    hi: a.hi.max(0),
+                },
+            }),
+            _ => None,
+        }
+    }
+
+    /// The range of what a call returns: `clamp`, `min` and `max` of
+    /// `Ord`, and `From::from` and `Into::into`, on integers (or from
+    /// `bool`). Both the trait and the types are std's, so coherence
+    /// leaves std's impls as the only ones that can run.
+    fn call_range(
+        &self,
+        func: &Operand<'tcx>,
+        args: &[Spanned<Operand<'tcx>>],
+        depth: usize,
+    ) -> Option<Range> {
+        let ty::FnDef(def_id, _) = *func.ty(&self.body.local_decls, self.tcx).kind() else {
+            return None;
+        };
+        let trait_id = self.tcx.trait_of_assoc(def_id)?;
+        let name = self.tcx.item_name(def_id);
+        let arg = |i: usize| self.range(&args.get(i)?.node, depth);
+        if self.tcx.is_diagnostic_item(sym::Ord, trait_id) {
+            let x = arg(0)?;
+            let min = |a: Range, b: Range| Range {
+                lo: a.lo.min(b.lo),
+                hi: a.hi.min(b.hi),
+            };
+            let max = |a: Range, b: Range| Range {
+                lo: a.lo.max(b.lo),
+                hi: a.hi.max(b.hi),
+            };
+            return match name.as_str() {
+                // It panics unless `lo <= hi`, and then is `min(max(x,
+                // lo), hi)`.
+                "clamp" => Some(min(max(x, arg(1)?), arg(2)?)),
+                "min" => Some(min(x, arg(1)?)),
+                "max" => Some(max(x, arg(1)?)),
+                _ => None,
+            };
+        }
+        let conversion = (self.tcx.is_diagnostic_item(sym::From, trait_id)
+            && name.as_str() == "from")
+            || (self.tcx.is_diagnostic_item(sym::Into, trait_id) && name.as_str() == "into");
+        if conversion { arg(0) } else { None }
+    }
+
+    /// What an operand of an overflow check holds, for its diagnostic.
+    fn bound(&self, operand: &Operand<'tcx>) -> Option<Bound> {
+        let full = self.full(operand.ty(&self.body.local_decls, self.tcx))?;
+        let range = self.range(operand, 0)?;
+        let (constant, name, span) = match operand {
+            Operand::Constant(constant) => (true, None, Some(constant.span)),
+            Operand::Copy(place) | Operand::Move(place) if place.projection.is_empty() => {
+                let local = place.local;
+                let name = self
+                    .body
+                    .var_debug_info
+                    .iter()
+                    .find_map(|info| match &info.value {
+                        mir::VarDebugInfoContents::Place(place)
+                            if place.local == local && place.projection.is_empty() =>
+                        {
+                            Some(info.name)
+                        }
+                        _ => None,
+                    });
+                (
+                    false,
+                    name,
+                    Some(self.body.local_decls[local].source_info.span),
+                )
+            }
+            _ => (false, None, None),
+        };
+        Some(Bound {
+            range,
+            any: range == full,
+            constant,
+            name,
+            span,
+        })
+    }
+
+    /// What the operands of an overflow check that may fail hold, for its
+    /// diagnostic: `lhs op rhs`, or `-lhs` for `op` `None`.
+    fn ranges(
+        &self,
+        op: Option<BinOp>,
+        lhs: &Operand<'tcx>,
+        rhs: Option<&Operand<'tcx>>,
+    ) -> Option<Ranges> {
+        let full = self.full(lhs.ty(&self.body.local_decls, self.tcx))?;
+        let a = self.bound(lhs)?;
+        let b = rhs.and_then(|rhs| self.bound(rhs));
+        let result = match (op, b) {
+            (Some(op), Some(b)) => arith(op, a.range, b.range),
+            _ => None,
+        };
+        Some(Ranges {
+            operands: [Some(a), b],
+            result,
+            full,
+        })
+    }
+
+    /// Whether `lhs op rhs` (`+`, `-`, `*`) fits its type for every value
+    /// its operands may hold.
+    fn fits(&self, op: BinOp, lhs: &Operand<'tcx>, rhs: &Operand<'tcx>, depth: usize) -> bool {
+        let Some(full) = self.full(lhs.ty(&self.body.local_decls, self.tcx)) else {
+            return false;
+        };
+        let (Some(a), Some(b)) = (self.range(lhs, depth), self.range(rhs, depth)) else {
+            return false;
+        };
+        arith(op, a, b).is_some_and(|result| result.within(full))
     }
 
     /// `operand`, a divisor, if it folds to a constant integer, or to a
@@ -402,7 +883,7 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
         match operand {
             Operand::Constant(constant) => constant.const_.try_eval_bits(self.tcx, self.typing_env),
             Operand::Copy(place) | Operand::Move(place) if place.projection.is_empty() => {
-                match self.defs[place.local.as_usize()]? {
+                match self.rvalue(place.local)? {
                     Rvalue::Use(operand, ..) => self.wrapped(operand, depth + 1),
                     Rvalue::Aggregate(kind, fields)
                         if matches!(**kind, mir::AggregateKind::Adt(..)) && fields.len() == 1 =>
@@ -410,7 +891,7 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                         let field = fields.iter().next()?;
                         match self.operand(field, depth + 1)? {
                             Val::Int(bits) => Some(bits),
-                            _ => None,
+                            Val::Bool(_) => None,
                         }
                     }
                     _ => None,
@@ -444,15 +925,19 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                 // The value or overflow flag of arithmetic with overflow
                 // checks (`(_5.1: bool)`).
                 [ProjectionElem::Field(field, _)] => {
-                    let Some(Rvalue::BinaryOp(op, operands)) = self.defs[place.local.as_usize()]
-                    else {
+                    let Rvalue::BinaryOp(op, operands) = self.rvalue(place.local)? else {
                         return None;
                     };
                     let (lhs, rhs) = &**operands;
-                    let (value, overflowed) = self.overflowing(*op, lhs, rhs, depth + 1)?;
-                    match field.as_usize() {
-                        0 => Some(Val::Int(value)),
-                        1 => Some(Val::Bool(overflowed)),
+                    let constant = self.overflowing(*op, lhs, rhs, depth + 1);
+                    match (field.as_usize(), constant) {
+                        (0, Some((value, _))) => Some(Val::Int(value)),
+                        (1, Some((_, overflowed))) => Some(Val::Bool(overflowed)),
+                        // Operands whose ranges keep the result in its
+                        // type (#82).
+                        (1, None) => self
+                            .fits(*op, lhs, rhs, depth + 1)
+                            .then_some(Val::Bool(false)),
                         _ => None,
                     }
                 }
@@ -463,12 +948,12 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
     }
 
     fn local(&self, local: Local, depth: usize) -> Option<Val> {
-        let rvalue = self.defs[local.as_usize()]?;
+        let rvalue = self.rvalue(local)?;
         match rvalue {
             Rvalue::Use(operand, ..) => self.operand(operand, depth),
             Rvalue::UnaryOp(UnOp::Not, operand) => match self.operand(operand, depth)? {
                 Val::Bool(b) => Some(Val::Bool(!b)),
-                _ => None,
+                Val::Int(_) => None,
             },
             Rvalue::Cast(mir::CastKind::IntToInt, operand, to) => {
                 let Val::Int(bits) = self.operand(operand, depth)? else {
@@ -521,35 +1006,33 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
             },
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let (bits, signed) = self.int(ty)?;
-                compare(op, a?, b?, bits, signed).map(Val::Bool)
+                if let (Some(Val::Int(x)), Some(Val::Int(y))) = (a, b) {
+                    return compare(op, x, y, bits, signed).map(Val::Bool);
+                }
+                // What each side may hold, if that decides it: `i % N`
+                // below `N`, `i & M` at most `M` (#32), and so on (#82).
+                let (x, y) = (self.range(lhs, depth)?, self.range(rhs, depth)?);
+                compare_ranges(op, x, y).map(Val::Bool)
             }
-            // `x % N` on an unsigned type is below `N`, whatever `x` is.
             BinOp::Rem => {
                 let (bits, signed) = self.int(ty)?;
-                match (a, b?) {
-                    (Some(Val::Int(x)), Val::Int(n)) if n != 0 => {
-                        if signed {
-                            let (x, n) = (sign_extend(x, bits), sign_extend(n, bits));
-                            Some(Val::Int(truncate(x.checked_rem(n)? as u128, bits)))
-                        } else {
-                            Some(Val::Int(x % n))
-                        }
-                    }
-                    (_, Val::Int(n)) if n != 0 && !signed => Some(Val::AtMost(n - 1)),
-                    _ => None,
+                let (Val::Int(x), Val::Int(n)) = (a?, b?) else {
+                    return None;
+                };
+                if n == 0 {
+                    return None;
+                }
+                if signed {
+                    let (x, n) = (sign_extend(x, bits), sign_extend(n, bits));
+                    Some(Val::Int(truncate(x.checked_rem(n)? as u128, bits)))
+                } else {
+                    Some(Val::Int(x % n))
                 }
             }
-            // `x & M` on an unsigned type is at most `M`.
-            BinOp::BitAnd => {
-                let (_, signed) = self.int(ty)?;
-                match (a, b) {
-                    (Some(Val::Int(x)), Some(Val::Int(y))) => Some(Val::Int(x & y)),
-                    (Some(Val::Int(m)), _) | (_, Some(Val::Int(m))) if !signed => {
-                        Some(Val::AtMost(m))
-                    }
-                    _ => None,
-                }
-            }
+            BinOp::BitAnd => match (a?, b?) {
+                (Val::Int(x), Val::Int(y)) => Some(Val::Int(x & y)),
+                _ => None,
+            },
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
                 let (value, _) = self.overflowing(op, lhs, rhs, depth)?;
                 Some(Val::Int(value))
@@ -625,25 +1108,13 @@ pub fn transparent_int<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Ty<'tcx>
     inner.is_integral().then_some(inner)
 }
 
-/// `a op b` for integers of `bits` bits, if it is known.
-fn compare(op: BinOp, a: Val, b: Val, bits: u64, signed: bool) -> Option<bool> {
+/// `x op y` for integers of `bits` bits.
+fn compare(op: BinOp, x: u128, y: u128, bits: u64, signed: bool) -> Option<bool> {
     use std::cmp::Ordering;
-    let order = match (a, b) {
-        (Val::Int(x), Val::Int(y)) if signed => sign_extend(x, bits).cmp(&sign_extend(y, bits)),
-        (Val::Int(x), Val::Int(y)) => x.cmp(&y),
-        // An unsigned value at most `m`, against a constant: known when it
-        // is below it, or `m` is.
-        (Val::AtMost(m), Val::Int(y)) if !signed => {
-            return match op {
-                BinOp::Lt if m < y => Some(true),
-                BinOp::Le if m <= y => Some(true),
-                BinOp::Ge if m < y => Some(false),
-                BinOp::Gt if m <= y => Some(false),
-                BinOp::Eq | BinOp::Ne if m < y => Some(op == BinOp::Ne),
-                _ => None,
-            };
-        }
-        _ => return None,
+    let order = if signed {
+        sign_extend(x, bits).cmp(&sign_extend(y, bits))
+    } else {
+        x.cmp(&y)
     };
     Some(match op {
         BinOp::Eq => order == Ordering::Equal,
@@ -672,4 +1143,55 @@ fn sign_extend(value: u128, bits: u64) -> i128 {
     }
     let shift = 128 - bits;
     ((value << shift) as i128) >> shift
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BinOp, Range, arith, compare_ranges};
+
+    fn r(lo: i128, hi: i128) -> Range {
+        Range { lo, hi }
+    }
+
+    #[test]
+    fn arith_is_exact_or_unknown() {
+        // Subtraction pairs the left's minimum with the right's maximum.
+        assert_eq!(arith(BinOp::Sub, r(0, 255), r(0, 15)), Some(r(-15, 255)));
+        assert_eq!(
+            arith(BinOp::Sub, r(1000, 1000), r(0, 255)),
+            Some(r(745, 1000))
+        );
+        // Products take the extreme corners, signs included.
+        assert_eq!(arith(BinOp::Mul, r(-3, 2), r(-5, 4)), Some(r(-12, 15)));
+        assert_eq!(
+            arith(
+                BinOp::MulWithOverflow,
+                r(i128::from(i32::MIN), i128::from(i32::MAX)),
+                r(i128::from(i32::MIN), i128::from(i32::MAX))
+            ),
+            Some(r(i128::from(i32::MIN) * i128::from(i32::MAX), 1 << 62))
+        );
+        // A bound past `i128` is unknown, never wrapped.
+        let u64_full = r(0, i128::from(u64::MAX));
+        assert_eq!(arith(BinOp::Mul, u64_full, u64_full), None);
+        assert_eq!(arith(BinOp::Add, r(i128::MAX, i128::MAX), r(1, 1)), None);
+        // Only `+`, `-` and `*`.
+        assert_eq!(arith(BinOp::Div, r(0, 4), r(2, 2)), None);
+    }
+
+    #[test]
+    fn comparisons_are_decided_only_when_every_value_agrees() {
+        assert_eq!(compare_ranges(BinOp::Lt, r(0, 3), r(4, 4)), Some(true));
+        assert_eq!(compare_ranges(BinOp::Lt, r(0, 4), r(4, 4)), None);
+        assert_eq!(compare_ranges(BinOp::Ge, r(4, 9), r(0, 4)), Some(true));
+        assert_eq!(compare_ranges(BinOp::Gt, r(0, 4), r(4, 9)), Some(false));
+        // `x == i64::MIN`, the check before a negation.
+        let min = i128::from(i64::MIN);
+        assert_eq!(
+            compare_ranges(BinOp::Eq, r(min / 2, 0), r(min, min)),
+            Some(false)
+        );
+        assert_eq!(compare_ranges(BinOp::Eq, r(min, 0), r(min, min)), None);
+        assert_eq!(compare_ranges(BinOp::Ne, r(3, 3), r(3, 3)), Some(false));
+    }
 }

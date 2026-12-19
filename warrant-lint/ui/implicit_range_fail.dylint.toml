@@ -1,0 +1,5 @@
+# Passed to the `implicit_range_fail` UI test as the workspace's `dylint.toml`.
+
+[warrant_lint]
+# Every kind of implicit panic, `overflow` included (#82).
+implicit_panics = ["calls", "bounds", "division", "overflow"]

@@ -3762,7 +3762,7 @@ impl Warrant {
                 help: None,
                 secondary: false,
             };
-            report_assert(cx, &site, assert.span, &checks, &bases, implicit);
+            report_assert(cx, &site, &assert, &checks, &bases, implicit);
         }
     }
 }
@@ -3801,12 +3801,13 @@ fn index_bases(tcx: TyCtxt<'_>, def: rustc_hir::def_id::LocalDefId) -> Vec<(Span
 fn report_assert(
     cx: &LateContext<'_>,
     site: &Site<'_>,
-    span: Span,
+    assert: &asserts::Assert<'_>,
     checks: &[asserts::Check<'_>],
     bases: &[(Span, Span)],
     implicit: &ImplicitPanics,
 ) {
     use asserts::Check;
+    let span = assert.span;
     let undeclared = implicit_panic_claims()
         .excess_in_body_of(site.caller_claims)
         .effects;
@@ -3930,6 +3931,12 @@ fn report_assert(
     let strict = strict_property(site.caller_claims, &undeclared);
     let mut context = inherited_context(cx, site);
     context.notes.push(checked);
+    if let Some(note) = assert
+        .ranges
+        .and_then(|ranges| ranges_note(cx, &ranges, first))
+    {
+        context.notes.push(note);
+    }
     context.notes.push(format!(
         "it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects \
          `{kind}`: `implicit_panics = {implicit}`"
@@ -3957,6 +3964,90 @@ fn report_assert(
         },
         headline_kind,
     );
+}
+
+/// The note on an overflow check that may fail, of `+`, `-`, `*` or
+/// negation, saying what its operands were found to hold (#82): only if
+/// something narrower than an operand's type was found, so that a reader
+/// sees why that was not enough. `None` otherwise.
+fn ranges_note(
+    cx: &LateContext<'_>,
+    ranges: &asserts::Ranges,
+    check: asserts::Check<'_>,
+) -> Option<String> {
+    let ty = match check {
+        asserts::Check::NoOverflow { ty, .. } | asserts::Check::NoNegOverflow { ty } => ty,
+        _ => return None,
+    };
+    let negation = matches!(check, asserts::Check::NoNegOverflow { .. });
+    let sides = ["the left operand", "the right operand"];
+    let mut found = Vec::new();
+    let mut any = Vec::new();
+    for (bound, side) in ranges.operands.iter().zip(sides) {
+        let Some(bound) = bound else { continue };
+        if bound.constant {
+            continue;
+        }
+        let quoted = bound
+            .name
+            .map(|name| format!("`{name}`"))
+            .or_else(|| {
+                let span = bound.span.filter(|span| !span.from_expansion())?;
+                let text = cx.sess().source_map().span_to_snippet(span).ok()?;
+                (text.len() <= 40 && !text.contains('\n')).then(|| format!("`{text}`"))
+            })
+            .unwrap_or_else(|| {
+                if negation {
+                    "the operand".to_owned()
+                } else {
+                    side.to_owned()
+                }
+            });
+        let asserts::Range { lo, hi } = bound.range;
+        if bound.any {
+            any.push(format!("{quoted} can be any `{ty}`"));
+        } else if lo == hi {
+            found.push(format!("{quoted} is `{lo}`"));
+        } else {
+            found.push(format!("{quoted} is in `[{lo}, {hi}]`"));
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let mut note = format!("as far as the expression shows, {}", found.join(" and "));
+    if negation {
+        note.push_str(&format!(
+            ", which includes `{ty}::MIN`; a negation whose operand's range leaves out \
+             `{ty}::MIN` is not charged"
+        ));
+        return Some(note);
+    }
+    if any.is_empty() {
+        let full = ranges.full;
+        let result = match ranges.result {
+            Some(result) if result.hi > full.hi => {
+                format!(
+                    "the result can be as large as `{}`, past `{ty}::MAX`",
+                    result.hi
+                )
+            }
+            Some(result) if result.lo < full.lo => {
+                format!(
+                    "the result can be as small as `{}`, below `{ty}::MIN`",
+                    result.lo
+                )
+            }
+            _ => format!("the result may not fit `{ty}`"),
+        };
+        note.push_str(&format!(", so {result}"));
+    } else {
+        note.push_str(&format!(", but {}", any.join(" and ")));
+    }
+    note.push_str(&format!(
+        "; an operator whose operands' ranges keep the result within `{ty}` is not charged"
+    ));
+    Some(note)
 }
 
 /// The note on an overflow check: what it is, and when it exists.
@@ -8793,6 +8884,14 @@ mod tests {
             .run();
         Test::example(NAME, "implicit_ops_fail")
             .dylint_toml(include_str!("../ui/implicit_ops_fail.dylint.toml"))
+            .run();
+        // Operators whose operands' ranges, worked out from the expression
+        // alone, rule the panic out (#82).
+        Test::example(NAME, "implicit_range_pass")
+            .dylint_toml(include_str!("../ui/implicit_range_pass.dylint.toml"))
+            .run();
+        Test::example(NAME, "implicit_range_fail")
+            .dylint_toml(include_str!("../ui/implicit_range_fail.dylint.toml"))
             .run();
         // `const fn`s that only ever run at compile time, not read (#76).
         Test::example(NAME, "implicit_const_pass")

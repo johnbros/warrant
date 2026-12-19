@@ -158,6 +158,14 @@ name = "implicit_ops_fail"
 path = "ui/implicit_ops_fail.rs"
 
 [[example]]
+name = "implicit_range_pass"
+path = "ui/implicit_range_pass.rs"
+
+[[example]]
+name = "implicit_range_fail"
+path = "ui/implicit_range_fail.rs"
+
+[[example]]
 name = "implicit_wrap_pass"
 path = "ui/implicit_wrap_pass.rs"
 

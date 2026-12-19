@@ -1,0 +1,128 @@
+error: `next` is declared `pure` but may overflow `u64` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:12:5
+   |
+LL |     n + 1
+   |     ^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `plus_parameter` is declared `pure` but may overflow `u64` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:18:5
+   |
+LL |     (h & 0xFFFF) + n
+   |     ^^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: as far as the expression shows, `(h & 0xFFFF)` is in `[0, 65535]`, but `n` can be any `u64`; an operator whose operands' ranges keep the result within `u64` is not charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+
+error: `subtracted` is declared `pure` but may overflow `u64` in `-`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:24:5
+   |
+LL |     (h & 0xFF) - (g & 0xF)
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: as far as the expression shows, `(h & 0xFF)` is in `[0, 255]` and `(g & 0xF)` is in `[0, 15]`, so the result can be as small as `-15`, below `u64::MIN`; an operator whose operands' ranges keep the result within `u64` is not charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_sub` returns `None`, `wrapping_sub` wraps, `saturating_sub` stops at the bound
+
+error: `negated` is declared `pure` but may negate `i64::MIN` (an overflow), which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:30:5
+   |
+LL |     -t.clamp(i64::MIN, 0)
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: as far as the expression shows, `t.clamp(i64::MIN, 0)` is in `[-9223372036854775808, 0]`, which includes `i64::MIN`; a negation whose operand's range leaves out `i64::MIN` is not charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_neg` returns `None`, `wrapping_neg` wraps, `saturating_neg` stops at the bound
+
+error: `negative_mask` is declared `pure` but may overflow `i32` in `*`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:36:5
+   |
+LL |     (x & -256) * 2
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_mul` returns `None`, `wrapping_mul` wraps, `saturating_mul` stops at the bound
+
+error: `shifted` is declared `pure` but may overflow `i64` in `*`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:42:5
+   |
+LL |     (x >> 1) * 4
+   |     ^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: as far as the expression shows, `(x >> 1)` is in `[-4611686018427387904, 4611686018427387903]`, so the result can be as large as `18446744073709551612`, past `i64::MAX`; an operator whose operands' ranges keep the result within `i64` is not charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_mul` returns `None`, `wrapping_mul` wraps, `saturating_mul` stops at the bound
+
+error: `chain` is declared `pure` but may overflow `u64` in `*`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:48:5
+   |
+LL |     (h & 0xFFFF) * 0x10000 * 0x10000 * 0x10000 * 2
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: as far as the expression shows, the left operand is in `[0, 18446462598732840960]`, so the result can be as large as `36892925197465681920`, past `u64::MAX`; an operator whose operands' ranges keep the result within `u64` is not charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_mul` returns `None`, `wrapping_mul` wraps, `saturating_mul` stops at the bound
+
+error: `wide` is declared `pure` but may overflow `u128` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:54:13
+   |
+LL |     let a = (x as u128 + 1) as i128;
+   |             ^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+
+error: `wide` is declared `pure` but may overflow `i128` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:55:5
+   |
+LL |     a + (y as i128) * 2
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+
+error: `wide` is declared `pure` but may overflow `i128` in `*`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:55:9
+   |
+LL |     a + (y as i128) * 2
+   |         ^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_mul` returns `None`, `wrapping_mul` wraps, `saturating_mul` stops at the bound
+
+error: `reassigned` is declared `pure` but may overflow `u64` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:65:5
+   |
+LL |     m + 1
+   |     ^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+
+error: `square` is declared `pure` but may overflow `i64` in `*`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:72:5
+   |
+LL |     t * t
+   |     ^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_mul` returns `None`, `wrapping_mul` wraps, `saturating_mul` stops at the bound
+
+error: aborting due to 12 previous errors
+

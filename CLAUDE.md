@@ -63,7 +63,8 @@ Don't start later milestones without being asked.
   the conversion (`stdio_*`, #78), default claims for a crate or module from
   `[warrant_lint.default]` (`default_*`; the fixture's crate is named after
   the file, e.g. `default_fail`), std's implicit panics charged under
-  `implicit_panics = "charge"` (`implicit_*`, #57), and anonymous constants
+  `implicit_panics = "charge"` (`implicit_*`, #57; operators whose operands'
+  ranges rule the panic out in `implicit_range_*`, #82), and anonymous constants
   (array lengths, repeat counts, const generic arguments, discriminants) and inline
   `const { }` blocks in bodies and derived impls (`consts_pass`, #24).
 - `fixtures/shop/`: a two-crate workspace (plus `labels`, a proc-macro crate

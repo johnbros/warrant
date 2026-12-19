@@ -39,16 +39,6 @@ LL |     v[i] = x;
    = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `bounds`: `implicit_panics = ["bounds", "division", "overflow"]`
    = help: if the index can be out of bounds, look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
-error: `divides` is declared `pure` but may overflow `i64` in `+`, which has effect `may_panic`
-  --> $DIR/implicit_ops_fail.rs:40:5
-   |
-LL |     i64::from(a / b) + i64::from(c % d)
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
-   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["bounds", "division", "overflow"]`
-   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
-
 error: `divides` is declared `pure` but divides by a value not known to be non-zero, which has effect `may_panic`
   --> $DIR/implicit_ops_fail.rs:40:15
    |
@@ -195,5 +185,5 @@ LL |     a % b
    = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division`: `implicit_panics = ["bounds", "division", "overflow"]`
    = help: use `checked_rem`, which returns `None` for a zero divisor instead of panicking, or make the divisor a `NonZero<usize>`: `usize % NonZero<usize>` can't panic
 
-error: aborting due to 19 previous errors
+error: aborting due to 18 previous errors
 
