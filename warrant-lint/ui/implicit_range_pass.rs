@@ -3,13 +3,20 @@
 // "bounds", "division", "overflow"]` (`implicit_range_pass.dylint.toml`).
 // The ranges come from constants, masks, shifts, casts that keep every
 // value, `%` and `/` by constants, `clamp`, `min` and `max`, `From`/`Into`,
-// the operators before them in the expression, and locals assigned once.
+// the operators before them in the expression, and locals assigned once,
+// bound by a tuple, struct or array pattern from a value built here (#86).
 // Nothing here may be reported.
 
 use warrant_macros::warrant;
 
 const PRICE: [u32; 3] = [20, 80, 200];
 const ARRAY: [u8; 4] = [1, 2, 3, 4];
+const LIMIT: i64 = 1 << 40;
+
+struct Point {
+    x: i64,
+    y: i64,
+}
 
 // A 16-bit field of a hash, scaled: at most 65535 * 2 / 5 + 1000.
 #[warrant(pure, deterministic)]
@@ -82,6 +89,46 @@ fn other_checks(h: u64, k: i32) -> u64 {
     u64::from(top) / ((h & 3) + 1) << (k & 31)
 }
 
+// Two `let`s after a clamp: at most 2^56 plus 3 * 2^40 (#86).
+#[warrant(pure, deterministic)]
+fn separate(x: i64) -> i64 {
+    let x = x.clamp(-LIMIT, LIMIT);
+    let p = x << 16;
+    let q = x * 3;
+    p + q
+}
+
+// The same values bound by one tuple pattern from a tuple expression: in
+// MIR a tuple assigned once, and `p` its field `.0` (#86).
+#[warrant(pure, deterministic)]
+fn destructured(x: i64) -> i64 {
+    let x = x.clamp(-LIMIT, LIMIT);
+    let (p, q) = (x << 16, x * 3);
+    p + q
+}
+
+// The same with a constant on the other side.
+#[warrant(pure, deterministic)]
+fn destructured_plus_const(x: i64) -> i64 {
+    let x = x.clamp(-LIMIT, LIMIT);
+    let (p, _q) = (x << 16, x * 3);
+    p + 5
+}
+
+// A struct pattern on a struct literal, its fields written out of order,
+// an array pattern on an array literal, and a nested tuple.
+#[warrant(pure, deterministic)]
+fn patterns(x: i64) -> i64 {
+    let x = x.clamp(-LIMIT, LIMIT);
+    let Point { y, x: px } = Point {
+        y: x * 3,
+        x: x << 16,
+    };
+    let [a, b] = [x << 8, x];
+    let ((c, _), d) = ((x << 4, 0), x * 2);
+    px + y + a + b + c + d
+}
+
 fn main() {
     let _ = masked(u64::MAX);
     let _ = widened(u32::MAX);
@@ -93,4 +140,8 @@ fn main() {
     let _ = subtracted(u64::MAX);
     let _ = signed(i64::MIN, i32::MIN, i32::MIN, i32::MIN);
     let _ = other_checks(u64::MAX, -1);
+    let _ = separate(i64::MAX);
+    let _ = destructured(i64::MAX);
+    let _ = destructured_plus_const(i64::MAX);
+    let _ = patterns(i64::MIN);
 }

@@ -4192,7 +4192,11 @@ fn ranges_note(
             });
         let asserts::Range { lo, hi } = bound.range;
         if bound.any {
-            any.push(format!("{quoted} can be any `{ty}`"));
+            let why = bound
+                .unknown
+                .map(|unknown| format!(" ({})", unknown_phrase(unknown)))
+                .unwrap_or_default();
+            any.push(format!("{quoted} can be any `{ty}`{why}"));
         } else if lo == hi {
             found.push(format!("{quoted} is `{lo}`"));
         } else {
@@ -4235,6 +4239,37 @@ fn ranges_note(
         "; an operator whose operands' ranges keep the result within `{ty}` is not charged"
     ));
     Some(note)
+}
+
+/// Why nothing narrower than its type was found for an operand, in the
+/// words of [`ranges_note`] (#86): what the value is, never a parameter
+/// unless it is one.
+fn unknown_phrase(unknown: asserts::Unknown) -> String {
+    use asserts::{Part, Source};
+    let Some(part) = unknown.part else {
+        return match unknown.source {
+            Source::Parameter => "a parameter",
+            Source::Reassigned => "assigned in more than one place",
+            Source::Borrowed => "borrowed",
+            Source::Returned => "what a call returns",
+            Source::Referenced => "read through a reference",
+            Source::NotBuilt => "not followed",
+        }
+        .to_owned();
+    };
+    let part = match part {
+        Part::Field => "a field",
+        Part::Element => "an element",
+    };
+    let of = match unknown.source {
+        Source::Parameter => "a parameter",
+        Source::Reassigned => "a local assigned in more than one place",
+        Source::Borrowed => "a local that is borrowed",
+        Source::Returned => "what a call returns",
+        Source::Referenced => "a value read through a reference",
+        Source::NotBuilt => "a value not built here as a tuple, struct or array",
+    };
+    format!("{part} of {of}")
 }
 
 /// The note on an overflow check: what it is, and when it exists.

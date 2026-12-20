@@ -6,6 +6,8 @@
 
 use warrant_macros::warrant;
 
+const LIMIT: i64 = 1 << 40;
+
 // Any `u64` plus one can overflow (`n = u64::MAX`).
 #[warrant(pure, deterministic)]
 fn next(n: u64) -> u64 {
@@ -77,6 +79,47 @@ fn caller(x: i64) -> i64 {
     square(x.clamp(0, 100))
 }
 
+// A constant's range is its value, which the source shows: no note, as for
+// `n + 1` (#86).
+#[warrant(pure, deterministic)]
+fn plus_constant(px: i64) -> i64 {
+    px + (1237 << 16)
+}
+
+// A tuple pattern on what a call returns: its fields are not followed into
+// the callee (#86).
+#[warrant(pure, deterministic)]
+fn split(x: i64) -> (i64, i64) {
+    (x, x)
+}
+
+#[warrant(pure, deterministic)]
+fn from_call(x: i64) -> i64 {
+    let x = x.clamp(-LIMIT, LIMIT);
+    let (p, _q) = split(x);
+    p + (x << 16)
+}
+
+// A field of a parameter is any value of its type.
+#[warrant(pure, deterministic)]
+fn field_of_parameter(pair: (i64, i64), x: i64) -> i64 {
+    let x = x.clamp(-LIMIT, LIMIT);
+    let (p, _q) = pair;
+    p + (x << 16)
+}
+
+// A tuple assigned twice is not followed, nor are its fields.
+#[warrant(pure, deterministic)]
+fn tuple_reassigned(x: i64, wide: bool) -> i64 {
+    let x = x.clamp(-LIMIT, LIMIT);
+    let mut t = (x, 0);
+    if wide {
+        t = (x << 16, 0);
+    }
+    let (p, _q) = t;
+    p + (x << 16)
+}
+
 fn main() {
     let _ = next(1);
     let _ = plus_parameter(1, 2);
@@ -88,4 +131,8 @@ fn main() {
     let _ = wide(1, 2);
     let _ = reassigned(1, true);
     let _ = caller(3);
+    let _ = plus_constant(1);
+    let _ = from_call(1);
+    let _ = field_of_parameter((1, 2), 3);
+    let _ = tuple_reassigned(1, true);
 }
