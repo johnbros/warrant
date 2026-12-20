@@ -1,4 +1,4 @@
-error: warrant_lint: in `dylint.toml`, `[warrant_lint]` has an unknown key `claim`; expected `claims`, `default`, `implicit_panics`, `pointer_widths` or `snapshot`
+error: warrant_lint: in `dylint.toml`, `[warrant_lint]` has an unknown key `claim`; expected `claims`, `default`, `implicit_panics`, `pointer_widths`, `snapshot` or `verifier`
 
 error: warrant_lint: in `dylint.toml`, `warrant_lint.snapshot` must be relative to the workspace root, not absolute, e.g. `snapshot = "warrant"`; found `"/srv/claims"`
 

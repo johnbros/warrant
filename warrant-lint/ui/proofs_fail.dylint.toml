@@ -1,0 +1,6 @@
+# Passed to the `proofs_fail` UI test as the workspace's `dylint.toml`.
+
+[warrant_lint]
+implicit_panics = ["bounds", "division", "overflow"]
+snapshot = "ui/proofs"
+verifier = "flux"

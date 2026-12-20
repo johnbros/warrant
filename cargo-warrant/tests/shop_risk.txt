@@ -9,6 +9,7 @@ pointer widths: `deterministic` covers machines of the checked target's width (`
   asserted, `assert(...)`: 2
   asserted, `table`: 2
   asserted by configuration: 1 entry
+  asserted by flux: 0 functions
   conditional: 10
 by file:
   app (bin): 42 claim items on 33 lines: 33 proven, 9 not
@@ -58,7 +59,7 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
   smi
     [warrant_lint.default] "smi" = "deterministic, pure": no snapshot file for `smi`
 
-conditional: proven apart from what callers pass; callers with claims are checked at the call, callers without are not
+conditional: proven apart from what callers pass, or, under `by(flux, requires)`, for the arguments the proof's `requires` allows; callers with claims are checked at the call, callers without are not
   sim (lib)
     apply_with = deterministic, pure  # default `sim`, apart from `rule`, `settle`
       deterministic: apart from `rule`, `settle`

@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v8: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v9: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -22,7 +22,7 @@
 //! item→3f1c…→pricing::quote→fn→1b0e5c2d7a9f3e41
 //! uses→3f1c…→c2d0…
 //! end→3f1c…→core→core::num::<impl u32>::to_le_bytes→written
-//! snapshot→# warrant claims v8: crate `store` (lib). Written by warrant-lint; do not edit.
+//! snapshot→# warrant claims v9: crate `store` (lib). Written by warrant-lint; do not edit.
 //! snapshot→pricing::quote = effects(db_read)
 //! ```
 //!
@@ -44,8 +44,14 @@
 //!   another workspace member: a call, a method call (resolved to the impl
 //!   where instance resolution can), an overloaded operator or implicit
 //!   `Deref`, a function passed as a value; and, where the lint computes
-//!   them for a function with claims, the destructors it runs and the impls
-//!   it reaches through generic code.
+//!   them for a function with claims, the destructors it runs.
+//! - `reached <caller> <impl>` (v9, M3c): the impls a function with claims
+//!   reaches through generic code or a conversion to `dyn`, where the
+//!   lint's check computed them. Before v9 these were `call` records; they
+//!   depend on the check's verdicts (an impl is reached when it does more
+//!   than its table entry), so fingerprints, which are computed before any
+//!   body is checked, leave them out, and they have a record of their own.
+//!   Everything that joins callers reads them as calls.
 //! - `exceeds <impl> <trait method> <entry> <treated> <more> <entry note>
 //!   <does>...` (v2, M2c) for each impl method of the unit with no
 //!   `#[warrant]` that the lint checked quietly against a table entry for
@@ -97,6 +103,10 @@
 //!   it, and `open` for a call that resolves to no one function (through
 //!   `dyn Trait`, a function value, or a generic parameter), named by the
 //!   trait method, or by the function value's type with crate `-`.
+//! - `fp <hash> <digest>` (v9, M3c) for each function of the unit, when
+//!   `dylint.toml` names a verifier (`[warrant_lint] verifier`): its
+//!   fingerprint as the lint computed it, the one a proofs file's entry
+//!   for it must match to be honoured (`crate::proofs`).
 //! - `snapshot <line>`, once per line of the unit's rendered claims
 //!   snapshot, in order; none when the unit has no snapshot file.
 //!
@@ -124,8 +134,9 @@ use crate::{Claims, Marks};
 /// left at warn level as one that breaks, so they are rechecked. `7` gives
 /// each `vouched` record the place in the caller's body (#73), so that
 /// `check` can point at it. `8` adds the records fingerprints are computed
-/// from (M3c): `item`, `uses` and `end`.
-pub const FACTS_VERSION: u32 = 8;
+/// from (M3c): `item`, `uses` and `end`. `9` moves the impls reached
+/// through generic code out of `call` into `reached`, and adds `fp` (M3c).
+pub const FACTS_VERSION: u32 = 9;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -341,6 +352,9 @@ pub struct Facts {
     pub impls: Vec<ImplOf>,
     /// `(caller, callee)`.
     pub calls: Vec<(DefHash, DefHash)>,
+    /// `(caller, impl)`: an impl a function with claims reaches through
+    /// generic code or a conversion to `dyn` (v9).
+    pub reached: Vec<(DefHash, DefHash)>,
     /// Each local impl method with no `#[warrant]` that does more than the
     /// table's entry for its trait method.
     pub exceeds: Vec<Exceeds>,
@@ -357,6 +371,8 @@ pub struct Facts {
     pub uses: Vec<(DefHash, DefHash)>,
     /// What the unit's items reach outside it (v8).
     pub ends: Vec<End>,
+    /// `(function, fingerprint)`, when the lint was given a verifier (v9).
+    pub fingerprints: Vec<(DefHash, Digest)>,
     /// The unit's rendered claims snapshot, `None` if it has none (its file
     /// would be removed).
     pub snapshot: Option<String>,
@@ -440,6 +456,12 @@ impl Facts {
         }
         for (caller, callee) in calls {
             text.push_str(&format!("call\t{caller}\t{callee}\n"));
+        }
+        let mut reached = self.reached.clone();
+        reached.sort();
+        reached.dedup();
+        for (caller, impl_fn) in reached {
+            text.push_str(&format!("reached\t{caller}\t{impl_fn}\n"));
         }
         let mut records: Vec<String> = self
             .exceeds
@@ -534,6 +556,12 @@ impl Facts {
             .collect();
         ends.sort();
         ends.dedup();
+        let mut fingerprints = self.fingerprints.clone();
+        fingerprints.sort();
+        fingerprints.dedup();
+        let fingerprints = fingerprints
+            .into_iter()
+            .map(|(function, digest)| format!("fp\t{function}\t{digest}"));
         for record in records
             .into_iter()
             .chain(vouched)
@@ -541,6 +569,7 @@ impl Facts {
             .chain(items)
             .chain(uses)
             .chain(ends)
+            .chain(fingerprints)
         {
             text.push_str(&record);
             text.push('\n');
@@ -593,6 +622,10 @@ impl Facts {
                     })
                 }
                 ["call", caller, callee] => facts.calls.push((hash(caller)?, hash(callee)?)),
+                ["reached", caller, impl_fn] => facts.reached.push((hash(caller)?, hash(impl_fn)?)),
+                ["fp", function, digest] => facts
+                    .fingerprints
+                    .push((hash(function)?, Digest::parse(digest).ok_or_else(bad)?)),
                 [
                     "exceeds",
                     impl_fn,
@@ -713,7 +746,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v8: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v9: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -891,6 +924,8 @@ mod tests {
                     kind: EndKind::Open,
                 },
             ],
+            fingerprints: vec![(h(2), Digest(0x1f2e_3d4c_5b6a_7980))],
+            reached: vec![(h(1), h(5)), (h(1), h(5))],
             snapshot: Some(
                 "# header\norders::Notifier::notify = effects(network)  # trait\n".into(),
             ),
@@ -902,7 +937,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v8: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v9: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -911,6 +946,7 @@ mod tests {
              impl\t00000000000000000000000000000004\t00000000000000000000000000000003\tinherits\n\
              call\t00000000000000000000000000000001\t00000000000000000000000000000002\n\
              call\t00000000000000000000000000000002\t00000000000000000000000000000001\n\
+             reached\t00000000000000000000000000000001\t00000000000000000000000000000005\n\
              exceeds\t00000000000000000000000000000005\tstd::iter::Iterator::next\tdeterministic, pure\t(unknown)\tdoes\tthe claims on `std::iter::Iterator::next` come from the table\tcalls `std::time::Instant::now`, which has effect `clock`\tcalls `f`, whose claims are unknown\n\
              exceeds\t00000000000000000000000000000007\tstd::ops::Drop::drop\tdeterministic, pure\t(unknown)\tmay a function value of type `fn()` (through `fire`)\tthe claims on `std::ops::Drop::drop` come from the table\tcalls `fire`, which calls a function value of type `fn()`, whose effects are unknown\n\
              vouched\t00000000000000000000000000000001\tdeclared\tpure\t00000000000000000000000000000005\tdeterministic, pure\tstore/src/log.rs:12:5\tcalls `<T as std::iter::Iterator>::next`\n\
@@ -922,6 +958,7 @@ mod tests {
              uses\t00000000000000000000000000000002\t00000000000000000000000000000009\n\
              end\t00000000000000000000000000000002\tcore\tcore::num::<impl u32>::to_le_bytes\twritten\n\
              end\t00000000000000000000000000000009\t-\tfn(u32) -> u32\topen\n\
+             fp\t00000000000000000000000000000002\t1f2e3d4c5b6a7980\n\
              snapshot\t# header\n\
              snapshot\torders::Notifier::notify = effects(network)  # trait\n"
         );
@@ -939,6 +976,8 @@ mod tests {
         assert_eq!(read.items, sample().items);
         assert_eq!(read.uses, vec![(h(2), h(9))]);
         assert_eq!(read.ends, sample().ends);
+        assert_eq!(read.reached, vec![(h(1), h(5))]);
+        assert_eq!(read.fingerprints, sample().fingerprints);
         assert_eq!(read.snapshot_file(), "store.lib.claims");
         assert_eq!(read.snapshot, sample().snapshot);
     }
@@ -991,7 +1030,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v8: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v9: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -1026,7 +1065,13 @@ mod tests {
             Facts::parse("# warrant facts v7: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(7))
         );
-        let header = "# warrant facts v8: crate `a` (lib), warrant-lint 0.0.0\n";
+        // A v8 lint's `call` records hold the impls reached through
+        // generic code, which fingerprints leave out (M3c).
+        assert_eq!(
+            Facts::parse("# warrant facts v8: crate `a` (lib), warrant-lint 0.0.0\n"),
+            Err(FactsError::Version(8))
+        );
+        let header = "# warrant facts v9: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -1034,6 +1079,9 @@ mod tests {
             "fn\t00000000000000000000000000000001\tf\tpure\tnot marks",
             "impl\t00000000000000000000000000000001",
             "call\t00000000000000000000000000000001\tx",
+            "reached\t00000000000000000000000000000001",
+            "fp\t00000000000000000000000000000001\tnot a digest",
+            "fp\t00000000000000000000000000000001",
             "exceeds\t00000000000000000000000000000001\tT::m\tpure\tpure\tdoes",
             "exceeds\t00000000000000000000000000000001\tT::m\tnot claims\tpure\tdoes\tnote",
             // v3's record, without `<more>`.
@@ -1073,7 +1121,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v8"
+            "line 1: the facts are format v1, and this reader reads v9"
         );
     }
 }

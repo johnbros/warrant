@@ -104,13 +104,14 @@ pub fn collect<'a>(
             // a change to the entry would show nowhere.
             marks.set_table();
             Some(claims)
-        } else if marks.has_silenced() {
+        } else if marks.has_silenced() || marks.proof().is_some() {
             // An impl method held to its trait method's declared contract
             // has no line of its own: the trait method's stands for it. Not
             // when a finding against that contract in its body passed the
             // build, silenced (#45) or left at warn level (#61): then the
             // trait's line would read as holding for every impl, so this
-            // one gets a line with the claims it is held to.
+            // one gets a line with the claims it is held to. Likewise when
+            // a proof discharged panics in its body (M3c).
             held_to(def_id)
         } else {
             None
@@ -182,7 +183,7 @@ pub fn write(cx: &LateContext<'_>, dir: &str, collected: &Collected) {
 /// from. Cargo runs rustc with `CARGO` and `CARGO_MANIFEST_DIR` set; this
 /// asks the same cargo where the workspace of that package is, which is how
 /// Dylint finds `dylint.toml` too.
-fn workspace_root() -> Result<PathBuf, String> {
+pub(crate) fn workspace_root() -> Result<PathBuf, String> {
     let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
         .ok_or("`CARGO_MANIFEST_DIR` is not set; is this run through `cargo dylint`?")?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

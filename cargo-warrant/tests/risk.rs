@@ -160,6 +160,7 @@ fn risk_at_a_revision_and_the_working_tree() {
   asserted, `assert(...)`: 0
   asserted, `table`: 1
   asserted by configuration: 0 entries
+  asserted by flux: 0 functions
   conditional: 0
 by file:
   store (lib): 3 claim items on 2 lines: 2 proven, 1 not
@@ -192,6 +193,7 @@ pointer widths: `deterministic` covers machines of the checked target's width (`
   asserted, `assert(...)`: 1
   asserted, `table`: 1
   asserted by configuration: 0 entries
+  asserted by flux: 0 functions
   conditional: 0
 by file:
   store (lib): 4 claim items on 3 lines: 1 proven, 3 not

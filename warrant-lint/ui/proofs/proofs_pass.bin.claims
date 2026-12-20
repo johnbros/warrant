@@ -1,0 +1,9 @@
+# warrant claims v9: crate `proofs_pass` (bin). Written by warrant-lint; do not edit.
+area = deterministic, pure  # by(flux)
+first = deterministic, pure  # by(flux)
+get = deterministic, pure  # by(flux)
+ident = deterministic, pure
+lerp = deterministic, pure  # by(flux)
+raw = deterministic, pure
+square = deterministic, pure  # by(flux, requires)
+total = deterministic, pure  # by(flux)

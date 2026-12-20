@@ -113,7 +113,7 @@ impl Graph {
                     },
                 );
             }
-            for &(caller, callee) in &unit.calls {
+            for &(caller, callee) in unit.calls.iter().chain(&unit.reached) {
                 graph.callers.entry(callee).or_default().insert(caller);
             }
             for relation in &unit.impls {
@@ -220,6 +220,9 @@ impl Graph {
         for (caller, callee) in &unit.calls {
             lines.push(format!("call {} -> {}", name(caller), name(callee)));
         }
+        for (caller, impl_fn) in &unit.reached {
+            lines.push(format!("reached {} -> {}", name(caller), name(impl_fn)));
+        }
         for exceeds in &unit.exceeds {
             let treated = exceeds
                 .treated
@@ -283,6 +286,16 @@ impl Graph {
                 && let Some(closure) = scope.closure(item.hash, &origins)
             {
                 line.push_str(&format!(", fp {}", closure.fingerprint));
+                // The lint's own, written when it was given a verifier (v9),
+                // differs only if it saw the workspace's packages otherwise.
+                if let Some((_, lints)) = unit
+                    .fingerprints
+                    .iter()
+                    .find(|(function, _)| *function == item.hash)
+                    && *lints != closure.fingerprint
+                {
+                    line.push_str(&format!(" (the lint's: {lints})"));
+                }
             }
             lines.push(line);
         }

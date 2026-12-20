@@ -2,7 +2,8 @@
 //! `[warrant_lint.default]` key that names nothing from one that names a
 //! module of a target this build does not see (#22 gaps follow-up,
 //! provisional; see [`Warrant::check_default_keys`](crate)), and which
-//! crates are the workspace's, for the facts file (M2b, M2c).
+//! crates are the workspace's, for the facts file (M2b, M2c), and what the
+//! packages outside it are, for fingerprints (M3c).
 //!
 //! Asked of the same cargo that runs rustc (`CARGO`), in the package's
 //! directory (`CARGO_MANIFEST_DIR`), with `cargo metadata --offline`, which
@@ -10,7 +11,10 @@
 //! goes wrong gives `None`, and the checks that need it are skipped: a
 //! missed typo is better than a false one.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
+
+use warrant_core::fingerprint::Package;
 
 /// The targets of the workspace's packages, and the crates they depend on.
 pub struct Workspace {
@@ -24,6 +28,13 @@ pub struct Workspace {
     /// workspace members included, sorted; only the members' when read
     /// without dependencies.
     pub crates: Vec<String>,
+    /// For each crate name of a library of a package outside the
+    /// workspace, from a registry or git, its packages: what a fingerprint
+    /// names them by (M3c). As `cargo warrant facts` reads them
+    /// (`cargo-warrant/src/collect.rs`); a path dependency outside the
+    /// workspace is left out, so a fingerprint counts it open. Empty when
+    /// read without dependencies.
+    pub packages: BTreeMap<String, BTreeSet<Package>>,
 }
 
 /// One target of a workspace member.
@@ -62,9 +73,21 @@ impl Workspace {
             .collect();
         let mut targets = Vec::new();
         let mut crates = Vec::new();
+        let mut packages: BTreeMap<String, BTreeSet<Package>> = BTreeMap::new();
         for package in metadata["packages"].as_array()? {
             let id = package["id"].as_str()?;
             let member = members.contains(&id);
+            let source = match package["source"].as_str() {
+                Some(source)
+                    if source.starts_with("registry+") || source.starts_with("sparse+") =>
+                {
+                    Some("registry".to_owned())
+                }
+                Some(source) if source.starts_with("git+") => source
+                    .rsplit_once('#')
+                    .map(|(_, commit)| format!("git {commit}")),
+                _ => None,
+            };
             let manifest = package["manifest_path"].as_str()?;
             let package_dir = std::path::Path::new(manifest)
                 .parent()?
@@ -79,6 +102,21 @@ impl Workspace {
                 let crate_name = target["name"].as_str()?.replace('-', "_");
                 if kinds.iter().any(|kind| is_library(kind)) {
                     crates.push(crate_name.clone());
+                    if let (false, Some(source), Some(name), Some(version)) = (
+                        member,
+                        &source,
+                        package["name"].as_str(),
+                        package["version"].as_str(),
+                    ) {
+                        packages
+                            .entry(crate_name.clone())
+                            .or_default()
+                            .insert(Package {
+                                name: name.to_owned(),
+                                version: version.to_owned(),
+                                source: source.clone(),
+                            });
+                    }
                 }
                 if member {
                     targets.push(Target {
@@ -95,6 +133,7 @@ impl Workspace {
             root,
             targets,
             crates,
+            packages,
         })
     }
 

@@ -134,7 +134,8 @@ pub fn plan(root: &Path, base: &str, commit: &str, dylint_args: &[String]) -> Re
             warrant_package,
         });
     }
-    let (_, snapshot_files) = crate::Side::WorkingTree.snapshot_files(root, Some(&dir))?;
+    let (_, files) = crate::Side::WorkingTree.snapshot_files(root, Some(&dir))?;
+    let snapshot_files = crate::claims_files(&files);
     let selection = since::select(
         &since::Workspace {
             members,

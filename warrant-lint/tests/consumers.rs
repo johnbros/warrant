@@ -1237,6 +1237,197 @@ fn check_through_a_facade() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+/// A function of `store` proven not to panic by flux only under its
+/// `requires`, for `check_proofs_on_a_copy_of_the_shop`.
+const PROVED: &str = "\
+//! A function whose proof by flux holds only under its `requires`.
+
+use warrant_macros::warrant;
+
+/// Halves the value; panics on `None`, which its callers never pass.
+#[warrant(pure)]
+pub fn halve(x: Option<u32>) -> u32 {
+    x.unwrap() / 2
+}
+";
+
+/// A caller in `app` with no proof of its own, so charged for the call.
+const HALVING: &str = "\
+//! Calls a function of `store` whose proof holds only under its `requires`.
+
+use warrant_macros::warrant;
+
+/// Half of `x`. Not proven itself, so the call is charged `may_panic`.
+#[warrant(pure)]
+pub fn half_of(x: u32) -> u32 {
+    store::proved::halve(Some(x))
+}
+";
+
+/// The header of the copy's `warrant/store.lib.proofs`.
+const PROOFS_HEADER: &str = "\
+# warrant proofs v1: crate `store` (lib). Written by cargo warrant prove; do not edit.
+# verifier: flux 0123456789abcdef0123456789abcdef01234567
+# settings: check-overflow=strict
+# pointer width: 64
+";
+
+/// A proofs file in a copy of the shop whose `dylint.toml` names the
+/// verifier (M3c): a fresh `requires` entry in `store` discharges the
+/// function's own panic and charges a caller in `app` that has no proof,
+/// across the crates, and `check` passes it; once the function changes,
+/// the entry is stale, `check` fails on it, and the lint charges the panic
+/// in `store` again, with a note; without the verifier, `check` notes
+/// that nothing reads the file.
+#[test]
+fn check_proofs_on_a_copy_of_the_shop() {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let shop = Path::new(env!("CARGO_TARGET_TMPDIR")).join("proofs");
+    if shop.exists() {
+        std::fs::remove_dir_all(&shop).unwrap();
+    }
+    copy_shop(&shop);
+    edit(&shop.join("dylint.toml"), |text| {
+        text.replace(
+            "snapshot = \"warrant\"\n",
+            "snapshot = \"warrant\"\nverifier = \"flux\"\n",
+        )
+    });
+    std::fs::write(shop.join("store/src/proved.rs"), PROVED).unwrap();
+    edit(&shop.join("store/src/lib.rs"), |text| {
+        text.replace("pub mod pricing;\n", "pub mod pricing;\npub mod proved;\n")
+    });
+    std::fs::write(shop.join("app/src/halving.rs"), HALVING).unwrap();
+    edit(&shop.join("app/src/main.rs"), |text| {
+        text.replace("mod history;\n", "mod halving;\nmod history;\n")
+    });
+
+    // No proofs file yet: `halve`'s `unwrap` stops `store`. Its
+    // fingerprint is in the dump.
+    let output = warrant(&shop, &["facts"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "\n{stderr}");
+    assert!(
+        stderr.contains(
+            "error: `proved::halve` is declared `pure` but calls `std::option::Option::unwrap`"
+        ),
+        "\n{stderr}"
+    );
+    let dump = stdout(&output);
+    let line = dump
+        .lines()
+        .find(|line| line.trim_start().starts_with("item fn proved::halve "))
+        .unwrap_or_else(|| panic!("no fingerprint for `proved::halve`\n{dump}"));
+    assert!(!line.contains("the lint's"), "{line}");
+    let fp = line.rsplit(", fp ").next().unwrap().to_owned();
+    assert_eq!(fp.len(), 16, "{line}");
+
+    // A fresh entry with `requires`: `store` passes, with the mark, and
+    // `half_of` in `app` is charged for the call. The proofs file is new,
+    // so `store`'s source is touched for cargo to check it again.
+    let proofs = shop.join("warrant/store.lib.proofs");
+    std::fs::write(
+        &proofs,
+        format!("{PROOFS_HEADER}proved::halve = verified, requires  # fp {fp}\n"),
+    )
+    .unwrap();
+    std::fs::write(shop.join("store/src/proved.rs"), PROVED).unwrap();
+    let output = warrant(&shop, &["facts"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "\n{stderr}");
+    assert!(
+        !stderr.contains("`proved::halve` is declared"),
+        "\n{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "error: `halving::half_of` is declared `pure` but calls `store::proved::halve`, which \
+             has effect `may_panic`"
+        ),
+        "\n{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "= note: `store::proved::halve` is proven not to panic by flux only for the \
+             arguments its `requires` allows (`by(flux, requires)`), so a caller without a fresh \
+             proof of its own is charged `may_panic` for calling it"
+        ),
+        "\n{stderr}"
+    );
+    let claims = std::fs::read_to_string(shop.join("warrant/store.lib.claims")).unwrap();
+    assert!(
+        claims.contains("\nproved::halve = pure  # by(flux, requires)\n"),
+        "\n{claims}"
+    );
+    let output = warrant(&shop, &["check"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stdout(&output),
+        "error: `cargo dylint` reported 15 errors, printed above\n\ncheck failed: 1 error\n",
+        "\n{stderr}"
+    );
+
+    // `halve` changes, so the entry is stale, and so is one for a function
+    // `store` does not have: `check` fails on both, and the lint charges
+    // `halve`'s panic again, with a note, which stops `store`.
+    edit(&shop.join("store/src/proved.rs"), |text| {
+        text.replace("x.unwrap() / 2", "x.unwrap() / 4")
+    });
+    edit(&proofs, |text| {
+        format!("{text}refunds::total = verified  # fp 0123456789abcdef\n")
+    });
+    let output = warrant(&shop, &["check"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "\n{report}\n{stderr}");
+    let now = report
+        .split("`proved::halve`'s fingerprint is ")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .unwrap_or_else(|| panic!("no new fingerprint\n{report}"));
+    assert_ne!(now, fp);
+    let stale = format!(
+        "error: stale proofs: 2 entries in `warrant/store.lib.proofs` no longer match the code of \
+         `store (lib)`\n  \
+         = note: `proved::halve`'s fingerprint is {now}, and its proof is of {fp}\n  \
+         = note: `refunds::total` is no function of `store (lib)`\n  \
+         = help: rerun `cargo warrant prove` and commit `warrant/store.lib.proofs`; until then \
+         warrant-lint charges the panics these proofs discharged\n"
+    );
+    assert!(report.contains(&stale), "\n{report}");
+    assert!(
+        stderr.contains(&format!(
+            "= note: the proof of `proved::halve` by flux in `warrant/store.lib.proofs` is stale: \
+             its fingerprint is now {now}, and the proof is of {fp}, so the panics it discharged \
+             are charged again; rerun `cargo warrant prove` and commit the file"
+        )),
+        "\n{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "warning: warrant_lint: the proofs file `warrant/store.lib.proofs` has an entry for \
+             `refunds::total`, which is no function of this crate, so it is stale"
+        ),
+        "\n{stderr}"
+    );
+
+    // Without the verifier, nothing reads the proofs file, and `check`
+    // says so.
+    edit(&shop.join("dylint.toml"), |text| {
+        text.replace("verifier = \"flux\"\n", "")
+    });
+    let output = warrant(&shop, &["check"], &[]);
+    let report = stdout(&output);
+    assert!(
+        report.contains(
+            "`warrant` holds proofs files, and `dylint.toml` names no `[warrant_lint] verifier`, \
+             so neither warrant-lint nor this check reads them"
+        ),
+        "\n{report}"
+    );
+    assert!(!report.contains("stale proofs"), "\n{report}");
+}
+
 /// Copies the shop to `to`, with `warrant-macros` found from there.
 fn copy_shop(to: &Path) {
     copy_dir(&fixture_dir(), to);

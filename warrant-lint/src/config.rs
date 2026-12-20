@@ -56,6 +56,17 @@
 //! # or: implicit_panics = ["calls", "bounds", "division", "overflow"]
 //! ```
 //!
+//! And it names the verifier whose proofs the lint reads (M3c,
+//! `warrant_core::proofs`): with it set, the lint reads each crate's
+//! proofs file from the snapshot directory, and a fresh proof discharges
+//! the `may_panic` charges in its function's body. Unset, no proofs file is
+//! read:
+//!
+//! ```toml
+//! [warrant_lint]
+//! verifier = "flux"
+//! ```
+//!
 //! The built-in table also says which of its decisions are deliberate
 //! (#71): `[warrant_lint.withheld]` in `std.toml` gives a reason for each
 //! key whose missing property, or missing entry, was decided, so the help
@@ -78,6 +89,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use warrant_core::implicit::{self, ImplicitPanics, PanicKind};
+use warrant_core::proofs::Verifier;
 use warrant_core::widths::{self, PointerWidths};
 use warrant_core::{Defaults, Table};
 
@@ -109,6 +121,10 @@ const IMPLICIT: &str = "implicit_panics";
 /// The key for the pointer widths `deterministic` covers (#72). Only the
 /// user's `dylint.toml` may set it.
 const WIDTHS: &str = "pointer_widths";
+
+/// The key that names the verifier whose proofs files the lint reads (M3c).
+/// Only the user's `dylint.toml` may set it.
+const VERIFIER: &str = "verifier";
 
 /// The key for the built-in table's deliberate decisions (#71): only the
 /// built-in table may set it.
@@ -283,6 +299,9 @@ pub struct Config {
     /// The pointer widths `deterministic` covers, if `dylint.toml` lists
     /// them; unset, the width of the target being checked (#72).
     pub pointer_widths: Option<PointerWidths>,
+    /// The verifier whose proofs files the lint reads from the snapshot
+    /// directory (M3c); `None` (the default) reads none.
+    pub verifier: Option<Verifier>,
     /// The built-in table's reasons for what it withholds on purpose: a
     /// property a listed key lacks, or a key left unlisted (#71). By
     /// pattern, as table keys are; see [`Config::withheld`].
@@ -346,14 +365,17 @@ impl Config {
             return;
         };
         for key in section.keys().filter(|key| {
-            ![CLAIMS, DEFAULT, IMPLICIT, SNAPSHOT, WIDTHS].contains(&key.as_str())
+            ![CLAIMS, DEFAULT, IMPLICIT, SNAPSHOT, VERIFIER, WIDTHS].contains(&key.as_str())
                 && !([WITHHELD, INDEX, RANGE].contains(&key.as_str()) && origin == Origin::Builtin)
                 && !(key.as_str() == DIVISOR && origin == Origin::ImplicitPanics)
         }) {
             self.errors.push(format!(
                 "in {origin}, `[{SECTION}]` has an unknown key `{key}`; expected `{CLAIMS}`, \
-                 `{DEFAULT}`, `{IMPLICIT}`, `{WIDTHS}` or `{SNAPSHOT}`"
+                 `{DEFAULT}`, `{IMPLICIT}`, `{WIDTHS}`, `{SNAPSHOT}` or `{VERIFIER}`"
             ));
+        }
+        if let Some(verifier) = section.get(VERIFIER) {
+            self.set_verifier(verifier, origin);
         }
         if let Some(snapshot) = section.get(SNAPSHOT) {
             self.set_snapshot(snapshot, origin);
@@ -674,6 +696,26 @@ impl Config {
         Some(module.to_owned())
     }
 
+    /// Reads `verifier = "flux"`: the verifier whose proofs files are read
+    /// (M3c), which needs the snapshot directory they are in.
+    fn set_verifier(&mut self, value: &toml::Value, origin: Origin) {
+        let problem = match value.as_str() {
+            _ if origin != Origin::DylintToml => "can only be set in `dylint.toml`",
+            None => "must be a string naming a verifier",
+            Some(name) => match Verifier::from_name(name) {
+                Some(verifier) => {
+                    self.verifier = Some(verifier);
+                    return;
+                }
+                None => "names no verifier Warrant reads proofs from; the one it reads is `flux`",
+            },
+        };
+        self.errors.push(format!(
+            "in {origin}, `{SECTION}.{VERIFIER}` {problem}, e.g. `{VERIFIER} = \"flux\"`; \
+             found `{value}`"
+        ));
+    }
+
     /// Reads `snapshot = "dir"`: a relative path, so the snapshot lands in
     /// the same place on every machine.
     fn set_snapshot(&mut self, value: &toml::Value, origin: Origin) {
@@ -786,7 +828,7 @@ mod tests {
             config.errors,
             [
                 "in `dylint.toml`, `[warrant_lint]` has an unknown key `claim`; expected `claims`, \
-                 `default`, `implicit_panics`, `pointer_widths` or `snapshot`",
+                 `default`, `implicit_panics`, `pointer_widths`, `snapshot` or `verifier`",
                 "in `dylint.toml`, `warrant_lint.snapshot` must be relative to the workspace \
                  root, not absolute, e.g. `snapshot = \"warrant\"`; found `\"/abs\"`",
                 "in `dylint.toml`, `[warrant_lint.claims]` entry `\"number\"` must be a string of \
@@ -888,6 +930,54 @@ mod tests {
             ]
         );
         assert_eq!(config.snapshot, None);
+    }
+
+    /// `verifier` (M3c): unset by default; `"flux"` when set; anything
+    /// else, or set outside `dylint.toml`, is an error.
+    #[test]
+    fn verifier_is_unset_by_default_and_flux_when_set() {
+        let mut config = Config::default();
+        config.add_builtin();
+        assert_eq!(config.verifier, None);
+        let read = |text: &str, origin: Origin| {
+            let mut config = Config::default();
+            config.add_section(&section(text), origin);
+            (config.verifier, config.errors)
+        };
+        assert_eq!(
+            read("[warrant_lint]\nverifier = \"flux\"\n", Origin::DylintToml),
+            (Some(Verifier::Flux), Vec::new())
+        );
+        assert_eq!(
+            read("[warrant_lint]\nverifier = \"kani\"\n", Origin::DylintToml),
+            (
+                None,
+                vec![
+                    "in `dylint.toml`, `warrant_lint.verifier` names no verifier Warrant reads \
+                     proofs from; the one it reads is `flux`, e.g. `verifier = \"flux\"`; found \
+                     `\"kani\"`"
+                        .to_owned()
+                ]
+            )
+        );
+        assert_eq!(
+            read("[warrant_lint]\nverifier = 1\n", Origin::DylintToml).1,
+            [
+                "in `dylint.toml`, `warrant_lint.verifier` must be a string naming a verifier, \
+                 e.g. `verifier = \"flux\"`; found `1`"
+            ]
+        );
+        assert_eq!(
+            read("[warrant_lint]\nverifier = \"flux\"\n", Origin::Builtin),
+            (
+                None,
+                vec![
+                    "in the built-in table, `warrant_lint.verifier` can only be set in \
+                     `dylint.toml`, e.g. `verifier = \"flux\"`; found `\"flux\"`"
+                        .to_owned()
+                ]
+            )
+        );
     }
 
     #[test]
@@ -1220,7 +1310,7 @@ mod tests {
             config.errors,
             [
                 "in `dylint.toml`, `[warrant_lint]` has an unknown key `divisor`; expected \
-                 `claims`, `default`, `implicit_panics`, `pointer_widths` or `snapshot`"
+                 `claims`, `default`, `implicit_panics`, `pointer_widths`, `snapshot` or `verifier`"
             ]
         );
         assert!(config.divisors.is_empty());
@@ -1326,9 +1416,9 @@ mod tests {
             config.errors,
             [
                 "in `dylint.toml`, `[warrant_lint]` has an unknown key `index`; expected `claims`, \
-                 `default`, `implicit_panics`, `pointer_widths` or `snapshot`",
+                 `default`, `implicit_panics`, `pointer_widths`, `snapshot` or `verifier`",
                 "in `dylint.toml`, `[warrant_lint]` has an unknown key `range`; expected `claims`, \
-                 `default`, `implicit_panics`, `pointer_widths` or `snapshot`",
+                 `default`, `implicit_panics`, `pointer_widths`, `snapshot` or `verifier`",
             ]
         );
         assert!(config.indices.is_empty() && config.ranges.is_empty());

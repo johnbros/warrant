@@ -1,0 +1,7 @@
+# warrant proofs v1: crate `proofs_fail` (bin). Written by cargo warrant prove; do not edit.
+# verifier: flux 0123456789abcdef0123456789abcdef01234567
+# settings: check-overflow=strict
+# pointer width: 64
+gone = verified  # fp 0123456789abcdef
+lerp = verified  # fp 0123456789abcdef
+square = verified, requires  # fp 344021d1590693dd

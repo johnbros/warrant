@@ -294,7 +294,7 @@ store (lib)
         (
             "",
             "error: claims/old.lib.claims: line 1: the snapshot is format v4, too old to read \
-             (v5 to v8 are read); rerun `cargo dylint` with a newer warrant-lint and commit the \
+             (v5 to v9 are read); rerun `cargo dylint` with a newer warrant-lint and commit the \
              files\n",
             2
         )
@@ -391,7 +391,7 @@ fn fails_before_the_build() {
         (
             String::new(),
             "error: HEAD:warrant/old.lib.claims: line 1: the snapshot is format v4, too old to \
-             read (v5 to v8 are read); rerun `cargo dylint` with a newer warrant-lint and commit \
+             read (v5 to v9 are read); rerun `cargo dylint` with a newer warrant-lint and commit \
              the files\n"
                 .to_owned(),
             2
@@ -1141,4 +1141,110 @@ Functions whose claims did not change, by crate: `sim (lib)` 2, `store (lib)` 4.
         ),
         "{err}"
     );
+}
+
+/// The header of a proofs file for `fx (lib)` with `settings` (M3c).
+fn proofs_header(settings: &str) -> String {
+    format!(
+        "# warrant proofs v1: crate `fx` (lib). Written by cargo warrant prove; do not edit.\n\
+         # verifier: flux 0123456789abcdef0123456789abcdef01234567\n\
+         # settings: {settings}\n\
+         # pointer width: 64\n"
+    )
+}
+
+/// Proofs by flux at revisions (M3c): a proof appearing weakens the
+/// warrant, one with `requires` voids it, and a proofs file whose header
+/// has weaker settings voids every line with a proof; `risk` names flux in
+/// the trusted base and counts the items it proves.
+#[test]
+fn proofs_at_revisions() {
+    let repo = Repo::new("proofs_at_revisions");
+    repo.write(
+        "ws/dylint.toml",
+        "[warrant_lint]\nsnapshot = \"warrant\"\nverifier = \"flux\"\n",
+    );
+    repo.write(
+        "ws/warrant/fx.lib.claims",
+        &(header(9, "fx", "lib") + "lerp = pure\nsquare = pure\n"),
+    );
+    repo.commit("unproven");
+    repo.write(
+        "ws/warrant/fx.lib.claims",
+        &(header(9, "fx", "lib")
+            + "lerp = pure  # by(flux)\nsquare = pure  # by(flux, requires)\n"),
+    );
+    let entries = "lerp = verified  # fp 1f2e3d4c5b6a7980\n\
+                   square = verified, requires  # fp 6561cdd6d92b0638\n";
+    repo.write(
+        "ws/warrant/fx.lib.proofs",
+        &(proofs_header("check-overflow=strict") + entries),
+    );
+    repo.commit("proven");
+    repo.write(
+        "ws/warrant/fx.lib.proofs",
+        &(proofs_header("check-overflow=lazy") + entries),
+    );
+    repo.commit("lazier");
+
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD~2", "HEAD~1"]),
+        (
+            "\
+fx (lib)
+  voided:
+    square = pure  # (none) -> by(flux, requires)
+      panics discharged by flux, under its `requires`: callers without a proof of their own are charged `may_panic` for calling it
+  warrant weakened:
+    lerp = pure  # (none) -> by(flux)
+      panics discharged by flux: may_panic: checked -> proven by flux
+"
+            .to_owned(),
+            String::new(),
+            1
+        )
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD~1", "HEAD~2"]),
+        (
+            "\
+fx (lib)
+  strengthened:
+    lerp = pure  # by(flux) -> (none)
+      panics no longer discharged by flux: may_panic: proven by flux -> checked
+    square = pure  # by(flux, requires) -> (none)
+      panics no longer discharged by flux, under its `requires`: may_panic: conditional -> checked, and callers are no longer charged for calling it
+"
+            .to_owned(),
+            String::new(),
+            0
+        )
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD~1", "HEAD"]),
+        (
+            "\
+fx (lib)
+  voided:
+    lerp = pure  # by(flux)
+      flux's settings weakened: setting check-overflow=strict -> check-overflow=lazy
+    square = pure  # by(flux, requires)
+      flux's settings weakened: setting check-overflow=strict -> check-overflow=lazy
+"
+            .to_owned(),
+            String::new(),
+            1
+        )
+    );
+    let (map, err, code) = repo.warrant("ws", &["risk", "HEAD~1"]);
+    assert_eq!((err.as_str(), code), ("", 0));
+    for line in [
+        "trusted for `by(flux)` marks: flux at 0123456789abcdef0123456789abcdef01234567, with \
+         settings `check-overflow=strict`, for 64-bit targets: fx (lib)\n",
+        "2 claim items on 2 lines in 1 file: 1 proven (1 of them by flux), 1 not\n",
+        "  conditional: 1\n",
+        "    square = pure  # by(flux, requires)\n      pure: by(flux, requires)\n",
+    ] {
+        assert!(map.contains(line), "no {line:?} in\n{map}");
+    }
 }

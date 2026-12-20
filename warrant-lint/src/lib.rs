@@ -78,11 +78,12 @@ mod eval;
 mod facts;
 mod fingerprint;
 mod paths;
+mod proofs;
 mod snapshot;
 mod workspace;
 
 use std::borrow::Cow;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -102,7 +103,7 @@ use rustc_middle::hir::nested_filter::OnlyBodies;
 use rustc_middle::mir::{self, ClearCrossCrate, TerminatorKind};
 use rustc_middle::traits::ImplSource;
 use rustc_middle::ty::adjustment::{Adjust, DerefAdjustKind, PointerCoercion};
-use rustc_middle::ty::print::with_no_trimmed_paths;
+use rustc_middle::ty::print::{with_no_trimmed_paths, with_no_visible_paths};
 use rustc_middle::ty::{self, GenericArgsRef, Ty, TyCtxt, TypeVisitableExt, Upcast};
 use rustc_mir_dataflow::impls::MaybeInitializedPlaces;
 use rustc_mir_dataflow::move_paths::{LookupResult, MoveData};
@@ -493,8 +494,32 @@ struct Warrant {
     /// [`Warrant::note_edges`]).
     noting_initialisers: RefCell<Vec<DefId>>,
     /// What each item of the crate refers to, for the fingerprint records
-    /// in the facts file (M3c, see [`fingerprint`]).
+    /// in the facts file (M3c, see [`fingerprint`]). Noted before any body
+    /// is checked (see [`Warrant::note_crate`]), so that fingerprints are
+    /// known while bodies are checked.
     reach: fingerprint::Reach,
+    /// `(caller, impl)` for the impls a check found a function with claims
+    /// reaches through generic code or a conversion to `dyn`, for the facts
+    /// file's `reached` records (v9). Kept apart from `edges`, which
+    /// fingerprints are computed from before any check (M3c).
+    reached: RefCell<Vec<(DefId, DefId)>>,
+    /// The fingerprint records, computed once, when first needed (see
+    /// [`Warrant::records`]).
+    records: OnceCell<facts::Fingerprints>,
+    /// Each function's fingerprint, when `dylint.toml` names a verifier
+    /// (M3c, see [`proofs`]); empty otherwise.
+    fingerprints: HashMap<DefId, warrant_core::fingerprint::Digest>,
+    /// What the crate's proofs file says of each function it lists as
+    /// verified, when `dylint.toml` names a verifier (M3c). Only looked up.
+    proofs: HashMap<DefId, proofs::ProofState>,
+    /// Whether a local function whose proof holds under its `requires`
+    /// has panics the proof discharges, so that its callers answer for
+    /// them (see [`Warrant::requires`]). Only looked up.
+    requires_probed: RefCell<HashMap<DefId, bool>>,
+    /// The claims snapshots of other workspace crates, read when a call
+    /// into one needs its marks (see [`Warrant::requires`]). Only looked
+    /// up.
+    foreign_snapshots: RefCell<HashMap<String, Option<warrant_core::SnapshotFile>>>,
 }
 
 /// A place where the check of a function with claims took a table entry's
@@ -523,6 +548,9 @@ struct VouchedAt {
 struct Quiet {
     findings: Vec<Finding>,
     vouched: Vec<VouchedAt>,
+    /// Whether a fresh proof the walk was made under discharged a
+    /// `may_panic` charge in the body (M3c, see [`Proof`]).
+    discharged: bool,
 }
 
 /// What a quiet check is of: a local trait impl method with no `#[warrant]`,
@@ -586,6 +614,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
     dylint_linting::init_config(sess);
     let config = Arc::new(Config::load());
     paths::use_config(Arc::clone(&config));
+    proofs::track(sess, &config);
     lint_store.register_lints(&[
         WARRANT_DETERMINISTIC,
         WARRANT_EFFECTS,
@@ -612,6 +641,12 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             compile_time: OnceCell::new(),
             noting_initialisers: RefCell::default(),
             reach: fingerprint::Reach::default(),
+            reached: RefCell::default(),
+            records: OnceCell::new(),
+            fingerprints: HashMap::new(),
+            proofs: HashMap::new(),
+            requires_probed: RefCell::default(),
+            foreign_snapshots: RefCell::default(),
         })
     }));
 }
@@ -622,6 +657,14 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         // state is missing, and lints may pass that should not.
         for error in &self.config.errors {
             cx.tcx.dcx().err(format!("warrant_lint: {error}"));
+        }
+        // What each body names, before any is checked: fingerprints are
+        // computed from it, and a proof is honoured only while its
+        // function's fingerprint matches (M3c).
+        self.note_crate(cx);
+        if self.config.verifier.is_some() {
+            self.fingerprints = self.function_fingerprints(cx);
+            self.proofs = proofs::read(cx, &self.config, &self.fingerprints);
         }
     }
 
@@ -645,6 +688,16 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
                     governing.inherited.is_some().then_some(governing.claims)
                 },
                 |def_id, marks| {
+                    // Only where the proof discharged something (M3c).
+                    if let (Some(verifier), Some(state)) =
+                        (self.config.verifier, self.proofs.get(&def_id))
+                        && state.discharged.get()
+                    {
+                        marks.set_proof(warrant_core::ProofMark {
+                            verifier,
+                            requires: state.verdict == warrant_core::proofs::Verdict::Requires,
+                        });
+                    }
                     let Some(noted) = noted.get(&def_id) else {
                         return;
                     };
@@ -678,21 +731,24 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             .iter()
             .filter_map(|(def_id, ..)| self.exceeds(cx, *def_id))
             .collect();
+        self.records(cx);
+        let fingerprints = self.records.take().expect("computed above");
         let edges = self.edges.take();
+        let reached = self.reached.take();
         let vouched = self.vouched.take();
         let follows = self.follows.take();
-        let paths: HashMap<DefId, String> = collected
-            .functions
+        let mut function_fps: Vec<(DefId, warrant_core::fingerprint::Digest)> = self
+            .fingerprints
             .iter()
-            .map(|(def_id, path, _)| (*def_id, path.clone()))
+            .map(|(def_id, digest)| (*def_id, *digest))
             .collect();
-        let fingerprints = fingerprint::records(cx, &self.reach, &paths, &|def_id| {
-            self.in_workspace(cx, def_id)
-        });
+        function_fps.sort_by_key(|(def_id, _)| facts::hash(cx.tcx, *def_id));
         facts::write(
             cx,
             &collected,
             &edges,
+            &reached,
+            &function_fps,
             exceeds,
             &vouched,
             &follows,
@@ -724,10 +780,6 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         }
     }
 
-    fn check_path(&mut self, cx: &LateContext<'tcx>, path: &rustc_hir::Path<'tcx>, hir_id: HirId) {
-        self.reach.note_path(cx, path, hir_id);
-    }
-
     fn check_impl_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx ImplItem<'tcx>) {
         if let ImplItemKind::Fn(..) = item.kind {
             let impl_fn = item.owner_id.to_def_id();
@@ -744,9 +796,6 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         // function that owns it, so climb to the outermost body owner.
         let owner = cx.tcx.hir_body_owner_def_id(body).to_def_id();
         let caller = cx.tcx.typeck_root_def_id(owner);
-        self.note_edges(cx, expr, caller);
-        self.reach
-            .note_expr(cx, expr, caller, &|def_id| self.in_workspace(cx, def_id));
         if !self.compile_time_only(cx.tcx, caller) {
             self.check_in_body(cx, expr, caller, None, &self.out);
         }
@@ -771,7 +820,11 @@ impl Warrant {
     /// [`Self::check_default_keys`]).
     fn workspace(&self) -> Option<&workspace::Workspace> {
         self.workspace
-            .get_or_init(|| workspace::Workspace::read(!self.config.defaults.is_empty()))
+            .get_or_init(|| {
+                workspace::Workspace::read(
+                    !self.config.defaults.is_empty() || self.config.verifier.is_some(),
+                )
+            })
             .as_ref()
     }
 
@@ -885,11 +938,84 @@ impl Warrant {
     }
 
     /// Records, for the facts file, the impls `caller` reaches through
-    /// generic code or a conversion to `dyn`, where a check computed them.
+    /// generic code or a conversion to `dyn`, where a check computed them:
+    /// `reached` records (v9), which fingerprints leave out, as they depend
+    /// on the check's verdicts.
     fn note_reached(&self, caller: DefId, reached: &[Reached]) {
-        self.edges
+        self.reached
             .borrow_mut()
             .extend(reached.iter().map(|reached| (caller, reached.impl_fn)));
+    }
+
+    /// Notes, for the facts file and the fingerprints, what every item of
+    /// the crate names (see [`fingerprint::Reach`]) and every function each
+    /// body names (see [`Self::note_edges`]), before any body is checked:
+    /// the same walk the lint pass makes, with each body's type information
+    /// (see [`Noter`]), so that what a body names does not depend on what
+    /// the checks find (M3c).
+    fn note_crate(&self, cx: &LateContext<'_>) {
+        let mut noter = Noter {
+            warrant: self,
+            base: cx,
+            body: None,
+        };
+        cx.tcx.hir_walk_toplevel_module(&mut noter);
+    }
+
+    /// The fingerprint records (facts v8): the items, what each reaches in
+    /// the workspace, and their ends; computed once.
+    fn records(&self, cx: &LateContext<'_>) -> &facts::Fingerprints {
+        self.records.get_or_init(|| {
+            fingerprint::records(cx, &self.reach, &HashMap::new(), &|def_id| {
+                self.in_workspace(cx, def_id)
+            })
+        })
+    }
+
+    /// Each function's fingerprint in the crate (see
+    /// [`warrant_core::fingerprint::Scope::closure`]): its closure over the
+    /// `call` and `uses` edges, with the workspace's members and the
+    /// packages outside it as cargo names them (M3c).
+    fn function_fingerprints(
+        &self,
+        cx: &LateContext<'_>,
+    ) -> HashMap<DefId, warrant_core::fingerprint::Digest> {
+        use warrant_core::fingerprint::{Kind, Origins, Scope};
+        let tcx = cx.tcx;
+        let crate_name = tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE).to_string();
+        let edges: Vec<(DefId, DefId)> = self.edges.borrow().clone();
+        let (items, uses, ends) = self.records(cx);
+        let hashes: Vec<warrant_core::fingerprint::Item> =
+            items.iter().map(|(_, item)| item.clone()).collect();
+        let ends: Vec<warrant_core::fingerprint::End> =
+            ends.iter().map(|(_, end)| end.clone()).collect();
+        let pairs: Vec<_> = edges
+            .iter()
+            .chain(uses)
+            .map(|&(from, to)| (facts::hash(tcx, from), facts::hash(tcx, to)))
+            .collect();
+        let scope = Scope::new(&crate_name, &hashes, pairs, &ends);
+        let mut origins = Origins::default();
+        match self.workspace() {
+            Some(workspace) => {
+                origins.workspace = workspace
+                    .targets
+                    .iter()
+                    .map(|target| target.crate_name.clone())
+                    .collect();
+                origins.packages = workspace.packages.clone();
+            }
+            None => {
+                origins.workspace.insert(crate_name.clone());
+            }
+        }
+        items
+            .iter()
+            .filter(|(_, item)| item.kind == Kind::Fn)
+            .filter_map(|(def_id, item)| {
+                Some((*def_id, scope.closure(item.hash, &origins)?.fingerprint))
+            })
+            .collect()
     }
 
     /// Where `span` is, relative to the workspace root, for the facts file
@@ -1008,8 +1134,114 @@ impl Warrant {
             let via = format!("{} `{}`", site.calls, fn_name(cx.tcx, impl_fn));
             self.note_vouched(cx, site, impl_fn, &used, via);
         }
-        check_call(cx, site, callee, why, &self.config);
+        match self.requires(cx, callee) {
+            Some(note) => {
+                let mut charged = callee.clone();
+                if let Some((claims, source)) = &callee.claims {
+                    charged.claims = Some((Cow::Owned(with_may_panic(claims)), source.clone()));
+                }
+                check_call(cx, site, &charged, why, Some(&note), &self.config);
+            }
+            None => check_call(cx, site, callee, why, None, &self.config),
+        }
         false
+    }
+
+    /// The note for a call to `callee` when its proof holds only for the
+    /// arguments its `requires` allows, and discharged panics in its body:
+    /// its snapshot line is marked `by(flux, requires)`, and the call is
+    /// charged `may_panic`, which a caller with a fresh proof of its own
+    /// discharges (M3c). For a local callee, the proofs file's entry is
+    /// fresh and its body has a `may_panic` charge the proof discharges
+    /// (see [`Self::panics_under_proof`]); for one in another workspace
+    /// crate, its line in that crate's claims snapshot, which cargo wrote
+    /// when it checked that crate first, has the mark. `None` otherwise.
+    fn requires(&self, cx: &LateContext<'_>, callee: &Callee<'_>) -> Option<String> {
+        let verifier = self.config.verifier?;
+        let Some((_, Source::Marker | Source::Covered(_))) = &callee.claims else {
+            return None;
+        };
+        let tcx = cx.tcx;
+        let def_id = callee.def_id;
+        if def_id.is_local() {
+            let state = self.proofs.get(&def_id)?;
+            if state.verdict != warrant_core::proofs::Verdict::Requires
+                || state.stale.is_some()
+                || !self.panics_under_proof(cx, def_id)
+            {
+                return None;
+            }
+        } else {
+            if !self.in_workspace(cx, def_id) {
+                return None;
+            }
+            let krate = tcx.crate_name(def_id.krate).to_string();
+            let path = warrant_core::proofs::local_path(
+                &with_no_visible_paths!(snapshot::snapshot_path(tcx, def_id)),
+                &krate,
+            );
+            if !self.foreign_requires(&krate, &path) {
+                return None;
+            }
+        }
+        Some(format!(
+            "`{}` is proven not to panic by {verifier} only for the arguments its `requires` \
+             allows (`by({verifier}, requires)`), so a caller without a fresh proof of its own \
+             is charged `may_panic` for calling it",
+            callee.name
+        ))
+    }
+
+    /// Whether the body of local function `def_id`, checked against its
+    /// claims without a proof, has a `may_panic` charge: one its fresh
+    /// proof discharges. Worked out once, by a quiet walk; a function under
+    /// way is taken to have none, so recursion ends.
+    fn panics_under_proof(&self, cx: &LateContext<'_>, def_id: DefId) -> bool {
+        if let Some(&found) = self.requires_probed.borrow().get(&def_id) {
+            return found;
+        }
+        self.requires_probed.borrow_mut().insert(def_id, false);
+        let found = match self.governing(cx, def_id) {
+            Some(governing) => {
+                let governing = Governing {
+                    proof: Proof::None,
+                    ..governing
+                };
+                let quiet = self.walk_quietly(cx, def_id, &governing);
+                // The walk leaves the destructors it reported; the
+                // function's own check reports them again.
+                self.drops_reported
+                    .borrow_mut()
+                    .retain(|(caller, _)| *caller != def_id);
+                quiet.findings.iter().any(|finding| {
+                    finding
+                        .problem
+                        .as_deref()
+                        .is_some_and(|problem| problem.contains("`may_panic`"))
+                })
+            }
+            None => false,
+        };
+        self.requires_probed.borrow_mut().insert(def_id, found);
+        found
+    }
+
+    /// Whether `path`'s line in the claims snapshot of `krate`, another
+    /// workspace crate's library, is marked `by(..., requires)`.
+    fn foreign_requires(&self, krate: &str, path: &str) -> bool {
+        let mut snapshots = self.foreign_snapshots.borrow_mut();
+        let file = snapshots.entry(krate.to_owned()).or_insert_with(|| {
+            let dir = self.config.snapshot.as_deref()?;
+            let root = snapshot::workspace_root().ok()?;
+            let text =
+                std::fs::read_to_string(root.join(dir).join(format!("{krate}.lib.claims"))).ok()?;
+            warrant_core::SnapshotFile::parse(&text).ok()
+        });
+        file.as_ref().is_some_and(|file| {
+            file.lines.iter().any(|line| {
+                line.path == path && line.marks.proof().is_some_and(|proof| proof.requires)
+            })
+        })
     }
 
     /// Checks a call at `site` that forces `lazy`, a lazy static whose
@@ -1124,6 +1356,7 @@ impl Warrant {
             caller_claims: &governing.claims,
             inherited: governing.inherited.as_ref(),
             default: governing.default,
+            proof: governing.proof,
             span: report_span(cx, expr.span),
             hir_id: expr.hir_id,
             macro_call: macro_call(cx.tcx, expr),
@@ -1441,6 +1674,7 @@ impl Warrant {
                 claims,
                 inherited: None,
                 default,
+                proof: self.proof_of(def_id),
             });
         }
         let trait_fn = cx.tcx.trait_item_of(def_id)?;
@@ -1454,7 +1688,21 @@ impl Warrant {
             claims,
             inherited: Some(bound),
             default: None,
+            proof: self.proof_of(def_id),
         })
+    }
+
+    /// What the crate's proofs file says of `def_id`'s body (M3c): a fresh
+    /// proof, which discharges its `may_panic` charges, a stale one, or
+    /// none.
+    fn proof_of(&self, def_id: DefId) -> Proof<'_> {
+        match self.proofs.get(&def_id) {
+            Some(state) => match &state.stale {
+                None => Proof::Fresh(&state.discharged),
+                Some(note) => Proof::Stale(note),
+            },
+            None => Proof::None,
+        }
     }
 
     /// The claims `def_id` declares: its own `#[warrant]`, or else the
@@ -1590,6 +1838,7 @@ impl Warrant {
             claims: claims.without_assertions(),
             inherited: Some(bound.clone()),
             default: None,
+            proof: Proof::None,
         };
         let quiet = self.quietly(QuietKey::Impl(impl_fn), || {
             let quiet = self.walk_quietly(cx, impl_fn, &governing);
@@ -1738,7 +1987,13 @@ impl Warrant {
         self.check_drops(&inner, def_id, governing, &sink);
         self.check_asserts(&inner, def_id, governing, &sink);
         match sink {
-            Sink::Collect(quiet) => quiet.into_inner(),
+            Sink::Collect(quiet) => {
+                let mut quiet = quiet.into_inner();
+                if let Proof::Fresh(discharged) = governing.proof {
+                    quiet.discharged |= discharged.get();
+                }
+                quiet
+            }
             Sink::Emit(_) => unreachable!("the sink collects"),
         }
     }
@@ -1836,12 +2091,25 @@ impl Warrant {
         // The helper's walk says nothing about the function it is walked
         // for, so that one walk serves every function with the same claims:
         // what is said about the caller is said where it is reported.
+        // Under a fresh proof the helper's `may_panic` charges are
+        // discharged too, so it is walked apart from the walk without one.
+        let discharged = Cell::new(false);
+        let fresh = matches!(site.proof, Proof::Fresh(_));
         let governing = Governing {
             claims: site.caller_claims.clone(),
             inherited: None,
             default: None,
+            proof: if fresh {
+                Proof::Fresh(&discharged)
+            } else {
+                Proof::None
+            },
         };
-        let key = QuietKey::Helper(target, site.caller_claims.to_string());
+        let mut claims = site.caller_claims.to_string();
+        if fresh {
+            claims.push_str(", by a proof");
+        }
+        let key = QuietKey::Helper(target, claims);
         let quiet = self.quietly(key, || {
             let quiet = self.walk_quietly(cx, target, &governing);
             let mut findings: Vec<Finding> = Vec::new();
@@ -1859,8 +2127,15 @@ impl Warrant {
                     vouched.push(vouch);
                 }
             }
-            Quiet { findings, vouched }
+            Quiet {
+                findings,
+                vouched,
+                discharged: quiet.discharged || discharged.get(),
+            }
         });
+        if quiet.discharged {
+            site.proof.discharge();
+        }
         let held = held_at(site);
         let at = self.location(cx, site.span);
         let vouched = quiet.vouched.iter().map(|vouch| VouchedAt {
@@ -3395,6 +3670,7 @@ impl Warrant {
                 caller_claims: &governing.claims,
                 inherited: governing.inherited.as_ref(),
                 default: governing.default,
+                proof: governing.proof,
                 span: report_span(cx, value.span),
                 hir_id: value.hir_id,
                 macro_call: None,
@@ -3959,6 +4235,7 @@ impl Warrant {
                 caller_claims: &governing.claims,
                 inherited: governing.inherited.as_ref(),
                 default: governing.default,
+                proof: governing.proof,
                 span: report_span(cx, assert.span),
                 hir_id: assert.hir_id,
                 macro_call: bang_macro_call(assert.span),
@@ -3972,6 +4249,18 @@ impl Warrant {
             report_assert(cx, &site, &assert, &checks, &bases, implicit);
         }
     }
+}
+
+/// `claims` with `may_panic` added: `pure` gives way to `idempotent`,
+/// which allows it, and every other claim stays (M3c, see
+/// [`Warrant::requires`]).
+fn with_may_panic(claims: &Claims) -> Claims {
+    let mut claims = claims.clone();
+    if claims.properties.remove(&Property::Pure) {
+        claims.properties.insert(Property::Idempotent);
+    }
+    claims.effects.insert(Effect::MayPanic);
+    claims
 }
 
 /// The claims a run-time check that may fail has: it panics, and does
@@ -4015,9 +4304,7 @@ fn report_assert(
 ) {
     use asserts::Check;
     let span = assert.span;
-    let undeclared = implicit_panic_claims()
-        .excess_in_body_of(site.caller_claims)
-        .effects;
+    let undeclared = site.excess(&implicit_panic_claims()).effects;
     if undeclared.is_empty() {
         return;
     }
@@ -5387,6 +5674,32 @@ struct Governing<'a> {
     /// For a function with no `#[warrant]` of its own that a default covers,
     /// that default; `claims` are its claims.
     default: Option<&'a Entry<Origin>>,
+    /// What a verifier's proof says of the body (M3c).
+    proof: Proof<'a>,
+}
+
+/// What a verifier's proof, in the crate's proofs file, says of the body
+/// being checked (M3c, see [`proofs`]).
+#[derive(Clone, Copy, Default)]
+enum Proof<'a> {
+    /// No proof is honoured.
+    #[default]
+    None,
+    /// A fresh proof: the `may_panic` charges in the body are discharged
+    /// (see [`Site::excess`]); set once one is.
+    Fresh(&'a Cell<bool>),
+    /// A stale entry: nothing is discharged, and what it would have
+    /// discharged carries this note.
+    Stale(&'a str),
+}
+
+impl Proof<'_> {
+    /// Records that a charge was discharged, under a fresh proof.
+    fn discharge(self) {
+        if let Proof::Fresh(discharged) = self {
+            discharged.set(true);
+        }
+    }
 }
 
 /// A call from a function with claims, as seen from the caller.
@@ -5433,6 +5746,24 @@ struct Site<'a> {
     /// opens a file and drops it is told once, at the open), since one
     /// change to the claim fixes both (see [`Warrant::flush`]).
     secondary: bool,
+    /// What a verifier's proof says of the calling function's body (M3c).
+    proof: Proof<'a>,
+}
+
+impl Site<'_> {
+    /// What claims `callee` allow beyond the claims at this site (see
+    /// [`Claims::excess_in_body_of`]), less `may_panic` when a fresh proof
+    /// discharges it, which it notes (M3c).
+    fn excess(&self, callee: &Claims) -> warrant_core::Excess {
+        let mut excess = callee.excess_in_body_of(self.caller_claims);
+        if let Proof::Fresh(_) = self.proof
+            && excess.effects.contains(&Effect::MayPanic)
+        {
+            excess.effects.retain(|effect| *effect != Effect::MayPanic);
+            self.proof.discharge();
+        }
+        excess
+    }
 }
 
 /// What becomes of what a check finds.
@@ -5661,6 +5992,15 @@ fn emit(
                 diag.helps.push(weaken_help(site, &checked));
             }
             diag.helps.extend(site.help.map(str::to_owned));
+            // A panic a stale proof would have discharged says so (M3c).
+            if let Proof::Stale(note) = site.proof
+                && grouping
+                    .problem
+                    .as_deref()
+                    .is_some_and(|problem| problem.contains("`may_panic`"))
+            {
+                diag.notes.push(note.to_owned());
+            }
             // A caller whose claims come from a default says so, first, and
             // how to make it an exception, last.
             if let Some((note, help)) = default_context(site) {
@@ -6126,6 +6466,68 @@ impl<'tcx, F: FnMut(&'tcx Expr<'tcx>)> Visitor<'tcx> for BodyWalker<'tcx, F> {
     }
 }
 
+/// The walk [`Warrant::note_crate`] makes before any body is checked: every
+/// path and every expression of the crate, nested items and bodies
+/// included, as the lint pass visits them, with the type information and
+/// parameter environment of the body each is in.
+struct Noter<'a, 'tcx> {
+    warrant: &'a Warrant,
+    base: &'a LateContext<'tcx>,
+    /// The body being walked, if any, as the lint pass would see it.
+    body: Option<LateContext<'tcx>>,
+}
+
+impl<'tcx> Visitor<'tcx> for Noter<'_, 'tcx> {
+    type NestedFilter = rustc_middle::hir::nested_filter::All;
+
+    fn maybe_tcx(&mut self) -> TyCtxt<'tcx> {
+        self.base.tcx
+    }
+
+    fn visit_nested_body(&mut self, id: rustc_hir::BodyId) {
+        let tcx = self.base.tcx;
+        let owner = tcx.hir_body_owner_def_id(id);
+        let hir_id = tcx.local_def_id_to_hir_id(owner);
+        // The lint pass's parameter environment is its item's: a closure
+        // or a constant in it is no item of its own.
+        let item = hir_id.owner.def_id;
+        let inner = LateContext {
+            tcx,
+            enclosing_body: Some(id),
+            typeck_results: Some(tcx.typeck_body(id)),
+            param_env: tcx.param_env(item),
+            effective_visibilities: self.base.effective_visibilities,
+            last_node_with_lint_attrs: hir_id,
+            generics: None,
+            only_module: false,
+        };
+        let outer = self.body.replace(inner);
+        intravisit::walk_body(self, tcx.hir_body(id));
+        self.body = outer;
+    }
+
+    fn visit_path(&mut self, path: &rustc_hir::Path<'tcx>, hir_id: HirId) {
+        let cx = self.body.as_ref().unwrap_or(self.base);
+        self.warrant.reach.note_path(cx, path, hir_id);
+        intravisit::walk_path(self, path);
+    }
+
+    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        if let Some(cx) = &self.body
+            && let Some(body) = cx.enclosing_body
+        {
+            let tcx = cx.tcx;
+            let owner = tcx.hir_body_owner_def_id(body).to_def_id();
+            let caller = tcx.typeck_root_def_id(owner);
+            self.warrant.note_edges(cx, expr, caller);
+            self.warrant.reach.note_expr(cx, expr, caller, &|def_id| {
+                self.warrant.in_workspace(cx, def_id)
+            });
+        }
+        intravisit::walk_expr(self, expr);
+    }
+}
+
 /// A called function and what is known about it.
 #[derive(Clone)]
 struct Callee<'a> {
@@ -6429,8 +6831,8 @@ fn check_reached(
     let combined = known
         .iter()
         .fold(baseline.clone(), |claims, (_, more)| claims.meet(more));
-    let before = baseline.excess_in_body_of(site.caller_claims);
-    let after = combined.excess_in_body_of(site.caller_claims);
+    let before = site.excess(baseline);
+    let after = site.excess(&combined);
     let effects: Vec<Effect> = after
         .effects
         .iter()
@@ -6996,6 +7398,7 @@ fn check_call(
     site: &Site<'_>,
     callee: &Callee<'_>,
     why: Option<&str>,
+    requires: Option<&str>,
     config: &Config,
 ) {
     let Some((callee_claims, source)) = &callee.claims else {
@@ -7011,7 +7414,7 @@ fn check_call(
     // caller that asserts `idempotent` or `deterministic` is not checked for
     // it. A callee with an effect a `deterministic` caller can't have is
     // reported for the effect only (see `Claims::excess_over`).
-    let excess = callee_claims.excess_in_body_of(site.caller_claims);
+    let excess = site.excess(callee_claims);
     // A `may_panic` from the implicit panics' table has a rewrite that
     // can't panic, which the help leads with (#74), and so do some calls
     // whose only panic an argument's shape rules out (#83).
@@ -7021,6 +7424,7 @@ fn check_call(
             .helps
             .extend(implicit_rewrite(cx.tcx, site, callee, &config.divisors));
         effects_context.helps.extend(shape_rewrite(callee, config));
+        effects_context.notes.extend(requires.map(str::to_owned));
     }
     check_effects(cx, site, callee, &excess.effects, &effects_context);
     check_idempotent(cx, site, callee, &excess.retry_hazards, &context);
@@ -9457,5 +9861,33 @@ mod tests {
         Test::example(NAME, "det_width_panics_fail")
             .dylint_toml(include_str!("../ui/det_width_panics_fail.dylint.toml"))
             .run();
+        // Proofs by a verifier, read from `ui/proofs` (M3c): fresh ones
+        // discharge the panics charged in their functions' bodies; stale
+        // ones, `requires` and entries for no function do not.
+        // The snapshots they write carry the `by(..)` marks: each must be
+        // the committed file, byte for byte.
+        let committed = proofs_snapshots();
+        Test::example(NAME, "proofs_pass")
+            .dylint_toml(include_str!("../ui/proofs_pass.dylint.toml"))
+            .run();
+        Test::example(NAME, "proofs_fail")
+            .dylint_toml(include_str!("../ui/proofs_fail.dylint.toml"))
+            .run();
+        assert_eq!(
+            proofs_snapshots(),
+            committed,
+            "the proofs fixtures' snapshots in `ui/proofs` changed; the new files are in place: review them with `git diff`, and commit them if they are right"
+        );
+    }
+
+    /// The claims snapshots of the proofs fixtures, as they are on disk.
+    fn proofs_snapshots() -> Vec<String> {
+        ["proofs_pass", "proofs_fail"]
+            .iter()
+            .map(|name| {
+                let path = format!("{}/ui/proofs/{name}.bin.claims", env!("CARGO_MANIFEST_DIR"));
+                std::fs::read_to_string(&path).unwrap_or_default()
+            })
+            .collect()
     }
 }

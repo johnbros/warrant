@@ -54,6 +54,7 @@ use warrant_core::check::Diagnostic;
 use warrant_core::consumers::Graph;
 use warrant_core::diff::{Builtin, Class, Settings};
 use warrant_core::implicit::{self, ImplicitPanics};
+use warrant_core::proofs::PROOFS_EXTENSION;
 use warrant_core::widths::{self, PointerWidths};
 use warrant_core::{Defaults, Table};
 
@@ -589,10 +590,12 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
     };
     // The run rewrites the files of the crates cargo checks again, so the
     // files to compare are read first.
-    let before = match &dir {
+    let read = match &dir {
         Some(dir) => Side::WorkingTree.snapshot_files(&root, Some(dir))?.1,
         None => Vec::new(),
     };
+    let (before, proofs) = (claims_files(&read), proofs_files(&read));
+    let verifier = names_verifier(&Side::WorkingTree.dylint_toml(&root)?.0);
     let collected = collect::collect(&root, dylint)?;
     let mut found = Vec::new();
     if collected.errors > 0 || !collected.succeeded {
@@ -637,7 +640,7 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
     }));
     match &dir {
         Some(dir) => {
-            let after = Side::WorkingTree.snapshot_files(&root, Some(dir))?.1;
+            let after = claims_files(&Side::WorkingTree.snapshot_files(&root, Some(dir))?.1);
             let unchecked: Vec<String> = collected
                 .unchecked_targets
                 .iter()
@@ -651,6 +654,27 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
                 &after,
                 &unchecked,
             ));
+            // The proofs files, read only when `dylint.toml` names a
+            // verifier, as the lint reads them (M3c).
+            if verifier {
+                let unchecked: Vec<String> = collected
+                    .unchecked_targets
+                    .iter()
+                    .chain(&collected.unselected_targets)
+                    .map(|(name, kind)| format!("{name}.{kind}"))
+                    .collect();
+                found.extend(warrant_core::check::stale_proofs(
+                    &collected.units,
+                    dir,
+                    &proofs,
+                    &unchecked,
+                ));
+            } else if !proofs.is_empty() {
+                notes.push(format!(
+                    "`{dir}` holds proofs files, and `dylint.toml` names no `[warrant_lint] \
+                     verifier`, so neither warrant-lint nor this check reads them"
+                ));
+            }
         }
         None => eprintln!(
             "warning: `dylint.toml` sets no `[warrant_lint] snapshot` directory, so there is no \
@@ -753,7 +777,8 @@ impl Side {
 
     /// The snapshot directory, `dir` or, without it, the one this side's
     /// `dylint.toml` names, and the files in it, `(file name, text)`, by
-    /// name. A directory that does not exist has none.
+    /// name: the claims snapshots and the proofs files (M3c). A directory
+    /// that does not exist has none.
     fn snapshot_files(&self, root: &Path, dir: Option<&str>) -> Result<SideFiles, String> {
         let dir = match dir {
             Some(dir) => dir.to_owned(),
@@ -783,7 +808,7 @@ impl Side {
                     else {
                         continue;
                     };
-                    if name.ends_with(".claims") {
+                    if is_side_file(name) {
                         let text = git(root, &["cat-file", "blob", blob])?;
                         files.push((name.to_owned(), utf8(text, &format!("{prefix}{name}"))?));
                     }
@@ -805,7 +830,7 @@ impl Side {
                     let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                         continue;
                     };
-                    if name.ends_with(".claims") && entry.path().is_file() {
+                    if is_side_file(&name) && entry.path().is_file() {
                         let text = std::fs::read_to_string(entry.path())
                             .map_err(|error| format!("could not read `{dir}/{name}`: {error}"))?;
                         files.push((name, text));
@@ -857,6 +882,43 @@ impl Side {
             }
         })
     }
+}
+
+/// Whether a file of the snapshot directory is one a side is read from: a
+/// claims snapshot (`.claims`) or a proofs file (`.proofs`, M3c).
+fn is_side_file(name: &str) -> bool {
+    name.ends_with(".claims") || name.ends_with(&format!(".{PROOFS_EXTENSION}"))
+}
+
+/// Only the claims snapshots of a side's files.
+fn claims_files(files: &[(String, String)]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .filter(|(name, _)| name.ends_with(".claims"))
+        .cloned()
+        .collect()
+}
+
+/// Only the proofs files of a side's files (M3c).
+fn proofs_files(files: &[(String, String)]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .filter(|(name, _)| name.ends_with(&format!(".{PROOFS_EXTENSION}")))
+        .cloned()
+        .collect()
+}
+
+/// Whether a `dylint.toml`'s text names a verifier (`[warrant_lint]
+/// verifier`, M3c), so the lint reads the proofs files and writes the
+/// fingerprints `check` compares them with. Its value is the lint's to
+/// check.
+fn names_verifier(text: &str) -> bool {
+    text.parse::<toml::Table>().is_ok_and(|table| {
+        table
+            .get("warrant_lint")
+            .and_then(|section| section.get("verifier"))
+            .is_some()
+    })
 }
 
 /// How [`snapshot_dir`]'s error for a `dylint.toml` that names no snapshot

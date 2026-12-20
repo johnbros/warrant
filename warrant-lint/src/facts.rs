@@ -51,7 +51,10 @@ const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
 /// for an impl in the workspace (M2c). `inherits` says whether an impl
 /// method is held to its trait method's declared contract. `follows` are
 /// the local functions with no claims its functions with claims followed
-/// calls into (#66), with the lints of what was found there.
+/// calls into (#66), with the lints of what was found there. `reached` are
+/// the impls a check found a function with claims reaches through generic
+/// code (v9), and `function_fps` each function's fingerprint, when
+/// `dylint.toml` names a verifier (v9, M3c).
 /// `fingerprints` are the items a fingerprint covers, what each reaches in
 /// the workspace, and their ends (M3c, see [`crate::fingerprint`]); a
 /// `uses` edge already a `call` edge is left out. A file that can't be
@@ -61,6 +64,8 @@ pub fn write(
     cx: &LateContext<'_>,
     collected: &Collected,
     edges: &[(DefId, DefId)],
+    reached: &[(DefId, DefId)],
+    function_fps: &[(DefId, warrant_core::fingerprint::Digest)],
     exceeds: Vec<Exceeds>,
     vouched: &[VouchedAt],
     follows: &[(DefId, DefId, Vec<String>)],
@@ -107,6 +112,15 @@ pub fn write(
         .iter()
         .filter(|(_, callee)| in_workspace(*callee))
         .map(|&(caller, callee)| (hash(tcx, caller), hash(tcx, callee)))
+        .collect();
+    facts.reached = reached
+        .iter()
+        .filter(|(_, impl_fn)| in_workspace(*impl_fn))
+        .map(|&(caller, impl_fn)| (hash(tcx, caller), hash(tcx, impl_fn)))
+        .collect();
+    facts.fingerprints = function_fps
+        .iter()
+        .map(|&(function, digest)| (hash(tcx, function), digest))
         .collect();
     facts.exceeds = exceeds;
     facts.vouched = vouched

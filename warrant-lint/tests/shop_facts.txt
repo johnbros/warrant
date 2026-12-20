@@ -1,4 +1,6 @@
 app (bin)
+  reached history::entry_count -> <log::LogLines as std::iter::Iterator>::next in store
+  reached history::log_size -> <log::LogLines as std::iter::Iterator>::next in store
   fn <game::Gravity as sim::Rule>::apply
   fn <game::Wind as sim::Rule>::apply = deterministic, pure  # expect(warrant_effects)
   fn <mailer::Beeper as store::orders::Notifier>::notify = effects(network)  # allow(warrant_effects)
@@ -54,7 +56,6 @@ app (bin)
   call game::position_hash -> <Pos as std::hash::Hash>::hash in sim
   call game::replay_run -> advance in sim
   call game::replay_run -> step in sim
-  call history::entry_count -> <log::LogLines as std::iter::Iterator>::next in store
   call history::entry_count -> log::LogLines::open in store
   call history::log_size -> <log::LogLines as std::iter::Iterator>::next in store
   call history::log_size -> log::LogLines::open in store
@@ -178,6 +179,7 @@ app (bin)
   uses game::narrate -> Pos in sim
   uses game::position_hash -> Pos in sim
   uses game::replay_run -> Pos in sim
+  uses history::entry_count -> <log::LogLines as std::iter::Iterator>::next in store
   uses history::entry_count -> log::LogLines in store
   uses history::log_size -> log::LogLines in store
   uses history::longest_entry -> log::LogLines in store

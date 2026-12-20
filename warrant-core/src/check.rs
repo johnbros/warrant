@@ -1,8 +1,10 @@
 //! What `cargo warrant check` reports (Milestone 2, M2c, #50,
 //! provisional), from every unit's [`Facts`]: the cross-crate join that
 //! closes #34's soundness hole ([`vouched_beyond`]), and the freshness of the
-//! committed claims snapshot ([`freshness`]). Both are pure functions of the
-//! facts and the files, and their output is sorted, so it is deterministic.
+//! committed claims snapshot ([`freshness`]), and the freshness of the
+//! committed proofs files ([`stale_proofs`], M3c). All are pure functions of
+//! the facts and the files, and their output is sorted, so it is
+//! deterministic.
 //!
 //! **The join.** Only markers cross crates, so a function with claims that
 //! reaches an impl method with no `#[warrant]` in another workspace crate
@@ -28,6 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::facts::{DefHash, Exceeds, Facts, Held, Location, Vouched};
+use crate::fingerprint::Kind;
+use crate::proofs::{PROOFS_EXTENSION, ProofsFile};
 use crate::{Claims, Effect, Excess, Property};
 
 /// One error `check` reports, rendered like the lint's diagnostics, with no
@@ -489,6 +493,125 @@ pub fn freshness(
         };
         found.push(Diagnostic {
             message,
+            at: None,
+            notes,
+            helps: vec![help],
+        });
+    }
+    found
+}
+
+/// The committed proofs files (M3c) against the fingerprints the lint
+/// computed for each unit of this run: an entry whose function's
+/// fingerprint is no longer the one it records, or that names no function
+/// of the crate, is stale, and the lint charges again what its proof
+/// discharged, so `check` fails until the proofs are rerun. `dir` is the
+/// snapshot directory, relative to the workspace root; `files` the proofs
+/// files in it, `(name, text)`. A file of a target the run did not check
+/// (`unchecked`, as `<crate>.<kind>` names) is not compared; one of no
+/// target at all is an orphan, as a claims snapshot is. The units' facts
+/// carry the fingerprints (`fp` records) only when `dylint.toml` names a
+/// verifier, so the caller passes no files when it does not: nothing is
+/// read then, by the lint or here. Sorted by file name.
+pub fn stale_proofs(
+    units: &[Facts],
+    dir: &str,
+    files: &[(String, String)],
+    unchecked: &[String],
+) -> Vec<Diagnostic> {
+    let mut files: Vec<&(String, String)> = files.iter().collect();
+    files.sort();
+    let mut found = Vec::new();
+    for (name, text) in files {
+        let path = format!("{dir}/{name}");
+        let Some(stem) = name.strip_suffix(&format!(".{PROOFS_EXTENSION}")) else {
+            continue;
+        };
+        let unit = units
+            .iter()
+            .find(|unit| format!("{}.{}", unit.crate_name, unit.kind) == stem);
+        if unit.is_none() && unchecked.iter().any(|target| target == stem) {
+            continue;
+        }
+        let help = format!(
+            "rerun `cargo warrant prove` and commit `{path}`; until then warrant-lint charges \
+             the panics these proofs discharged"
+        );
+        let file = match ProofsFile::parse(text) {
+            Ok(file) => file,
+            Err(error) => {
+                found.push(Diagnostic {
+                    message: format!("`{path}` cannot be read: {error}"),
+                    at: None,
+                    notes: Vec::new(),
+                    helps: vec![help],
+                });
+                continue;
+            }
+        };
+        let Some(unit) = unit else {
+            found.push(Diagnostic {
+                message: format!("`{path}` belongs to no crate checked in this run"),
+                at: None,
+                notes: vec![
+                    "a crate or binary removed from the workspace, or renamed, leaves its file \
+                     behind"
+                        .to_owned(),
+                ],
+                helps: vec![format!("delete `{path}`, and commit that")],
+            });
+            continue;
+        };
+        let heading = format!("{} ({})", unit.crate_name, unit.kind);
+        if format!("{}.{}", file.crate_name, file.kind) != stem {
+            found.push(Diagnostic {
+                message: format!(
+                    "`{path}` says it is for `{} ({})`, not `{heading}`",
+                    file.crate_name, file.kind
+                ),
+                at: None,
+                notes: Vec::new(),
+                helps: vec![help],
+            });
+            continue;
+        }
+        let mut notes = Vec::new();
+        for entry in &file.entries {
+            let item = unit
+                .items
+                .iter()
+                .find(|item| item.kind == Kind::Fn && item.path == entry.path);
+            let Some(item) = item else {
+                notes.push(format!("`{}` is no function of `{heading}`", entry.path));
+                continue;
+            };
+            let now = unit
+                .fingerprints
+                .iter()
+                .find(|(function, _)| *function == item.hash)
+                .map(|(_, digest)| *digest);
+            match now {
+                Some(now) if now == entry.fingerprint => {}
+                Some(now) => notes.push(format!(
+                    "`{}`'s fingerprint is {now}, and its proof is of {}",
+                    entry.path, entry.fingerprint
+                )),
+                None => notes.push(format!(
+                    "warrant-lint computed no fingerprint for `{}`",
+                    entry.path
+                )),
+            }
+        }
+        if notes.is_empty() {
+            continue;
+        }
+        let count = notes.len();
+        found.push(Diagnostic {
+            message: format!(
+                "stale proofs: {count} {} in `{path}` no longer {} the code of `{heading}`",
+                if count == 1 { "entry" } else { "entries" },
+                if count == 1 { "matches" } else { "match" },
+            ),
             at: None,
             notes,
             helps: vec![help],
@@ -964,6 +1087,71 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
         assert_eq!(
             first_difference("a\n", "a\nb\n"),
             "the file ends before line 2, which warrant-lint computed as `b`"
+        );
+    }
+
+    #[test]
+    fn stale_proofs_files() {
+        use crate::fingerprint::{Digest, Item};
+        let mut fx = unit("fx.lib", &[(1, "lerp"), (2, "mul_fx")]);
+        for (hash, path) in [(1, "lerp"), (2, "mul_fx")] {
+            fx.items.push(Item {
+                hash: DefHash(hash),
+                path: path.to_owned(),
+                kind: Kind::Fn,
+                digest: Digest(0),
+            });
+        }
+        fx.fingerprints = vec![(DefHash(1), Digest(0x11)), (DefHash(2), Digest(0x22))];
+        let header = "# warrant proofs v1: crate `fx` (lib). Written by cargo warrant prove; do not edit.\n\
+                      # verifier: flux 0123456789abcdef0123456789abcdef01234567\n\
+                      # settings: check-overflow=strict\n\
+                      # pointer width: 64\n";
+        let fresh = format!(
+            "{header}lerp = verified  # fp 0000000000000011\n\
+             mul_fx = verified, requires  # fp 0000000000000022\n"
+        );
+        let units = [fx];
+        let files = [("fx.lib.proofs".to_owned(), fresh)];
+        assert_eq!(stale_proofs(&units, "warrant", &files, &[]), Vec::new());
+        let stale = format!(
+            "{header}gone = verified  # fp 0000000000000033\n\
+             lerp = verified  # fp 0000000000000012\n\
+             mul_fx = verified, requires  # fp 0000000000000022\n"
+        );
+        let files = [
+            ("fx.lib.proofs".to_owned(), stale),
+            ("old.lib.proofs".to_owned(), header.replace("`fx`", "`old`")),
+            ("skipped.bin.proofs".to_owned(), "not read".to_owned()),
+            ("store.lib.claims".to_owned(), "not proofs".to_owned()),
+        ];
+        let found = stale_proofs(&units, "warrant", &files, &["skipped.bin".to_owned()]);
+        let text: Vec<String> = found.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            text,
+            [
+                "error: stale proofs: 2 entries in `warrant/fx.lib.proofs` no longer match the \
+                 code of `fx (lib)`\n  \
+                 = note: `gone` is no function of `fx (lib)`\n  \
+                 = note: `lerp`'s fingerprint is 0000000000000011, and its proof is of \
+                 0000000000000012\n  \
+                 = help: rerun `cargo warrant prove` and commit `warrant/fx.lib.proofs`; until \
+                 then warrant-lint charges the panics these proofs discharged\n",
+                "error: `warrant/old.lib.proofs` belongs to no crate checked in this run\n  \
+                 = note: a crate or binary removed from the workspace, or renamed, leaves its \
+                 file behind\n  \
+                 = help: delete `warrant/old.lib.proofs`, and commit that\n",
+            ]
+        );
+        let files = [("fx.lib.proofs".to_owned(), "# warrant claims v9".to_owned())];
+        let found = stale_proofs(&units, "warrant", &files, &[]);
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0]
+                .message
+                .starts_with("`warrant/fx.lib.proofs` cannot be read: line 1:"),
+            "{}",
+            found[0].message
         );
     }
 }

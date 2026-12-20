@@ -17,6 +17,7 @@
 //!   asserted, `assert(...)`: 1
 //!   asserted, `table`: 1
 //!   asserted by configuration: 0 entries
+//!   asserted by flux: 0 functions
 //!   conditional: 0
 //! by file:
 //!   store (lib): 3 claim items on 2 lines: 1 proven, 2 not
@@ -54,6 +55,7 @@ use std::fmt;
 
 use crate::diff::markdown::{code, text};
 use crate::diff::{Builtin, Settings, beyond, without_generic_args};
+use crate::proofs::{PROOFS_EXTENSION, ProofsFile, ProofsHeader, Verdict, Verifier};
 use crate::{
     Claims, ImplicitPanics, PanicKind, PointerWidths, Property, ReadError, SnapshotFile,
     SnapshotLine,
@@ -139,8 +141,14 @@ pub enum Level {
     Table(Option<String>),
     /// Proven apart from these parameters (`apart from`).
     Conditional(Vec<String>),
+    /// Proven by the verifier only for the arguments its `requires` allows
+    /// (`by(flux, requires)`, M3c): callers keep to it.
+    Requires(Verifier),
     /// Proven.
     Proven,
+    /// Proven, with the panics the lint charged in the body discharged by a
+    /// verifier's proof (`by(flux)`, M3c).
+    ProvenBy(Verifier),
 }
 
 /// The reasons the report lists, one section each, weakest first.
@@ -157,18 +165,22 @@ pub enum Reason {
     Table,
     /// `dylint.toml` entries that no line carries.
     Configuration,
-    /// Items of lines marked `apart from`.
+    /// Functions a verifier takes on trust (`trusted` in a proofs file,
+    /// M3c), whose proofs others rest on.
+    Trusted,
+    /// Items of lines marked `apart from` or `by(flux, requires)`.
     Conditional,
 }
 
 impl Reason {
     /// Every reason, in the order the report lists them.
-    pub const ALL: [Reason; 6] = [
+    pub const ALL: [Reason; 7] = [
         Reason::Silenced,
         Reason::Overridden,
         Reason::Assert,
         Reason::Table,
         Reason::Configuration,
+        Reason::Trusted,
         Reason::Conditional,
     ];
 
@@ -180,6 +192,7 @@ impl Reason {
             Reason::Assert => "asserted, `assert(...)`",
             Reason::Table => "asserted, `table`",
             Reason::Configuration => "asserted by configuration",
+            Reason::Trusted => "asserted by flux",
             Reason::Conditional => "conditional",
         }
     }
@@ -197,16 +210,33 @@ impl Reason {
                 "the claims are a dylint.toml entry's, and nothing checks the body against them"
             }
             Reason::Configuration => "dylint.toml entries no line carries, which nothing checks",
+            Reason::Trusted => {
+                "functions the verifier takes on trust (`trusted` in a proofs file), which the \
+                 proofs of their callers rest on"
+            }
             Reason::Conditional => {
-                "proven apart from what callers pass; callers with claims are checked at the \
-                 call, callers without are not"
+                "proven apart from what callers pass, or, under `by(flux, requires)`, for the \
+                 arguments the proof's `requires` allows; callers with claims are checked at \
+                 the call, callers without are not"
             }
         }
     }
 
-    /// Whether it counts entries of `dylint.toml` rather than items.
+    /// Whether it counts entries (of `dylint.toml`, or of proofs files)
+    /// rather than items.
     pub const fn counts_entries(self) -> bool {
-        matches!(self, Reason::Overridden | Reason::Configuration)
+        matches!(
+            self,
+            Reason::Overridden | Reason::Configuration | Reason::Trusted
+        )
+    }
+
+    /// What an entry it counts is called, one and many.
+    const fn entry_words(self) -> (&'static str, &'static str) {
+        match self {
+            Reason::Trusted => ("function", "functions"),
+            _ => ("entry", "entries"),
+        }
     }
 }
 
@@ -217,8 +247,8 @@ impl Level {
             Level::Silenced(_) => Some(Reason::Silenced),
             Level::Assert(_) => Some(Reason::Assert),
             Level::Table(_) => Some(Reason::Table),
-            Level::Conditional(_) => Some(Reason::Conditional),
-            Level::Proven => None,
+            Level::Conditional(_) | Level::Requires(_) => Some(Reason::Conditional),
+            Level::Proven | Level::ProvenBy(_) => None,
         }
     }
 
@@ -233,7 +263,9 @@ impl Level {
                 let names: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
                 format!("apart from {}", names.join(", "))
             }
+            Level::Requires(verifier) => format!("by({verifier}, requires)"),
             Level::Proven => "proven".to_owned(),
+            Level::ProvenBy(verifier) => format!("by({verifier})"),
         }
     }
 }
@@ -282,7 +314,12 @@ fn level(line: &SnapshotLine, item: Item, entry: Option<&str>) -> Level {
     if !marks.apart_from().is_empty() {
         return Level::Conditional(marks.apart_from().to_vec());
     }
-    Level::Proven
+    // A proof discharges `may_panic` charges: the effects bound's.
+    match marks.proof() {
+        Some(proof) if item == Item::Bound && proof.requires => Level::Requires(proof.verifier),
+        Some(proof) if item == Item::Bound => Level::ProvenBy(proof.verifier),
+        _ => Level::Proven,
+    }
 }
 
 /// A snapshot file that could not be read, so no report was made.
@@ -316,6 +353,11 @@ pub struct Report {
     entries: Vec<ConfigEntry>,
     /// Said after the counts, each as `note: ...`.
     notes: Vec<String>,
+    /// The proofs files' headers, each with the crates whose proofs it
+    /// covers, for the header's trusted base (M3c).
+    verifiers: Vec<(ProofsHeader, Vec<String>)>,
+    /// The functions proofs files mark `trusted`: `(crate heading, path)`.
+    trusted: Vec<(String, String)>,
 }
 
 /// One crate file's items.
@@ -369,12 +411,44 @@ pub fn risk(
 ) -> Result<Report, RiskError> {
     let files: BTreeMap<String, String> = files.into_iter().collect();
     let mut read = Vec::new();
+    let mut proofs = Vec::new();
     for (file, text) in files {
+        if file.ends_with(&format!(".{PROOFS_EXTENSION}")) {
+            match ProofsFile::parse(&text) {
+                Ok(read) => proofs.push(read),
+                Err(error) => {
+                    return Err(RiskError {
+                        file,
+                        error: error.into(),
+                    });
+                }
+            }
+            continue;
+        }
         match SnapshotFile::parse(&text) {
             Ok(snapshot) => read.push(snapshot),
             Err(error) => return Err(RiskError { file, error }),
         }
     }
+    let mut verifiers: Vec<(ProofsHeader, Vec<String>)> = Vec::new();
+    let mut trusted = Vec::new();
+    for file in &proofs {
+        let heading = format!("{} ({})", file.crate_name, file.kind);
+        match verifiers
+            .iter_mut()
+            .find(|(header, _)| *header == file.header)
+        {
+            Some((_, crates)) => crates.push(heading.clone()),
+            None => verifiers.push((file.header.clone(), vec![heading.clone()])),
+        }
+        trusted.extend(
+            file.entries
+                .iter()
+                .filter(|entry| entry.verdict == Verdict::Trusted)
+                .map(|entry| (heading.clone(), entry.path.clone())),
+        );
+    }
+    verifiers.sort();
 
     let mut notes = Vec::new();
     let mut carried: BTreeSet<&str> = BTreeSet::new();
@@ -488,6 +562,8 @@ pub fn risk(
         files: report_files,
         entries,
         notes,
+        verifiers,
+        trusted,
     })
 }
 
@@ -507,10 +583,22 @@ impl Report {
         self.files.iter().map(|file| file.count(None)).sum()
     }
 
+    /// How many items are proven with a verifier's proof discharging the
+    /// panics the lint charged (`by(flux)`).
+    pub fn proven_by(&self) -> usize {
+        self.files
+            .iter()
+            .flat_map(FileRisk::items)
+            .filter(|level| matches!(level, Level::ProvenBy(_)))
+            .count()
+    }
+
     /// How many items, or for [`Reason::counts_entries`] entries, are listed
     /// under `reason`.
     pub fn count(&self, reason: Reason) -> usize {
-        if reason.counts_entries() {
+        if reason == Reason::Trusted {
+            self.trusted.len()
+        } else if reason.counts_entries() {
             self.entries.iter().filter(|e| e.reason == reason).count()
         } else {
             self.files.iter().map(|file| file.count(Some(reason))).sum()
@@ -519,8 +607,9 @@ impl Report {
 
     /// The header's lines: the trusted base, what is assumed, the
     /// implicit panics charged, and the pointer widths `deterministic`
-    /// covers (#72).
-    fn header(&self) -> [String; 4] {
+    /// covers (#72); then, for each proofs file header, the verifier the
+    /// `by(...)` marks trust (M3c).
+    fn header(&self) -> Vec<String> {
         let implicit = self.implicit_panics.clone().unwrap_or_default();
         let layered = if implicit.is_ignore() {
             ""
@@ -567,6 +656,23 @@ impl Report {
             panics,
             self.widths_line(),
         ]
+        .into_iter()
+        .chain(self.verifiers.iter().map(|(header, crates)| {
+            let settings = if header.settings.is_empty() {
+                "no settings".to_owned()
+            } else {
+                format!("settings `{}`", header.settings_text())
+            };
+            format!(
+                "trusted for `by({})` marks: {} at {}, with {settings}, for {}-bit targets: {}",
+                header.verifier,
+                header.verifier,
+                header.commit,
+                header.pointer_width,
+                crates.join(", ")
+            )
+        }))
+        .collect()
     }
 
     /// The header's line on `pointer_widths` (#72): the machines
@@ -592,12 +698,18 @@ impl Report {
         }
     }
 
-    /// `N claim items on L lines in F files: P proven, Q not`.
+    /// `N claim items on L lines in F files: P proven, Q not`, with `(B
+    /// of them by flux)` after the proven count when proofs discharged
+    /// panics in some.
     fn total(&self) -> String {
         let items = self.items();
         let proven = self.proven();
+        let by = match self.proven_by() {
+            0 => String::new(),
+            count => format!(" ({count} of them by flux)"),
+        };
         format!(
-            "{} on {} in {}: {proven} proven, {} not",
+            "{} on {} in {}: {proven} proven{by}, {} not",
             plural(items, "claim item", "claim items"),
             plural(self.lines(), "line", "lines"),
             plural(self.files.len(), "file", "files"),
@@ -609,7 +721,8 @@ impl Report {
     fn count_text(&self, reason: Reason) -> String {
         let count = self.count(reason);
         if reason.counts_entries() {
-            plural(count, "entry", "entries")
+            let (one, many) = reason.entry_words();
+            plural(count, one, many)
         } else {
             count.to_string()
         }
@@ -650,6 +763,18 @@ impl Report {
                 (!lines.is_empty()).then_some((file.heading.as_str(), lines))
             })
             .collect()
+    }
+
+    /// The functions proofs files mark `trusted`, grouped by crate.
+    fn listed_trusted(&self) -> Vec<(&str, Vec<&str>)> {
+        let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+        for (heading, path) in &self.trusted {
+            match groups.last_mut() {
+                Some((last, list)) if *last == heading => list.push(path),
+                _ => groups.push((heading, vec![path])),
+            }
+        }
+        groups
     }
 
     /// The entries listed under `reason`, grouped by the crate they name.
@@ -710,7 +835,14 @@ impl Report {
                 text(&capitalized(reason.name())),
                 text(&capitalized(reason.means()))
             ));
-            if reason.counts_entries() {
+            if reason == Reason::Trusted {
+                for (heading, paths) in self.listed_trusted() {
+                    out.push_str(&format!("- {}\n", code(heading)));
+                    for path in paths {
+                        out.push_str(&format!("  - {}\n", code(path)));
+                    }
+                }
+            } else if reason.counts_entries() {
                 for (krate, entries) in self.listed_entries(reason) {
                     out.push_str(&format!("- {}\n", code(krate)));
                     for entry in entries {
@@ -788,7 +920,14 @@ impl fmt::Display for Report {
             }
             writeln!(f)?;
             writeln!(f, "{}: {}", reason.name(), reason.means())?;
-            if reason.counts_entries() {
+            if reason == Reason::Trusted {
+                for (heading, paths) in self.listed_trusted() {
+                    writeln!(f, "  {heading}")?;
+                    for path in paths {
+                        writeln!(f, "    {path}")?;
+                    }
+                }
+            } else if reason.counts_entries() {
                 for (krate, entries) in self.listed_entries(reason) {
                     writeln!(f, "  {krate}")?;
                     for entry in entries {
@@ -1020,6 +1159,7 @@ e::proven = idempotent, effects(db_read)
   asserted, `assert(...)`: 2
   asserted, `table`: 1
   asserted by configuration: 0 entries
+  asserted by flux: 0 functions
   conditional: 3
 by file:
   store (lib): 19 claim items on 11 lines: 8 proven, 11 not
@@ -1049,7 +1189,7 @@ asserted, `table`: the claims are a dylint.toml entry's, and nothing checks the 
     c::tabled = effects(db_read)  # table
       effects(db_read): no entry found
 
-conditional: proven apart from what callers pass; callers with claims are checked at the call, callers without are not
+conditional: proven apart from what callers pass, or, under `by(flux, requires)`, for the arguments the proof's `requires` allows; callers with claims are checked at the call, callers without are not
   store (lib)
     b::both = deterministic, pure  # apart from `f`, allow(warrant_deterministic)
       pure: apart from `f`
@@ -1374,6 +1514,72 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
         );
     }
 
+    /// A `by(flux)` bound is proven, counted as by flux; one with
+    /// `requires` is conditional; the proofs file's header is trusted, and
+    /// its `trusted` entries are listed (M3c).
+    #[test]
+    fn proofs() {
+        let body_text = "\
+lerp = deterministic, pure  # by(flux)
+plain = pure
+square = deterministic, pure  # by(flux, requires)
+";
+        let proofs = (
+            "fx.lib.proofs".to_owned(),
+            "# warrant proofs v1: crate `fx` (lib). Written by cargo warrant prove; do not edit.\n\
+             # verifier: flux 0123456789abcdef0123456789abcdef01234567\n\
+             # settings: check-overflow=strict\n\
+             # pointer width: 64\n\
+             lerp = verified  # fp 0000000000000001\n\
+             raw::read = trusted  # fp 0000000000000003\n\
+             square = verified, requires  # fp 0000000000000002\n"
+                .to_owned(),
+        );
+        let report = report(&[file("fx.lib", body_text), proofs], &Settings::default());
+        let text = report.to_string();
+        let (header, rest) = text.split_once("\n\n").unwrap();
+        assert_eq!(
+            header.lines().last().unwrap(),
+            "trusted for `by(flux)` marks: flux at 0123456789abcdef0123456789abcdef01234567, \
+             with settings `check-overflow=strict`, for 64-bit targets: fx (lib)"
+        );
+        assert_eq!(
+            rest,
+            "\
+5 claim items on 3 lines in 1 file: 4 proven (1 of them by flux), 1 not
+  silenced: 0
+  silenced by configuration: 0 entries
+  asserted, `assert(...)`: 0
+  asserted, `table`: 0
+  asserted by configuration: 0 entries
+  asserted by flux: 1 function
+  conditional: 1
+by file:
+  fx (lib): 5 claim items on 3 lines: 4 proven, 1 not
+
+asserted by flux: functions the verifier takes on trust (`trusted` in a proofs file), which the proofs of their callers rest on
+  fx (lib)
+    raw::read
+
+conditional: proven apart from what callers pass, or, under `by(flux, requires)`, for the arguments the proof's `requires` allows; callers with claims are checked at the call, callers without are not
+  fx (lib)
+    square = deterministic, pure  # by(flux, requires)
+      pure: by(flux, requires)
+"
+        );
+        assert_eq!(report.proven_by(), 1);
+        assert_eq!(report.count(Reason::Trusted), 1);
+        let markdown = report.markdown();
+        assert!(
+            markdown.contains("| asserted by flux | 1 function |"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("- `fx (lib)`\n  - `raw::read`\n"),
+            "{markdown}"
+        );
+    }
+
     #[test]
     fn no_files() {
         let report = report(&[], &Settings::default());
@@ -1386,6 +1592,7 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
   asserted, `assert(...)`: 0
   asserted, `table`: 0
   asserted by configuration: 0 entries
+  asserted by flux: 0 functions
   conditional: 0
 "
         );
@@ -1465,6 +1672,7 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
 | asserted, `assert(...)` | 1 |
 | asserted, `table` | 1 |
 | asserted by configuration | 1 entry |
+| asserted by flux | 0 functions |
 | conditional | 2 |
 
 | file | claim items | lines | proven | not proven |
@@ -1514,7 +1722,7 @@ The dylint.toml entries no line carries, which nothing checks.
 
 ### Conditional (2)
 
-Proven apart from what callers pass; callers with claims are checked at the call, callers without are not.
+Proven apart from what callers pass, or, under `by(flux, requires)`, for the arguments the proof's `requires` allows; callers with claims are checked at the call, callers without are not.
 
 - `store (lib)`
   - `` <units::Qty<u32> as units::Unit>::unit = deterministic, pure  # apart from `f` ``

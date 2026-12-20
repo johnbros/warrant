@@ -40,18 +40,23 @@ Don't start later milestones without being asked.
   in place on a difference, to review and commit); `--version` (#84)
   prints the commit `cargo-warrant/build.rs` asks `git` for
   (`cargo-warrant/src/version.rs`, with the note that the workspace pins
-  the lint at another rev). Stable, no rustc
+  the lint at another rev). Proofs files from Flux (M3c-2) are read, never
+  written yet: `warrant-core/src/proofs.rs` is the format, `check` reports
+  stale ones (`check::stale_proofs`, from the lint's `fp` facts records),
+  and `diff` and `risk` read their `by(..)` marks and headers. Stable, no rustc
   dependency, a member of the root workspace; the parsing, diff, risk and
   join logic it calls live in `warrant-core`.
 - `warrant-lint/`: the Dylint library. Its own workspace, on the nightly pinned
-  in `warrant-lint/rust-toolchain.toml`.
+  in `warrant-lint/rust-toolchain.toml`. With `[warrant_lint] verifier`, it
+  reads the crate's proofs file (`src/proofs.rs`) and computes each
+  function's fingerprint before checking bodies (`src/fingerprint.rs`).
 - `warrant-lint/ui/`: UI fixtures, each an example target in
   `warrant-lint/Cargo.toml` and listed in the tests at the bottom of
   `warrant-lint/src/lib.rs`. `pass.rs` and the `*_pass.rs` files must produce
   no diagnostics (their `.stderr` is empty); every other fixture must produce
   exactly its `.stderr`. `config.rs`, `bad_config.rs`, `default_*.rs`,
-  `implicit_*.rs`, `det_width_*.rs` and `consts_pass.rs` run with the
-  `*.dylint.toml` next to
+  `implicit_*.rs`, `det_width_*.rs`, `proofs_*.rs` and `consts_pass.rs` run
+  with the `*.dylint.toml` next to
   them, through `ui_with_config`. Grouped by topic: plain calls (`pass`/`fail`), the
   standard library's claims table (`std_*`; calls whose only panic an
   index of `0` or a range with one bound rules out in `std_shape_*`, #83), traits and impl conformance
@@ -70,9 +75,13 @@ Don't start later milestones without being asked.
   `[warrant_lint.default]` (`default_*`; the fixture's crate is named after
   the file, e.g. `default_fail`), std's implicit panics charged under
   `implicit_panics = "charge"` (`implicit_*`, #57; operators whose operands'
-  ranges rule the panic out in `implicit_range_*`, #82), and anonymous constants
+  ranges rule the panic out in `implicit_range_*`, #82), anonymous constants
   (array lengths, repeat counts, const generic arguments, discriminants) and inline
-  `const { }` blocks in bodies and derived impls (`consts_pass`, #24).
+  `const { }` blocks in bodies and derived impls (`consts_pass`, #24), and
+  proofs by Flux read from hand-written proofs files in `ui/proofs/`, whose
+  fingerprints are the ones the lint computes (`proofs_*`, M3c-2; the
+  claims snapshots they write there, with the `by(..)` marks, must stay as
+  committed).
 - `fixtures/shop/`: a two-crate workspace (plus `labels`, a proc-macro crate
   `app` uses, and `sim`, a crate covered by a default claim and called from
   `app`) that `warrant-lint/tests/shop.rs`
@@ -95,7 +104,8 @@ Don't start later milestones without being asked.
   git repository with an unclaimed `viewer` crate added, never changing the
   fixture itself; `facts` and `check` also run on a temporary workspace of
   its own that decodes through a facade crate re-exporting another's traits,
-  the shape of serde and `serde_core` (#87, #88).
+  the shape of serde and `serde_core` (#87, #88); and `check` runs on a
+  copy with a proofs file for `store`, fresh then stale.
   `warrant-lint/tests/fingerprint.rs` runs `cargo warrant facts` on a
   temporary one-crate codec and its edits, and checks which move a
   function's fingerprint (the design's F1).

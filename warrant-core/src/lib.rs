@@ -30,6 +30,8 @@
 //!   and which rest on less than a proof (`cargo warrant risk`): [`risk`].
 //! - Fingerprints: an item's digest from its source tokens, with SHA-256,
 //!   and a function's over everything it reaches (M3c): [`fingerprint`].
+//! - The proofs file: which functions a verifier (Flux) proved free of
+//!   panics, each with its fingerprint (M3c): [`proofs`].
 
 pub mod check;
 pub mod consumers;
@@ -39,6 +41,7 @@ pub mod facts;
 pub mod fingerprint;
 mod grammar;
 pub mod implicit;
+pub mod proofs;
 pub mod risk;
 pub mod since;
 mod snapshot;
@@ -52,8 +55,9 @@ pub use defaults::{DefaultError, DefaultErrorKind, Defaults};
 pub use grammar::{ClaimsBuilder, SyntaxError};
 pub use implicit::{ImplicitPanics, PanicKind};
 pub use snapshot::{
-    Marks, ReadError, ReadErrorKind, SNAPSHOT_MARKS, SNAPSHOT_OLDEST_READ, SNAPSHOT_SEPARATOR,
-    SNAPSHOT_VERSION, Snapshot, SnapshotFile, SnapshotLine, parse_snapshot_line,
+    Marks, ProofMark, ReadError, ReadErrorKind, SNAPSHOT_MARKS, SNAPSHOT_OLDEST_READ,
+    SNAPSHOT_SEPARATOR, SNAPSHOT_VERSION, Snapshot, SnapshotFile, SnapshotLine,
+    parse_snapshot_line,
 };
 pub use table::{
     Entry, EntryError, EntryErrorKind, Found, Pattern, PatternError, Table, impl_key,

@@ -1,0 +1,5 @@
+# warrant claims v9: crate `proofs_fail` (bin). Written by warrant-lint; do not edit.
+area = deterministic, pure
+area_or_panic = deterministic, effects(may_panic)
+lerp = deterministic, pure
+square = deterministic, pure  # by(flux, requires)

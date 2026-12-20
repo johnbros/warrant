@@ -1,0 +1,8 @@
+# Passed to the `proofs_pass` UI test as the workspace's `dylint.toml`.
+
+[warrant_lint]
+implicit_panics = ["bounds", "division", "overflow"]
+# The workspace is `warrant-lint`'s: the snapshot is written to `ui/proofs`,
+# and the proofs file read from there.
+snapshot = "ui/proofs"
+verifier = "flux"

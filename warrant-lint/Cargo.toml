@@ -166,6 +166,14 @@ path = "ui/implicit_fail.rs"
 # Run with `ui/implicit_ops_*.dylint.toml` and `ui/implicit_wrap_pass.dylint.toml`,
 # which charge the run-time checks of built-in operators (#70).
 [[example]]
+name = "proofs_pass"
+path = "ui/proofs_pass.rs"
+
+[[example]]
+name = "proofs_fail"
+path = "ui/proofs_fail.rs"
+
+[[example]]
 name = "implicit_ops_pass"
 path = "ui/implicit_ops_pass.rs"
 

@@ -89,6 +89,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::proofs::{PROOFS_EXTENSION, ProofsFile};
 use crate::{
     Claims, Defaults, Effect, Marks, Property, ReadError, SnapshotFile, SnapshotLine, Table,
 };
@@ -640,13 +641,21 @@ pub fn diff_with_settings(
     head_settings: &Settings,
     builtin: &Builtin,
 ) -> Result<Report, DiffError> {
-    let base = read_all(base, Side::Base)?;
-    let head = read_all(head, Side::Head)?;
+    let (base, base_proofs) = read_all(base, Side::Base)?;
+    let (head, head_proofs) = read_all(head, Side::Head)?;
     let names: BTreeSet<&String> = base.keys().chain(head.keys()).collect();
     let mut files = Vec::new();
     let mut kept = Vec::new();
     for name in names {
-        let (file, unchanged) = diff_file(name, base.get(name), head.get(name));
+        let (mut file, mut unchanged) = diff_file(name, base.get(name), head.get(name));
+        let proofs = proofs_name(name);
+        proof_settings(
+            name,
+            (base.get(name), head.get(name)),
+            (base_proofs.get(&proofs), head_proofs.get(&proofs)),
+            &mut file,
+            &mut unchanged,
+        );
         files.extend(file);
         if let (Some(file), true) = (head.get(name), unchanged > 0) {
             kept.push((format!("{} ({})", file.crate_name, file.kind), unchanged));
@@ -1115,18 +1124,125 @@ pub(crate) fn without_generic_args(path: &str) -> String {
     out
 }
 
-fn read_all(
+/// Reads one side's files: the claims snapshots, and the proofs files
+/// (`<crate>.<kind>.proofs`, M3c) given with them, by name.
+pub(crate) type Files = (BTreeMap<String, SnapshotFile>, BTreeMap<String, ProofsFile>);
+
+pub(crate) fn read_all(
     files: impl IntoIterator<Item = (String, String)>,
     side: Side,
-) -> Result<BTreeMap<String, SnapshotFile>, DiffError> {
+) -> Result<Files, DiffError> {
     let files: BTreeMap<String, String> = files.into_iter().collect();
-    files
-        .into_iter()
-        .map(|(file, text)| match SnapshotFile::parse(&text) {
-            Ok(snapshot) => Ok((file, snapshot)),
-            Err(error) => Err(DiffError { side, file, error }),
-        })
-        .collect()
+    let mut snapshots = BTreeMap::new();
+    let mut proofs = BTreeMap::new();
+    for (file, text) in files {
+        if file.ends_with(&format!(".{PROOFS_EXTENSION}")) {
+            match ProofsFile::parse(&text) {
+                Ok(read) => proofs.insert(file, read),
+                Err(error) => {
+                    return Err(DiffError {
+                        side,
+                        file,
+                        error: error.into(),
+                    });
+                }
+            };
+            continue;
+        }
+        match SnapshotFile::parse(&text) {
+            Ok(snapshot) => snapshots.insert(file, snapshot),
+            Err(error) => return Err(DiffError { side, file, error }),
+        };
+    }
+    Ok((snapshots, proofs))
+}
+
+/// The proofs file beside the claims snapshot `name`.
+pub(crate) fn proofs_name(name: &str) -> String {
+    let stem = name.strip_suffix(".claims").unwrap_or(name);
+    format!("{stem}.{PROOFS_EXTENSION}")
+}
+
+/// A crate's proofs say less when its proofs file's header is weaker at
+/// head than at base (M3c): a setting dropped or loosened, another pointer
+/// width ([`crate::proofs::ProofsHeader::weaker_than`]). Every head line whose `by(...)`
+/// mark rests on those proofs is voided then, as the proof no longer says
+/// what callers relied on; a line that did not change otherwise gets an
+/// entry for it. Another verifier commit is a note: the proofs are
+/// rerun against it (`cargo warrant prove --check`), not weakened by it.
+fn proof_settings(
+    name: &str,
+    (base, head): (Option<&SnapshotFile>, Option<&SnapshotFile>),
+    (base_proofs, head_proofs): (Option<&ProofsFile>, Option<&ProofsFile>),
+    report: &mut Option<FileReport>,
+    unchanged: &mut usize,
+) {
+    let (Some(base), Some(head), Some(base_proofs), Some(head_proofs)) =
+        (base, head, base_proofs, head_proofs)
+    else {
+        return;
+    };
+    let reasons = head_proofs.header.weaker_than(&base_proofs.header);
+    let (old_header, new_header) = (&base_proofs.header, &head_proofs.header);
+    let commit_note = (old_header.commit != new_header.commit).then(|| {
+        format!(
+            "the proofs are by {} {} at head, {} at base; `cargo warrant prove --check` \
+             reruns them",
+            new_header.verifier, new_header.commit, old_header.commit
+        )
+    });
+    if reasons.is_empty() {
+        if let (Some(report), Some(note)) = (report.as_mut(), commit_note) {
+            report.notes.push(note);
+        }
+        return;
+    }
+    let text = format!(
+        "{}'s settings weakened: {}",
+        new_header.verifier,
+        reasons.join("; ")
+    );
+    let report = report.get_or_insert_with(|| FileReport {
+        name: name.to_owned(),
+        heading: format!("{} ({})", head.crate_name, head.kind),
+        notes: Vec::new(),
+        entries: Vec::new(),
+    });
+    report.notes.extend(commit_note);
+    let mut paths: BTreeMap<&str, usize> = BTreeMap::new();
+    for line in &head.lines {
+        *paths.entry(&line.path).or_default() += 1;
+    }
+    for line in head
+        .lines
+        .iter()
+        .filter(|line| line.marks.proof().is_some())
+    {
+        // Lines that share a path are listed as such.
+        if paths[line.path.as_str()] > 1 {
+            continue;
+        }
+        let key = (FUNCTION, line.path.clone());
+        let at = match report.entries.iter().position(|entry| entry.key == key) {
+            Some(at) => at,
+            None => {
+                let old = base.lines.iter().find(|old| old.path == line.path);
+                if old == Some(line) {
+                    *unchanged = unchanged.saturating_sub(1);
+                }
+                report.entries.push(line_entry(&line.path, old, Some(line)));
+                report.entries.len() - 1
+            }
+        };
+        let entry = &mut report.entries[at];
+        entry.changes.push(Change::affecting(
+            Class::Voided,
+            text.clone(),
+            Affects::Callers,
+        ));
+        entry.class = class_of(&entry.changes);
+    }
+    sort_entries(&mut report.entries);
 }
 
 /// What one crate file's changes are, or `None` if it has none, and how
@@ -1805,6 +1921,65 @@ fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
     if let Some((class, text)) = change {
         changes.push(Change::new(Some(class), text));
     }
+    // A proof by a verifier discharging the lint's `may_panic` charges
+    // (M3c): the claim rests on the verifier and its trusted base, not the
+    // lint's check, so one appearing weakens the warrant, and one gone
+    // strengthens it. A proof that holds only under its `requires` moves the
+    // panic to the callers, which must keep to it: voided for them.
+    match (old.proof(), new.proof()) {
+        (None, Some(proof)) if proof.requires => changes.push(Change::affecting(
+            Class::Voided,
+            format!(
+                "panics discharged by {}, under its `requires`: callers without a proof of \
+                 their own are charged `may_panic` for calling it",
+                proof.verifier
+            ),
+            Affects::Callers,
+        )),
+        (None, Some(proof)) => changes.push(Change::new(
+            Some(Class::Weakened),
+            format!(
+                "panics discharged by {}: may_panic: checked -> proven by {}",
+                proof.verifier, proof.verifier
+            ),
+        )),
+        (Some(before), Some(after)) if !before.requires && after.requires => {
+            changes.push(Change::affecting(
+                Class::Voided,
+                format!(
+                    "the proof by {} now holds only under its `requires`: callers without a \
+                     proof of their own are charged `may_panic` for calling it",
+                    after.verifier
+                ),
+                Affects::Callers,
+            ))
+        }
+        (Some(before), Some(after)) if before.requires && !after.requires => {
+            changes.push(Change::new(
+                Some(Class::Strengthened),
+                format!(
+                    "the proof by {} no longer needs its `requires`",
+                    after.verifier
+                ),
+            ))
+        }
+        (Some(proof), None) if proof.requires => changes.push(Change::new(
+            Some(Class::Strengthened),
+            format!(
+                "panics no longer discharged by {}, under its `requires`: may_panic: \
+                 conditional -> checked, and callers are no longer charged for calling it",
+                proof.verifier
+            ),
+        )),
+        (Some(proof), None) => changes.push(Change::new(
+            Some(Class::Strengthened),
+            format!(
+                "panics no longer discharged by {}: may_panic: proven by {} -> checked",
+                proof.verifier, proof.verifier
+            ),
+        )),
+        _ => {}
+    }
     match (old.is_trait(), new.is_trait()) {
         (false, true) => changes.push(Change::new(
             Some(Class::Coverage),
@@ -1915,6 +2090,121 @@ store (lib)
         assert_eq!(report.count(Class::Weakened), 2);
         assert_eq!(report.count(Class::Strengthened), 1);
         assert_eq!(report.count(Class::Coverage), 1);
+    }
+
+    /// A proofs file for `fx (lib)`, with `settings` and `entries`.
+    fn proofs(commit: char, settings: &str, entries: &str) -> (String, String) {
+        (
+            "fx.lib.proofs".to_owned(),
+            format!(
+                "# warrant proofs v1: crate `fx` (lib). Written by cargo warrant prove; do not \
+                 edit.\n# verifier: flux {}\n# settings:{settings}\n# pointer width: 64\n\
+                 {entries}",
+                commit.to_string().repeat(40)
+            ),
+        )
+    }
+
+    /// A `by(flux)` mark appearing weakens a line's warrant; one with
+    /// `requires` voids it for callers; one gone strengthens it (M3c).
+    #[test]
+    fn proof_marks() {
+        let base = "\
+lerp = deterministic, pure
+mul = deterministic, pure  # by(flux)
+offset = deterministic, pure  # by(flux, requires)
+scale = deterministic, pure  # by(flux)
+square = deterministic, pure  # by(flux, requires)
+wrap = deterministic, pure
+";
+        let head = "\
+lerp = deterministic, pure  # by(flux)
+mul = deterministic, pure
+offset = deterministic, pure
+scale = deterministic, pure  # by(flux, requires)
+square = deterministic, pure  # by(flux)
+wrap = deterministic, pure  # by(flux, requires)
+";
+        let report = report(&[file("fx.lib", base)], &[file("fx.lib", head)]);
+        assert_eq!(
+            report.to_string(),
+            "\
+fx (lib)
+  voided:
+    scale = deterministic, pure  # by(flux) -> by(flux, requires)
+      the proof by flux now holds only under its `requires`: callers without a proof of their own are charged `may_panic` for calling it
+    wrap = deterministic, pure  # (none) -> by(flux, requires)
+      panics discharged by flux, under its `requires`: callers without a proof of their own are charged `may_panic` for calling it
+  warrant weakened:
+    lerp = deterministic, pure  # (none) -> by(flux)
+      panics discharged by flux: may_panic: checked -> proven by flux
+  strengthened:
+    mul = deterministic, pure  # by(flux) -> (none)
+      panics no longer discharged by flux: may_panic: proven by flux -> checked
+    offset = deterministic, pure  # by(flux, requires) -> (none)
+      panics no longer discharged by flux, under its `requires`: may_panic: conditional -> checked, and callers are no longer charged for calling it
+    square = deterministic, pure  # by(flux, requires) -> by(flux)
+      the proof by flux no longer needs its `requires`
+"
+        );
+    }
+
+    /// A proofs file whose settings weaken voids every line its proofs
+    /// mark; another verifier commit is a note (M3c).
+    #[test]
+    fn proof_settings_weakened() {
+        let body = "\
+lerp = deterministic, pure  # by(flux)
+plain = pure
+square = deterministic, pure  # by(flux, requires)
+";
+        let entries = "lerp = verified  # fp 0000000000000001\n\
+                       square = verified, requires  # fp 0000000000000002\n";
+        let base = [
+            file("fx.lib", body),
+            proofs('a', " check-overflow=strict", entries),
+        ];
+        // Stronger, and another commit: nothing changed but the commit,
+        // which no line shows.
+        let head = [
+            file("fx.lib", body),
+            proofs('b', " check-overflow=strict", entries),
+        ];
+        assert!(report(&base, &head).is_empty());
+        let head = [
+            file(
+                "fx.lib",
+                "lerp = deterministic, pure  # by(flux)\nplain = pure\n",
+            ),
+            proofs('b', " check-overflow=lazy", entries),
+        ];
+        let report = report(&base, &head);
+        assert_eq!(
+            report.to_string(),
+            "\
+fx (lib)
+  note: the proofs are by flux bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb at head, aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa at base; `cargo warrant prove --check` reruns them
+  voided:
+    lerp = deterministic, pure  # by(flux)
+      flux's settings weakened: setting check-overflow=strict -> check-overflow=lazy
+  coverage:
+    removed: square = deterministic, pure  # by(flux, requires)
+"
+        );
+        assert!(report.is_voided());
+        // An unreadable proofs file stops the diff, like a snapshot.
+        let bad = [
+            file("fx.lib", body),
+            ("fx.lib.proofs".to_owned(), "x".to_owned()),
+        ];
+        let error = diff(base.to_vec(), bad.to_vec()).unwrap_err();
+        assert_eq!(error.side, Side::Head);
+        assert!(
+            error
+                .to_string()
+                .starts_with("fx.lib.proofs: line 1: not a proofs file's header"),
+            "{error}"
+        );
     }
 
     fn implicit(value: Option<ImplicitPanics>) -> Settings {
@@ -3493,7 +3783,7 @@ entry, so the `table` lines are listed as removed
             .iter()
             .map(|(name, text)| {
                 let text: String = text
-                    .replacen("# warrant claims v8:", "# warrant claims v5:", 1)
+                    .replacen("# warrant claims v9:", "# warrant claims v5:", 1)
                     .lines()
                     .filter(|line| !line.ends_with("  # table"))
                     // `warn(...)` is the last mark: cut it off.
@@ -3684,7 +3974,7 @@ app (bin)
         assert_eq!(error.side, Side::Base);
         assert_eq!(
             error.to_string(),
-            "store.lib.claims: line 1: the snapshot is format v4, too old to read (v5 to v8 are \
+            "store.lib.claims: line 1: the snapshot is format v4, too old to read (v5 to v9 are \
              read); rerun `cargo dylint` with a newer warrant-lint and commit the files"
         );
         let error = diff(vec![file("store.lib", "")], vec![bad]).unwrap_err();
