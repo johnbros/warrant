@@ -10,7 +10,8 @@ Current scope is **Milestone 4**, as designed in `docs/DESIGN.md`'s
 "Milestone 4: edges (design)": a version-bump check for any codec
 (`#[warrant(wire(version = CONST))]`, a fingerprint per version group,
 `cargo warrant wire`), then round-trip and canonical-form claims backed by
-tests, built in the slices M4a, M4b and M4c listed there. Milestone 1
+tests, built in the slices M4a, M4b and M4c listed there. M4a, the
+version-bump check, is built. Milestone 1
 (effects declared with `#[warrant(...)]`, checked by the Dylint lint, proven
 by fixtures), Milestone 2 (`cargo warrant diff`, `--consumers` and `check`)
 and Milestone 3 (warrant levels, `cargo warrant risk`, and proofs from Flux
@@ -25,6 +26,9 @@ Don't start later milestones without being asked.
   closure over the facts' `item`, `uses` and `end` records, which
   `warrant-lint/src/fingerprint.rs` writes.
 - `warrant-macros/`: the `#[warrant(...)]` attribute. Must build on stable.
+  A `wire(version = PATH)` claim (M4a) writes no marker; it inserts a
+  `__WARRANT_WIRE` constant naming `PATH` at the top of the body, which the
+  lint reads (`warrant-lint/src/wire.rs`).
 - `cargo-warrant/`: the CLI. `cargo warrant diff` (M2a) compares committed
   snapshots between two revisions; `--consumers` (M2b) runs `cargo dylint`
   and joins the facts files the lint writes beside each unit's output in
@@ -52,7 +56,13 @@ Don't start later milestones without being asked.
   commit = ... }` pins, once per width `pointer_widths` lists, with
   `cargo-warrant` as rustc wrapper (`cargo-warrant/src/prove.rs`; Flux's
   output read in `prove/flux.rs`, judged in `warrant-core/src/prove.rs`);
-  `--check` compares instead. The lint and `check` honour a proofs file
+  `--check` compares instead. `wire` (M4a) runs `cargo dylint` as `check`
+  does, groups the roots of `wire(...)` claims by constant across the
+  workspace and writes each group's fingerprint to
+  `<snapshot>/<crate>.<lib|bin>.wire` (`warrant-core/src/wire.rs` is the
+  format, the groups, `write` and `check`; `fingerprint.rs`'s `Joined` the
+  workspace closure); `check` compares the wire files, and `diff` and
+  `risk` read them. The lint and `check` honour a proofs file
   only if its header matches the pin, `prove`'s settings and the widths
   (#102).
   `WARRANT_PROVE_REPLAY=<dir>` reads a recording of Flux's output instead of
@@ -65,7 +75,9 @@ Don't start later milestones without being asked.
   reads the crate's proofs file (`src/proofs.rs`) and computes each
   function's fingerprint before checking bodies (`src/fingerprint.rs`), and
   writes the Flux attributes on each function and around it
-  (`src/flux_attrs.rs`).
+  (`src/flux_attrs.rs`). It writes the roots of `wire(...)` claims, their
+  constants and values to the facts (`src/wire.rs`, M4a) and reports
+  `warrant_wire`.
 - `warrant-lint/ui/`: UI fixtures, each an example target in
   `warrant-lint/Cargo.toml` and listed in the tests at the bottom of
   `warrant-lint/src/lib.rs`. `pass.rs` and the `*_pass.rs` files must produce
@@ -97,7 +109,8 @@ Don't start later milestones without being asked.
   proofs by Flux read from hand-written proofs files in `ui/proofs/`, whose
   fingerprints are the ones the lint computes (`proofs_*`, M3c-2; the
   claims snapshots they write there, with the `by(..)` marks, must stay as
-  committed).
+  committed), and `wire(version = PATH)` claims and `warrant_wire`
+  (`wire_*`, M4a).
 - `fixtures/shop/`: a two-crate workspace (plus `labels`, a proc-macro crate
   `app` uses, and `sim`, a crate covered by a default claim and called from
   `app`) that `warrant-lint/tests/shop.rs`
@@ -125,6 +138,14 @@ Don't start later milestones without being asked.
   `warrant-lint/tests/fingerprint.rs` runs `cargo warrant facts` on a
   temporary one-crate codec and its edits, and checks which move a
   function's fingerprint (the design's F1).
+- `fixtures/wire/`: a two-crate workspace with a hand-written codec (`types`
+  and `codec`, with `adler2` from the registry and `vendor/le`, a path
+  dependency outside the workspace) for the version-bump check (M4a).
+  `warrant-lint/tests/wire.rs` runs `cargo warrant wire` on it, which must
+  write `fixtures/wire/warrant/codec.lib.wire` byte for byte (on a
+  difference the new file is left in place: read the `git diff` and commit
+  it), then `check`, `wire`, `wire --keep`, `diff` and `risk` on a temporary
+  copy in a git repository.
 - `fixtures/fx/`: a one-crate workspace of fixed-point kernels that Flux
   checks (`[package.metadata.flux] enabled = true`, `flux::` attributes
   behind `cfg(flux)`), with its claims snapshot and the proofs file

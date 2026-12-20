@@ -259,6 +259,15 @@ impl Graph {
                     .map_or_else(String::new, |at| format!(", at {at}"))
             ));
         }
+        for root in &unit.wire {
+            lines.push(format!(
+                "wire {} -> {}::{} = {}",
+                name(&root.root),
+                root.crate_name,
+                root.path,
+                root.value
+            ));
+        }
         for follows in &unit.follows {
             let found = if follows.lints.is_empty() {
                 "keeps to its claims".to_owned()

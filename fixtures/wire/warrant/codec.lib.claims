@@ -1,0 +1,2 @@
+# warrant claims v9: crate `codec` (lib). Written by warrant-lint; do not edit.
+encode_frame = deterministic, pure

@@ -135,7 +135,10 @@ pub fn plan(root: &Path, base: &str, commit: &str, dylint_args: &[String]) -> Re
         });
     }
     let (_, files) = crate::Side::WorkingTree.snapshot_files(root, Some(&dir))?;
-    let snapshot_files = crate::claims_files(&files);
+    // The wire files too: a member that defines a version constant is
+    // selected for it (M4a).
+    let mut snapshot_files = crate::claims_files(&files);
+    snapshot_files.extend(crate::wire_files(&files));
     let selection = since::select(
         &since::Workspace {
             members,

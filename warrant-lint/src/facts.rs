@@ -59,7 +59,8 @@ const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
 /// `fingerprints` are the items a fingerprint covers, what each reaches in
 /// the workspace, and their ends (M3c, see [`crate::fingerprint`]); a
 /// `uses` edge already a `call` edge is left out. A file that can't be
-/// written is a warning: the check itself is not affected.
+/// written is a warning: the check itself is not affected. `wire` are the
+/// crate's wire roots (v12, M4a, see [`crate::wire`]).
 #[allow(clippy::too_many_arguments)]
 pub fn write(
     cx: &LateContext<'_>,
@@ -73,6 +74,7 @@ pub fn write(
     vouched: &[VouchedAt],
     follows: &[(DefId, DefId, Vec<String>)],
     fingerprints: Fingerprints,
+    wire: Vec<warrant_core::facts::WireRoot>,
     workspace: Option<&Workspace>,
     inherits: impl Fn(DefId) -> bool,
 ) {
@@ -160,6 +162,7 @@ pub fn write(
         .filter(|edge| !calls.contains(edge))
         .collect();
     facts.ends = ends.into_iter().map(|(_, end)| end).collect();
+    facts.wire = wire;
 
     let file = tcx.output_filenames(()).with_extension(FACTS_EXTENSION);
     if let Err(error) = write_atomically(&file, &facts.render()) {

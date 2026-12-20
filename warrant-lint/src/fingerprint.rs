@@ -89,6 +89,9 @@ pub struct Reach {
     active: OnceCell<bool>,
     /// For each crate, whether it is the workspace's.
     workspace_crates: RefCell<HashMap<CrateNum, bool>>,
+    /// The items `#[warrant(wire(...))]` inserted (M4a), which no
+    /// fingerprint covers, found when first asked.
+    wire_items: OnceCell<HashSet<LocalDefId>>,
 }
 
 /// The kind of item `def_id` is, if a fingerprint covers it.
@@ -177,7 +180,18 @@ impl Reach {
             return None;
         }
         let owner = hir_id.owner.def_id;
-        item_kind(tcx, owner.to_def_id()).map(|_| owner)
+        match item_kind(tcx, owner.to_def_id())? {
+            Kind::Const if self.is_wire_item(tcx, owner) => None,
+            _ => Some(owner),
+        }
+    }
+
+    /// Whether `def_id` is an item `#[warrant(wire(...))]` inserted (see
+    /// [`crate::wire`]): the claim, not code.
+    fn is_wire_item(&self, tcx: TyCtxt<'_>, def_id: LocalDefId) -> bool {
+        self.wire_items
+            .get_or_init(|| crate::wire::items(tcx))
+            .contains(&def_id)
     }
 
     fn add(&self, owner: LocalDefId, target: Target) {
@@ -601,7 +615,10 @@ pub fn records(
             ) {
                 return None;
             }
-            item_kind(tcx, def_id.to_def_id()).map(|kind| (def_id, kind))
+            match item_kind(tcx, def_id.to_def_id())? {
+                Kind::Const if reach.is_wire_item(tcx, def_id) => None,
+                kind => Some((def_id, kind)),
+            }
         })
         .collect();
 

@@ -1,0 +1,474 @@
+//! Runs `cargo-warrant` on `fixtures/wire`, a two-crate workspace with a
+//! hand-written codec, for the version-bump check (Milestone 4, M4a).
+//!
+//! `wire_files` writes the fixture's wire files afresh with `cargo warrant
+//! wire` and requires them to equal the committed ones byte for byte, then
+//! `check` to pass and a second `wire` to change nothing. When the files
+//! change on purpose, the test fails and leaves the new ones in place in
+//! `fixtures/wire/warrant/`: review them with `git diff` and commit them.
+//!
+//! `bumps_on_a_copy` changes a temporary copy of the fixture, in a git
+//! repository, and runs `check`, `wire`, `wire --keep`, `diff` and `risk`
+//! on each change: the helper both groups share (`check` lists it under
+//! each), a bump of one constant and `--keep` for the other, a constant
+//! lowered, a field reordered, a tag changed, and a comment, which moves
+//! nothing.
+//!
+//! Needs `cargo-dylint` and `dylint-link` on `PATH`, as `tests/shop.rs`
+//! does. Fingerprints are digests of source tokens and paths, so the
+//! expected outputs are the same on every machine with the pinned
+//! toolchain.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::{Mutex, OnceLock};
+
+/// The tests run `cargo-warrant`, built once, and each its own workspace;
+/// they take turns so that their builds don't compete.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// The fixture's wire files, by name.
+const WIRE_FILES: &[&str] = &["codec.lib.wire"];
+
+#[test]
+fn wire_files() {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let fixture = fixture_dir();
+    let dir = fixture.join("warrant");
+    let committed: Vec<String> = WIRE_FILES
+        .iter()
+        .map(|name| std::fs::read_to_string(dir.join(name)).unwrap_or_default())
+        .collect();
+    for name in WIRE_FILES {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    let output = warrant(&fixture, &["wire"]);
+    assert_eq!(
+        (stdout(&output).as_str(), output.status.code()),
+        (
+            "codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: added\n\
+             codec.lib.wire: `codec::SAVE_VERSION` = 1: added\n",
+            Some(0)
+        ),
+        "\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let written: Vec<String> = WIRE_FILES
+        .iter()
+        .map(|name| std::fs::read_to_string(dir.join(name)).unwrap_or_default())
+        .collect();
+    if written != committed {
+        panic!(
+            "the wire files of fixtures/wire differ from the committed ones; the new files are \
+             in place: review them with `git diff`, and commit them if they are right"
+        );
+    }
+    // The claims snapshot is the lint's, and the wire files are fresh.
+    let output = warrant(&fixture, &["check"]);
+    assert_eq!(
+        (stdout(&output).as_str(), output.status.code()),
+        ("check passed\n", Some(0)),
+        "\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // The same code writes the same files.
+    let output = warrant(&fixture, &["wire"]);
+    assert_eq!(
+        stdout(&output),
+        "codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: unchanged\n\
+         codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n"
+    );
+}
+
+/// The help under a fingerprint changed under the same version.
+fn bump_help(constant: &str) -> String {
+    format!(
+        "  = help: bump `{constant}` and run `cargo warrant wire`, or, if the bytes really are \
+         the same (a refactor, a rename), run `cargo warrant wire --keep {constant}`; then \
+         commit `warrant/codec.lib.wire`\n"
+    )
+}
+
+#[test]
+fn bumps_on_a_copy() {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let repo = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wire");
+    if repo.exists() {
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+    let wire = repo.join("wire");
+    copy_fixture(&wire);
+    std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "--quiet", "-m", "base"]);
+    let run = |args: &[&str]| -> (String, Option<i32>) {
+        let output = warrant(&wire, args);
+        (stdout(&output), output.status.code())
+    };
+    let types = wire.join("types/src/lib.rs");
+    let codec = wire.join("codec/src/lib.rs");
+
+    // A comment in a root moves nothing.
+    edit(&codec, |text| {
+        text.replace(
+            "    put_u32(out, frame.len);\n}",
+            "    // The length last.\n    put_u32(out, frame.len);\n}",
+        )
+    });
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+
+    // The helper both groups share: each is listed, with what moved.
+    edit(&types, |text| {
+        text.replace("to_le_bytes()", "to_be_bytes()")
+    });
+    let protocol_moved = format!(
+        "error: the code that encodes under `codec::PROTOCOL_VERSION` changed and it is still 3\n  \
+         = note: changed: fn types::bytes::put_u32\n  \
+         = note: end added: core::<u32>::to_be_bytes\n  \
+         = note: end removed: core::<u32>::to_le_bytes\n{}",
+        bump_help("codec::PROTOCOL_VERSION")
+    );
+    let save_moved = format!(
+        "error: the code that encodes under `codec::SAVE_VERSION` changed and it is still 1\n  \
+         = note: changed: fn types::bytes::put_u32\n  \
+         = note: end added: core::<u32>::to_be_bytes\n{}",
+        bump_help("codec::SAVE_VERSION")
+    );
+    assert_eq!(
+        run(&["check"]),
+        (
+            format!("{protocol_moved}\n{save_moved}\ncheck failed: 2 errors\n"),
+            Some(1)
+        )
+    );
+    // `wire` refuses both, and writes nothing.
+    assert_eq!(
+        run(&["wire"]),
+        (
+            format!(
+                "codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: refused\n\
+                 codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n\n\
+                 {protocol_moved}\n{save_moved}"
+            ),
+            Some(1)
+        )
+    );
+    assert_eq!(
+        git_output(&repo, &["status", "--porcelain", "wire/warrant"]),
+        ""
+    );
+
+    // One bump: that group is written, the other still refused.
+    edit(&codec, |text| {
+        text.replace("PROTOCOL_VERSION: u16 = 3", "PROTOCOL_VERSION: u16 = 4")
+    });
+    assert_eq!(
+        run(&["wire"]),
+        (
+            format!(
+                "codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: written, version 3 -> 4\n\
+                 codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n\n{save_moved}"
+            ),
+            Some(1)
+        )
+    );
+    // `--keep` for the other: kept, and `check` passes.
+    assert_eq!(
+        run(&["wire", "--keep", "codec::SAVE_VERSION"]),
+        (
+            "codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: unchanged\n\
+             codec.lib.wire: `codec::SAVE_VERSION` = 1: kept under 1: a person says the bytes \
+             did not change (first recorded as fp 866afc0fa6b52fc9)\n"
+                .to_owned(),
+            Some(0)
+        )
+    );
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    // `diff`: the bump is coverage, the kept fingerprint a weakened
+    // warrant, which `--fail-on weakened` fails on.
+    let diff = "\
+wire codec.lib.wire
+  warrant weakened:
+    version codec::SAVE_VERSION = 1, fp 866afc0fa6b52fc9 -> 4f3d1fe0bae439d0
+      fingerprint changed under version 1, kept: a person says the bytes did not change
+      changed: fn types::bytes::put_u32
+      end added: core::<u32>::to_be_bytes
+  coverage:
+    version codec::PROTOCOL_VERSION = 3 -> 4, fp d75dece091ba7ee7 -> 174fc9bbbe27739c
+      version 3 -> 4
+      changed: fn types::bytes::put_u32
+      end added: core::<u32>::to_be_bytes
+      end removed: core::<u32>::to_le_bytes
+";
+    let (out, code) = run_plain(&wire, &["diff", "HEAD"]);
+    assert_eq!((out.as_str(), code), (diff, Some(0)));
+    let (_, code) = run_plain(&wire, &["diff", "--fail-on", "weakened", "HEAD"]);
+    assert_eq!(code, Some(1));
+    // `risk`: the kept group is asserted.
+    let (risk, code) = run_plain(&wire, &["risk"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        risk.contains(
+            "\nwire: 2 versions in 1 file: 1 proven, 1 asserted (kept); std is trusted by the \
+             pinned toolchain, and each dependency by its version\n"
+        ),
+        "{risk}"
+    );
+    assert!(
+        risk.ends_with(
+            "\nwire, asserted: a person kept a changed fingerprint under the same version \
+             (`cargo warrant wire --keep`), and nothing checked that the bytes did not change\n  \
+             codec (lib)\n    codec::SAVE_VERSION = 1\n      kept from fp 866afc0fa6b52fc9\n"
+        ),
+        "{risk}"
+    );
+    git(&repo, &["commit", "--quiet", "-am", "bumped and kept"]);
+
+    // A version lowered: an error, and refused.
+    edit(&codec, |text| {
+        text.replace("PROTOCOL_VERSION: u16 = 4", "PROTOCOL_VERSION: u16 = 2")
+    });
+    let lowered = "\
+error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire` records
+  = note: a number that old peers or old files may already hold would be reused for another encoding
+  = help: raise `codec::PROTOCOL_VERSION` above 4; if a bump was undone, restore `warrant/codec.lib.wire` from git instead
+";
+    assert_eq!(
+        run(&["check"]),
+        (format!("{lowered}\ncheck failed: 1 error\n"), Some(1))
+    );
+    assert_eq!(
+        run(&["wire"]),
+        (
+            format!(
+                "codec.lib.wire: `codec::PROTOCOL_VERSION` = 2: refused\n\
+                 codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n\n{lowered}"
+            ),
+            Some(1)
+        )
+    );
+    edit(&codec, |text| {
+        text.replace("PROTOCOL_VERSION: u16 = 2", "PROTOCOL_VERSION: u16 = 4")
+    });
+
+    // A field reordered moves the type, in the group that reaches it only;
+    // a tag changed moves the constant; a retargeted `use` shows as one
+    // function removed and another added, in both groups.
+    edit(&types, |text| {
+        text.replace(
+            "    pub id: u32,\n    pub len: u32,",
+            "    pub len: u32,\n    pub id: u32,",
+        )
+    });
+    edit(&codec, |text| {
+        text.replace("TAG_FRAME: u8 = 0xF0", "TAG_FRAME: u8 = 0xE0")
+            .replace(
+                "use types::bytes::{get_u32, put_u32};",
+                "use types::be::put_u32;\nuse types::bytes::get_u32;",
+            )
+    });
+    assert_eq!(
+        run(&["check"]),
+        (
+            format!(
+                "error: the code that encodes under `codec::PROTOCOL_VERSION` changed and it is \
+                 still 4\n  = note: changed: type types::Frame\n  \
+                 = note: changed: const codec::TAG_FRAME\n  \
+                 = note: added: fn types::be::put_u32\n  \
+                 = note: removed: fn types::bytes::put_u32\n{}\n\
+                 error: the code that encodes under `codec::SAVE_VERSION` changed and it is \
+                 still 1\n  = note: added: fn types::be::put_u32\n  \
+                 = note: removed: fn types::bytes::put_u32\n{}\ncheck failed: 2 errors\n",
+                bump_help("codec::PROTOCOL_VERSION"),
+                bump_help("codec::SAVE_VERSION")
+            ),
+            Some(1)
+        )
+    );
+    // `--keep` naming no group writes nothing.
+    let output = warrant(&wire, &["wire", "--keep", "codec::NO_SUCH_VERSION"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(
+            "error: `--keep codec::NO_SUCH_VERSION` names no version constant a `wire(...)` \
+             claim names; they are: `codec::PROTOCOL_VERSION`, `codec::SAVE_VERSION`"
+        ),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Bumps record them. The kept mark goes with the bump.
+    edit(&codec, |text| {
+        text.replace("PROTOCOL_VERSION: u16 = 4", "PROTOCOL_VERSION: u16 = 5")
+            .replace("SAVE_VERSION: u32 = 1", "SAVE_VERSION: u32 = 2")
+    });
+    assert_eq!(
+        run(&["wire"]),
+        (
+            "codec.lib.wire: `codec::PROTOCOL_VERSION` = 5: written, version 4 -> 5\n\
+             codec.lib.wire: `codec::SAVE_VERSION` = 2: written, version 1 -> 2\n"
+                .to_owned(),
+            Some(0)
+        )
+    );
+    assert!(
+        !std::fs::read_to_string(wire.join("warrant/codec.lib.wire"))
+            .unwrap()
+            .contains("# kept")
+    );
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    let (out, code) = run_plain(&wire, &["diff", "HEAD"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        out.contains(
+            "      version 4 -> 5\n      changed: type types::Frame\n      changed: const \
+             codec::TAG_FRAME\n      added: fn types::be::put_u32\n      removed: fn \
+             types::bytes::put_u32\n"
+        ),
+        "{out}"
+    );
+    let (risk, _) = run_plain(&wire, &["risk"]);
+    assert!(
+        risk.contains("\nwire: 2 versions in 1 file: 1 proven, 1 conditional; "),
+        "{risk}"
+    );
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+/// Copies the fixture to `to`, leaving out `target/`, with `warrant-macros`
+/// found from there.
+fn copy_fixture(to: &Path) {
+    copy_dir(&fixture_dir(), to);
+    let macros = Path::new(env!("CARGO_MANIFEST_DIR")).join("../warrant-macros");
+    let macros = macros.canonicalize().unwrap();
+    edit(&to.join("Cargo.toml"), |text| {
+        text.replace(
+            "path = \"../../warrant-macros\"",
+            &format!("path = {:?}", macros.display().to_string()),
+        )
+    });
+}
+
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/wire")
+        .canonicalize()
+        .unwrap()
+}
+
+/// Runs `cargo-warrant` in `dir` with `args`, checking with this lint
+/// library.
+fn warrant(dir: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(cargo_warrant());
+    command
+        .current_dir(dir)
+        .args(args)
+        .args(["--", "--path"])
+        .arg(env!("CARGO_MANIFEST_DIR"))
+        .args(["--", "--locked"]);
+    scrub_env(&mut command);
+    command.output().expect("failed to run cargo-warrant")
+}
+
+/// Runs `cargo-warrant` in `dir` with `args` and nothing for `cargo
+/// dylint` (`diff`, `risk`): what it printed, and its exit status.
+fn run_plain(dir: &Path, args: &[&str]) -> (String, Option<i32>) {
+    let mut command = Command::new(cargo_warrant());
+    command.current_dir(dir).args(args);
+    scrub_env(&mut command);
+    let output = command.output().expect("failed to run cargo-warrant");
+    (stdout(&output), output.status.code())
+}
+
+/// `cargo-warrant`, built once from the root workspace.
+fn cargo_warrant() -> &'static Path {
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    BINARY.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .canonicalize()
+            .unwrap();
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(&root)
+            .args(["build", "--quiet", "--locked", "-p", "cargo-warrant"]);
+        scrub_env(&mut command);
+        let status = command.status().expect("failed to run cargo");
+        assert!(status.success(), "could not build cargo-warrant");
+        root.join("target/debug/cargo-warrant")
+    })
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn edit(file: &Path, change: impl FnOnce(&str) -> String) {
+    let text = std::fs::read_to_string(file).unwrap();
+    let changed = change(&text);
+    assert_ne!(changed, text, "{file:?} did not change");
+    std::fs::write(file, changed).unwrap();
+}
+
+/// Copies `from` to `to`, leaving out `target/`.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if entry.file_name() == "target" {
+            continue;
+        }
+        if path.is_dir() {
+            copy_dir(&path, &to.join(entry.file_name()));
+        } else {
+            std::fs::copy(&path, to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+fn git_command(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=warrant",
+            "-c",
+            "user.email=warrant@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    command
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = git_command(dir, args).status().expect("failed to run git");
+    assert!(status.success(), "git {args:?} failed");
+}
+
+fn git_output(dir: &Path, args: &[&str]) -> String {
+    let output = git_command(dir, args).output().expect("failed to run git");
+    assert!(output.status.success(), "git {args:?} failed");
+    stdout(&output)
+}
+
+/// As in `tests/shop.rs`: clear what `cargo test` set for building
+/// `warrant-lint` (its pinned toolchain, its manifest, its flags).
+fn scrub_env(command: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        let Some(key) = key.to_str() else { continue };
+        let leaks = key == "RUSTUP_TOOLCHAIN"
+            || key.starts_with("RUSTC")
+            || key.starts_with("RUSTDOC")
+            || key == "RUSTFLAGS"
+            || (key.starts_with("CARGO") && key != "CARGO_HOME");
+        if leaks {
+            command.env_remove(key);
+        }
+    }
+    command.env("CARGO_TERM_COLOR", "never");
+}

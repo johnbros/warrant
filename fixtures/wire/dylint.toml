@@ -1,0 +1,5 @@
+[warrant_lint]
+# The claims snapshot, and the wire files `cargo warrant wire` writes beside
+# it: `warrant/<crate>.<lib|bin>.wire`. `warrant-lint/tests/wire.rs` checks
+# both are reproduced byte for byte.
+snapshot = "warrant"

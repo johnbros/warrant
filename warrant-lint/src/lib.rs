@@ -81,6 +81,7 @@ mod flux_attrs;
 mod paths;
 mod proofs;
 mod snapshot;
+mod wire;
 mod workspace;
 
 use std::borrow::Cow;
@@ -425,6 +426,36 @@ declare_lint! {
     "a key in `[warrant_lint.default]` names no module or crate, so its default covers nothing"
 }
 
+declare_lint! {
+    /// ### What it does
+    ///
+    /// Reports a `wire(version = PATH)` claim (M4a) whose `PATH` is not a
+    /// constant of an integer type with one value (a `static`, a function,
+    /// a `&str` constant, a trait's associated constant read through a
+    /// type), and a function with two `wire(...)` claims.
+    ///
+    /// ### Why is this bad?
+    ///
+    /// `cargo warrant check` tells a version bump from a change that kept
+    /// the version by comparing the constant's values as integers. With no
+    /// integer value there is nothing to compare, and the function's
+    /// encoding is not versioned.
+    ///
+    /// ### Example
+    ///
+    /// ```rust,ignore
+    /// const PROTOCOL_VERSION: &str = "3"; // not an integer
+    ///
+    /// #[warrant(wire(version = PROTOCOL_VERSION))] // error
+    /// fn encode_frame(frame: &Frame, out: &mut Vec<u8>) { /* ... */ }
+    /// ```
+    ///
+    /// Use instead: `const PROTOCOL_VERSION: u16 = 3;`
+    pub WARRANT_WIRE,
+    Deny,
+    "a `wire(version = PATH)` claim names no integer constant"
+}
+
 impl_lint_pass!(Warrant => [
     WARRANT_DETERMINISTIC,
     WARRANT_EFFECTS,
@@ -432,7 +463,8 @@ impl_lint_pass!(Warrant => [
     WARRANT_IMPL_EXCEEDS_DEFAULT,
     WARRANT_UNKNOWN_CALLEE,
     WARRANT_UNMATCHED_DEFAULT,
-    WARRANT_UNVERIFIED
+    WARRANT_UNVERIFIED,
+    WARRANT_WIRE
 ]);
 
 /// The lint pass. Holds the claims table, read once per compiler session,
@@ -623,6 +655,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
         WARRANT_IMPL_EXCEEDS_DEFAULT,
         WARRANT_UNKNOWN_CALLEE,
         WARRANT_UNVERIFIED,
+        WARRANT_WIRE,
     ]);
     lint_store.register_late_lint_pass(Box::new(move |_| {
         Box::new(Warrant {
@@ -677,6 +710,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         // Anything not flushed at the end of its function's body.
         self.flush(cx, None);
         self.check_default_keys(cx);
+        let wire_roots = wire::roots(cx);
         let collected = {
             let noted = self.noted.borrow();
             snapshot::collect(
@@ -773,6 +807,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             &vouched,
             &follows,
             fingerprints,
+            wire_roots,
             self.workspace(),
             |impl_fn| {
                 self.governing(cx, impl_fn)
@@ -9724,6 +9759,9 @@ mod tests {
             // and elsewhere (#85).
             "lazy_pass",
             "lazy_fail",
+            // `wire(version = PATH)` claims (M4a).
+            "wire_pass",
+            "wire_fail",
         ] {
             Test::example(NAME, example).run();
         }

@@ -1,0 +1,38 @@
+# warrant wire v1: crate `codec` (lib). Written by cargo-warrant; do not edit.
+version codec::PROTOCOL_VERSION = 3, fp d75dece091ba7ee7
+  roots: codec::decode_frame, codec::encode_frame
+  fn codec::decode_frame fea19c7f284b2841
+  fn codec::encode_frame 942cc5cbcd81b409
+  fn types::bytes::get_u32 63589b4d4310a39b
+  fn types::bytes::put_u32 aeef5fa2b159d616
+  type types::Frame abe2cba902b63bf6
+  const codec::TAG_FRAME fa25107f14d8dbf7
+  end alloc::vec::Vec
+  end alloc::vec::Vec::extend_from_slice
+  end alloc::vec::Vec::push
+  end core::<[_]>::first
+  end core::<[_]>::get
+  end core::<u32>::from_le_bytes
+  end core::<u32>::to_le_bytes
+  end core::<usize>::checked_add
+  end core::convert::TryInto::try_into
+  end core::option::Option
+  end core::result::Result::ok
+
+version codec::SAVE_VERSION = 1, fp 866afc0fa6b52fc9
+  roots: codec::encode_save
+  fn codec::encode_save 176e1659e80932ae
+  fn types::<std::vec::Vec<u8> as Sink>::write 1da626ca296f7fcb
+  fn types::Sink::write 0ec7306b5e2a5462
+  fn types::bytes::put_u32 aeef5fa2b159d616
+  type types::Save 8d8e195fe65cbce1
+  end adler2::adler32_slice
+  end alloc::alloc::Global
+  end alloc::vec::Vec
+  end alloc::vec::Vec::extend_from_slice
+  end alloc::vec::Vec::new
+  end core::<u32>::to_le_bytes
+  end le::put_u16
+  package adler2 2.0.1 registry
+  open le: no version identifies its code (a path dependency outside the workspace)
+  open types::Sink::write: dynamic dispatch, or a generic parameter whose type is not known

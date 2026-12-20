@@ -1,0 +1,10 @@
+# A path dependency outside the workspace (`exclude = ["vendor"]`): no
+# version identifies its code, so a wire group that reaches it has an open
+# end.
+[package]
+name = "le"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]

@@ -1,0 +1,31 @@
+# A two-crate workspace with a hand-written codec, for the version-bump
+# check (M4a): `warrant-lint/tests/wire.rs` runs `cargo warrant wire` and
+# `check` on it, and on temporary copies it changes.
+#
+# `types` holds the protocol's and the save file's types and the byte
+# helpers both encoders share; `codec` holds the encoders and decoders, each
+# with a `wire(version = ...)` claim, and the two version constants. The
+# save encoder writes through `dyn types::Sink` (an open end), checksums
+# with `adler2`, a registry package (covered by its version), and writes a
+# field with `le`, a path dependency outside the workspace in `vendor/` (an
+# open end: no version identifies its code).
+
+[workspace]
+resolver = "3"
+members = ["types", "codec"]
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+types = { path = "types" }
+le = { path = "vendor/le" }
+adler2 = "=2.0.1"
+warrant-macros = { path = "../../warrant-macros" }
+
+# `cargo dylint` sets `--cfg dylint_lib="..."` while it checks the crate.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values(any()))'] }

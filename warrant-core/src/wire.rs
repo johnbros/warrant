@@ -548,12 +548,18 @@ pub fn groups(units: &[Facts], origins: &Origins) -> Vec<Group> {
                 .map(|unit| (unit.kind != "lib", &unit.crate_name, &unit.kind))
                 .min()
                 .map(|(_, krate, kind)| WireFile::file_name(krate, kind));
+            // Named as its own unit names it, if it is an item of one:
+            // another crate may print a path through a re-export.
+            let (crate_name, path) = joined
+                .item(hash)
+                .map(|(krate, item)| (krate, item.path.as_str()))
+                .unwrap_or((found.crate_name, found.path));
             Group {
                 hash,
-                crate_name: found.crate_name.to_owned(),
+                crate_name: crate_name.to_owned(),
                 file,
                 block: Block::of(
-                    name(found.crate_name, found.path),
+                    name(crate_name, path),
                     found.value.to_owned(),
                     names,
                     &closure,
@@ -916,7 +922,8 @@ pub fn check(
                         .to_owned(),
                 ],
                 helps: vec![format!(
-                    "raise `{constant}` above {}; if a bump was undone, restore `{place}` from git",
+                    "raise `{constant}` above {}; if a bump was undone, restore `{place}` from git \
+                     instead",
                     old.version
                 )],
             }),

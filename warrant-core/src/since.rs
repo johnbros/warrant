@@ -59,7 +59,8 @@ pub struct Workspace {
     pub members: Vec<Member>,
     /// The snapshot directory `dylint.toml` names, relative to the root.
     pub snapshot_dir: String,
-    /// The working tree's snapshot files, `(file name, text)`.
+    /// The working tree's snapshot files and wire files, `(file name,
+    /// text)`.
     pub snapshot_files: Vec<(String, String)>,
     /// The keys of `dylint.toml`'s `[warrant_lint.default]` and
     /// `[warrant_lint.claims]`.
@@ -84,6 +85,9 @@ pub enum Reason {
     Changed,
     /// It has a snapshot file: it has claims.
     Snapshot,
+    /// It has a wire file (M4a): it defines a version constant a
+    /// `wire(...)` claim names, whose group must be compared.
+    Wire,
     /// A key in `dylint.toml` names it: a default may cover it, or an entry
     /// give a function of it claims.
     Configured,
@@ -117,6 +121,7 @@ impl fmt::Display for Reason {
         match self {
             Reason::Changed => f.write_str("changed"),
             Reason::Snapshot => f.write_str("has claims"),
+            Reason::Wire => f.write_str("has a wire file"),
             Reason::Configured => f.write_str("named in `dylint.toml`"),
             Reason::Mentions => f.write_str("mentions `warrant`"),
             Reason::Outside(why) => f.write_str(why),
@@ -246,6 +251,11 @@ fn reason(
         .any(|(name, kind)| files.contains_key(format!("{name}.{kind}.claims").as_str()))
     {
         return Some(Reason::Snapshot);
+    }
+    if member.targets.iter().any(|(name, kind)| {
+        files.contains_key(format!("{name}.{kind}.{}", crate::wire::WIRE_EXTENSION).as_str())
+    }) {
+        return Some(Reason::Wire);
     }
     if workspace.keys.iter().any(|key| {
         member
@@ -779,6 +789,16 @@ step = deterministic, pure  # default `sim`
                 "{path}"
             );
         }
+        // A wire file selects its member (M4a).
+        let mut wired = game.clone();
+        wired
+            .snapshot_files
+            .push(("tool.lib.wire".to_owned(), String::new()));
+        assert_eq!(
+            select_in(&wired, &[]),
+            members(&[("sim", Reason::Snapshot), ("tool", Reason::Wire)])
+        );
+        assert_eq!(Reason::Wire.to_string(), "has a wire file");
         // Files outside every member (docs, assets) change nothing.
         assert_eq!(
             select_in(&game, &["README.md", "assets/map.png"]),
