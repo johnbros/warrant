@@ -76,6 +76,7 @@ mod compile_time;
 mod config;
 mod eval;
 mod facts;
+mod fingerprint;
 mod paths;
 mod snapshot;
 mod workspace;
@@ -491,6 +492,9 @@ struct Warrant {
     /// last, so that one that forces itself is noted once (see
     /// [`Warrant::note_edges`]).
     noting_initialisers: RefCell<Vec<DefId>>,
+    /// What each item of the crate refers to, for the fingerprint records
+    /// in the facts file (M3c, see [`fingerprint`]).
+    reach: fingerprint::Reach,
 }
 
 /// A place where the check of a function with claims took a table entry's
@@ -607,6 +611,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             follows: RefCell::default(),
             compile_time: OnceCell::new(),
             noting_initialisers: RefCell::default(),
+            reach: fingerprint::Reach::default(),
         })
     }));
 }
@@ -676,6 +681,14 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         let edges = self.edges.take();
         let vouched = self.vouched.take();
         let follows = self.follows.take();
+        let paths: HashMap<DefId, String> = collected
+            .functions
+            .iter()
+            .map(|(def_id, path, _)| (*def_id, path.clone()))
+            .collect();
+        let fingerprints = fingerprint::records(cx, &self.reach, &paths, &|def_id| {
+            self.in_workspace(cx, def_id)
+        });
         facts::write(
             cx,
             &collected,
@@ -683,6 +696,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             exceeds,
             &vouched,
             &follows,
+            fingerprints,
             self.workspace(),
             |impl_fn| {
                 self.governing(cx, impl_fn)
@@ -710,6 +724,10 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         }
     }
 
+    fn check_path(&mut self, cx: &LateContext<'tcx>, path: &rustc_hir::Path<'tcx>, hir_id: HirId) {
+        self.reach.note_path(cx, path, hir_id);
+    }
+
     fn check_impl_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx ImplItem<'tcx>) {
         if let ImplItemKind::Fn(..) = item.kind {
             let impl_fn = item.owner_id.to_def_id();
@@ -727,6 +745,8 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         let owner = cx.tcx.hir_body_owner_def_id(body).to_def_id();
         let caller = cx.tcx.typeck_root_def_id(owner);
         self.note_edges(cx, expr, caller);
+        self.reach
+            .note_expr(cx, expr, caller, &|def_id| self.in_workspace(cx, def_id));
         if !self.compile_time_only(cx.tcx, caller) {
             self.check_in_body(cx, expr, caller, None, &self.out);
         }

@@ -1127,17 +1127,41 @@ pub fn owned(text: String) -> Stamp {
 ];
 
 /// What `cargo warrant facts` prints for [`FACADE`]: `server` took the
-/// entry `"wire::*"`'s word for `Stamp`'s `decode` at both calls.
+/// entry `"wire::*"`'s word for `Stamp`'s `decode` at both calls. Both
+/// functions reach that impl through the bounds of the `codec` function
+/// they call: an item of another crate of the workspace, so an end of
+/// their fingerprints in the crate scope, listed but not hashed, and a
+/// `uses` record by hash, for the workspace scope (M3c).
 const FACADE_FACTS: &str = "\
 server (lib)
   fn borrowed = deterministic, pure
   fn owned = deterministic, pure
   vouched borrowed (declared: deterministic, pure) -> <Stamp as wire::Decode>::decode in types, taken as deterministic, pure: calls `codec::from_text`, which may call `<types::Stamp as wire_core::de::Decode>::decode`, at server/src/lib.rs:7:5
   vouched owned (declared: deterministic, pure) -> <Stamp as wire::Decode>::decode in types, taken as deterministic, pure: calls `codec::from_owned`, which may call `<types::Stamp as wire_core::de::Decode>::decode`, at server/src/lib.rs:14:5
+  item fn borrowed a58af78f2ab6b97e, fp 0feff816be7ce081
+  item fn owned c9e03c23f3a08bc7, fp bdb339db3c7e77a8
+  uses borrowed -> <Stamp as wire::Decode>::decode in types
+  uses borrowed -> Stamp in types
+  uses owned -> <Stamp as wire::Decode>::decode in types
+  uses owned -> Stamp in types
+  end borrowed -> <types::Stamp as wire_core::de::Decode>::decode (types), expanded
+  end borrowed -> codec::from_text (codec), written
+  end borrowed -> types::Stamp (types), written
+  end owned -> <types::Stamp as wire_core::de::Decode>::decode (types), expanded
+  end owned -> alloc::string::String (alloc), written
+  end owned -> codec::from_owned (codec), written
+  end owned -> types::Stamp (types), written
   snapshot: 3 lines
 types (lib)
   fn <Stamp as wire::Decode>::decode
   exceeds <Stamp as wire::Decode>::decode of wire::Decode::decode = deterministic, pure, treated as unknown; it calls `std::time::Instant::elapsed`, which has effect `clock`; it calls `std::time::Instant::now`, which has effect `clock`
+  item fn <Stamp as wire::Decode>::decode 64e8902d0df17060, fp 9bee7cbe612af95a
+  item type Stamp 9f36ed659b04ba87
+  uses <Stamp as wire::Decode>::decode -> Stamp
+  end <Stamp as wire::Decode>::decode -> core::time::Duration::as_nanos (core), written
+  end <Stamp as wire::Decode>::decode -> std::time::Instant (std), written
+  end <Stamp as wire::Decode>::decode -> std::time::Instant::elapsed (std), written
+  end <Stamp as wire::Decode>::decode -> std::time::Instant::now (std), written
   snapshot: none
 ";
 

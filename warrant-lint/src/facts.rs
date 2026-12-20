@@ -32,6 +32,14 @@ use crate::VouchedAt;
 use crate::snapshot::Collected;
 use crate::workspace::Workspace;
 
+/// What [`crate::fingerprint::records`] gives: items, `(from, to)` edges,
+/// ends.
+pub type Fingerprints = (
+    Vec<(DefId, warrant_core::fingerprint::Item)>,
+    Vec<(DefId, DefId)>,
+    Vec<(DefId, warrant_core::fingerprint::End)>,
+);
+
 /// The variable `cargo-warrant` names its run's directory in.
 const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
 
@@ -43,8 +51,11 @@ const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
 /// for an impl in the workspace (M2c). `inherits` says whether an impl
 /// method is held to its trait method's declared contract. `follows` are
 /// the local functions with no claims its functions with claims followed
-/// calls into (#66), with the lints of what was found there. A file that
-/// can't be written is a warning: the check itself is not affected.
+/// calls into (#66), with the lints of what was found there.
+/// `fingerprints` are the items a fingerprint covers, what each reaches in
+/// the workspace, and their ends (M3c, see [`crate::fingerprint`]); a
+/// `uses` edge already a `call` edge is left out. A file that can't be
+/// written is a warning: the check itself is not affected.
 #[allow(clippy::too_many_arguments)]
 pub fn write(
     cx: &LateContext<'_>,
@@ -53,6 +64,7 @@ pub fn write(
     exceeds: Vec<Exceeds>,
     vouched: &[VouchedAt],
     follows: &[(DefId, DefId, Vec<String>)],
+    fingerprints: Fingerprints,
     workspace: Option<&Workspace>,
     inherits: impl Fn(DefId) -> bool,
 ) {
@@ -118,6 +130,17 @@ pub fn write(
             lints: lints.clone(),
         })
         .collect();
+
+    let (items, uses, ends) = fingerprints;
+    facts.items = items.into_iter().map(|(_, item)| item).collect();
+    let calls: std::collections::HashSet<(DefHash, DefHash)> =
+        facts.calls.iter().copied().collect();
+    facts.uses = uses
+        .into_iter()
+        .map(|(from, to)| (hash(tcx, from), hash(tcx, to)))
+        .filter(|edge| !calls.contains(edge))
+        .collect();
+    facts.ends = ends.into_iter().map(|(_, end)| end).collect();
 
     let file = tcx.output_filenames(()).with_extension(FACTS_EXTENSION);
     if let Err(error) = write_atomically(&file, &facts.render()) {

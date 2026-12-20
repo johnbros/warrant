@@ -28,12 +28,15 @@
 //!   [`implicit`].
 //! - The risk map: what backs each claim item of one revision's snapshots,
 //!   and which rest on less than a proof (`cargo warrant risk`): [`risk`].
+//! - Fingerprints: an item's digest from its source tokens, with SHA-256,
+//!   and a function's over everything it reaches (M3c): [`fingerprint`].
 
 pub mod check;
 pub mod consumers;
 mod defaults;
 pub mod diff;
 pub mod facts;
+pub mod fingerprint;
 mod grammar;
 pub mod implicit;
 pub mod risk;

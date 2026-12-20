@@ -14,11 +14,14 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v7: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v8: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
 //! call→3f1c…→77e1…
+//! item→3f1c…→pricing::quote→fn→1b0e5c2d7a9f3e41
+//! uses→3f1c…→c2d0…
+//! end→3f1c…→core→core::num::<impl u32>::to_le_bytes→written
 //! snapshot→# warrant claims v8: crate `store` (lib). Written by warrant-lint; do not edit.
 //! snapshot→pricing::quote = effects(db_read)
 //! ```
@@ -73,6 +76,27 @@
 //!   instead of reporting an unknown callee: followed by the lints of what
 //!   it found there beyond them, by name, sorted (none: the helper keeps to
 //!   them), whether reported or silenced at the call.
+//! - `item <hash> <path> <kind> <digest>` (v8, M3c) for every item of the
+//!   unit a fingerprint covers (`docs/DESIGN.md`, *Fingerprints*):
+//!   functions and methods, structs, enums, unions, type aliases and
+//!   associated types (`type`), constants (`const`), statics, and
+//!   `macro_rules!` macros; its path as the claims snapshot prints a
+//!   function's, and its own digest, of its source tokens
+//!   ([`crate::fingerprint::item_digest`]).
+//! - `uses <from> <to>` (v8) for each item of the unit or of another
+//!   workspace member that an item of the unit refers to, other than by a
+//!   `call` edge: a type, constant, static or macro it names or whose code
+//!   produced it, a type of its expressions, a function used as a value or
+//!   called from a constant's body, a trait impl its generic callees or its
+//!   open ends may run, a type's destructor.
+//! - `end <from> <crate> <path> <how>` (v8) for each item outside the unit
+//!   that an item of the unit reaches, by its crate and its path as rustc
+//!   prints it without re-exports (`core::num::<impl u32>::to_le_bytes`):
+//!   `written` when named in the item's own tokens or a local macro's,
+//!   `expanded` when a macro from outside the unit or a desugaring produced
+//!   it, and `open` for a call that resolves to no one function (through
+//!   `dyn Trait`, a function value, or a generic parameter), named by the
+//!   trait method, or by the function value's type with crate `-`.
 //! - `snapshot <line>`, once per line of the unit's rendered claims
 //!   snapshot, in order; none when the unit has no snapshot file.
 //!
@@ -85,6 +109,7 @@
 
 use std::fmt;
 
+use crate::fingerprint::{Digest, End, EndKind, Item, Kind};
 use crate::{Claims, Marks};
 
 /// The version in a facts file's first line. A reader rejects any other,
@@ -98,8 +123,9 @@ use crate::{Claims, Marks};
 /// a v5 lint wrote lack: `--consumers` would read a caller whose finding was
 /// left at warn level as one that breaks, so they are rechecked. `7` gives
 /// each `vouched` record the place in the caller's body (#73), so that
-/// `check` can point at it.
-pub const FACTS_VERSION: u32 = 7;
+/// `check` can point at it. `8` adds the records fingerprints are computed
+/// from (M3c): `item`, `uses` and `end`.
+pub const FACTS_VERSION: u32 = 8;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -324,6 +350,13 @@ pub struct Facts {
     /// Each call from a function with claims into a local function with
     /// none that the lint followed into its body.
     pub follows: Vec<Follows>,
+    /// Every item a fingerprint covers, with its own digest (v8).
+    pub items: Vec<Item>,
+    /// `(from, to)`: an item refers to another, of the unit or of another
+    /// workspace member, other than by a `call` edge (v8).
+    pub uses: Vec<(DefHash, DefHash)>,
+    /// What the unit's items reach outside it (v8).
+    pub ends: Vec<End>,
     /// The unit's rendered claims snapshot, `None` if it has none (its file
     /// would be removed).
     pub snapshot: Option<String>,
@@ -471,7 +504,44 @@ impl Facts {
             .collect();
         follows.sort();
         follows.dedup();
-        for record in records.into_iter().chain(vouched).chain(follows) {
+        let mut items: Vec<String> = self
+            .items
+            .iter()
+            .map(|item| {
+                format!(
+                    "item\t{}\t{}\t{}\t{}",
+                    item.hash, item.path, item.kind, item.digest
+                )
+            })
+            .collect();
+        items.sort();
+        items.dedup();
+        let mut uses = self.uses.clone();
+        uses.sort();
+        uses.dedup();
+        let uses = uses
+            .into_iter()
+            .map(|(from, to)| format!("uses\t{from}\t{to}"));
+        let mut ends: Vec<String> = self
+            .ends
+            .iter()
+            .map(|end| {
+                format!(
+                    "end\t{}\t{}\t{}\t{}",
+                    end.from, end.crate_name, end.path, end.kind
+                )
+            })
+            .collect();
+        ends.sort();
+        ends.dedup();
+        for record in records
+            .into_iter()
+            .chain(vouched)
+            .chain(follows)
+            .chain(items)
+            .chain(uses)
+            .chain(ends)
+        {
             text.push_str(&record);
             text.push('\n');
         }
@@ -577,6 +647,25 @@ impl Facts {
                         lints: lints.iter().map(|lint| (*lint).to_owned()).collect(),
                     })
                 }
+                ["item", hash_field, path, kind, digest] if !path.is_empty() => {
+                    facts.items.push(Item {
+                        hash: hash(hash_field)?,
+                        path: path.to_owned(),
+                        kind: Kind::parse(kind).ok_or_else(bad)?,
+                        digest: Digest::parse(digest).ok_or_else(bad)?,
+                    })
+                }
+                ["uses", from, to] => facts.uses.push((hash(from)?, hash(to)?)),
+                ["end", from, crate_name, path, kind]
+                    if !crate_name.is_empty() && !path.is_empty() =>
+                {
+                    facts.ends.push(End {
+                        from: hash(from)?,
+                        crate_name: crate_name.to_owned(),
+                        path: path.to_owned(),
+                        kind: EndKind::parse(kind).ok_or_else(bad)?,
+                    })
+                }
                 _ => match line.strip_prefix("snapshot\t") {
                     Some(rest) => {
                         let text = snapshot.get_or_insert_with(String::new);
@@ -624,7 +713,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v7: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v8: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -773,6 +862,35 @@ mod tests {
                     lints: Vec::new(),
                 },
             ],
+            items: vec![
+                Item {
+                    hash: h(2),
+                    path: "pricing::sales_tax".to_owned(),
+                    kind: Kind::Fn,
+                    digest: Digest(0x0123_4567_89ab_cdef),
+                },
+                Item {
+                    hash: h(9),
+                    path: "units::Qty".to_owned(),
+                    kind: Kind::Type,
+                    digest: Digest(0xfedc_ba98_7654_3210),
+                },
+            ],
+            uses: vec![(h(2), h(9)), (h(2), h(9))],
+            ends: vec![
+                End {
+                    from: h(2),
+                    crate_name: "core".to_owned(),
+                    path: "core::num::<impl u32>::to_le_bytes".to_owned(),
+                    kind: EndKind::Written,
+                },
+                End {
+                    from: h(9),
+                    crate_name: "-".to_owned(),
+                    path: "fn(u32) -> u32".to_owned(),
+                    kind: EndKind::Open,
+                },
+            ],
             snapshot: Some(
                 "# header\norders::Notifier::notify = effects(network)  # trait\n".into(),
             ),
@@ -784,7 +902,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v7: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v8: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -799,6 +917,11 @@ mod tests {
              vouched\t00000000000000000000000000000002\tquiet std::clone::Clone::clone\tdeterministic\t00000000000000000000000000000005\t(none)\t(unknown)\tcalls `<T as std::iter::Iterator>::next`\n\
              follows\t00000000000000000000000000000001\t00000000000000000000000000000002\n\
              follows\t00000000000000000000000000000003\t00000000000000000000000000000002\twarrant_effects\twarrant_unverified\n\
+             item\t00000000000000000000000000000002\tpricing::sales_tax\tfn\t0123456789abcdef\n\
+             item\t00000000000000000000000000000009\tunits::Qty\ttype\tfedcba9876543210\n\
+             uses\t00000000000000000000000000000002\t00000000000000000000000000000009\n\
+             end\t00000000000000000000000000000002\tcore\tcore::num::<impl u32>::to_le_bytes\twritten\n\
+             end\t00000000000000000000000000000009\t-\tfn(u32) -> u32\topen\n\
              snapshot\t# header\n\
              snapshot\torders::Notifier::notify = effects(network)  # trait\n"
         );
@@ -813,6 +936,9 @@ mod tests {
         let mut follows = sample().follows;
         follows.sort();
         assert_eq!(read.follows, follows);
+        assert_eq!(read.items, sample().items);
+        assert_eq!(read.uses, vec![(h(2), h(9))]);
+        assert_eq!(read.ends, sample().ends);
         assert_eq!(read.snapshot_file(), "store.lib.claims");
         assert_eq!(read.snapshot, sample().snapshot);
     }
@@ -865,7 +991,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v7: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v8: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -895,7 +1021,12 @@ mod tests {
             Facts::parse("# warrant facts v6: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(6))
         );
-        let header = "# warrant facts v7: crate `a` (lib), warrant-lint 0.0.0\n";
+        // A v7 lint wrote no fingerprint records (M3c).
+        assert_eq!(
+            Facts::parse("# warrant facts v7: crate `a` (lib), warrant-lint 0.0.0\n"),
+            Err(FactsError::Version(7))
+        );
+        let header = "# warrant facts v8: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -923,6 +1054,15 @@ mod tests {
             "follows\t00000000000000000000000000000001",
             "follows\t00000000000000000000000000000001\tx",
             "follows\t00000000000000000000000000000001\t00000000000000000000000000000002\t",
+            "item\t00000000000000000000000000000001\tf\tfn",
+            "item\t00000000000000000000000000000001\t\tfn\t0123456789abcdef",
+            "item\t00000000000000000000000000000001\tf\ttrait\t0123456789abcdef",
+            "item\t00000000000000000000000000000001\tf\tfn\t0123456789abcde",
+            "uses\t00000000000000000000000000000001",
+            "uses\t00000000000000000000000000000001\tx",
+            "end\t00000000000000000000000000000001\tcore\tcore::mem::swap",
+            "end\t00000000000000000000000000000001\t\tcore::mem::swap\twritten",
+            "end\t00000000000000000000000000000001\tcore\tcore::mem::swap\thashed",
             "other",
         ] {
             assert_eq!(
@@ -933,7 +1073,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v7"
+            "line 1: the facts are format v1, and this reader reads v8"
         );
     }
 }

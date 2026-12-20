@@ -45,6 +45,7 @@ use std::fmt;
 use crate::diff::markdown::code;
 use crate::diff::{Affects, Change, Class, Report, What, sort_entries};
 use crate::facts::{DefHash, Facts};
+use crate::fingerprint::{self, Origins, Package, Scope};
 use crate::{Claims, Excess, Marks};
 
 /// The functions of every unit of one build, joined by their hashes: who
@@ -66,6 +67,11 @@ pub struct Graph {
     by_path: BTreeMap<(String, String), Vec<DefHash>>,
     /// Each unit, for [`Graph::dump`] and the snapshot comparison.
     units: Vec<Facts>,
+    /// Every unit's items a fingerprint covers, by hash: `(crate, path)`.
+    items: BTreeMap<DefHash, (String, String)>,
+    /// The packages outside the workspace, by crate name, for the
+    /// fingerprints [`Graph::dump`] prints.
+    packages: BTreeMap<String, BTreeSet<Package>>,
 }
 
 #[derive(Clone, Debug)]
@@ -125,9 +131,23 @@ impl Graph {
                     .follows
                     .insert((follows.caller, follows.helper), follows.lints.clone());
             }
+            for item in &unit.items {
+                graph
+                    .items
+                    .entry(item.hash)
+                    .or_insert_with(|| (unit.crate_name.clone(), item.path.clone()));
+            }
             graph.units.push(unit);
         }
         graph
+    }
+
+    /// Sets the packages outside the workspace, by crate name, that the
+    /// fingerprints [`Graph::dump`] prints name (`cargo metadata`); a crate
+    /// outside the workspace and the toolchain with none is open.
+    pub fn with_packages(mut self, packages: BTreeMap<String, BTreeSet<Package>>) -> Graph {
+        self.packages = packages;
+        self
     }
 
     /// The snapshot files whose text in the facts differs from `files`
@@ -157,10 +177,13 @@ impl Graph {
     /// their lines), its impl methods' trait methods, its calls, its impls
     /// that do more than their table entries, the places it took an entry's
     /// word for an impl in the workspace (M2c), the helpers with no claims
-    /// its functions with claims were checked through (#66), and the length
-    /// of its snapshot. A function in another unit is followed by
-    /// ` in <crate>`. Units whose sections print the same (a proc-macro
-    /// crate checked and built) are printed once.
+    /// its functions with claims were checked through (#66), the items a
+    /// fingerprint covers, each with its own digest and, for a function,
+    /// its fingerprint in the crate scope (M3c), what they reach in the
+    /// workspace and their ends, and the length of its snapshot. A function
+    /// or item in another unit is followed by ` in <crate>`. Units whose
+    /// sections print the same (a proc-macro crate checked and built) are
+    /// printed once.
     pub fn dump(&self) -> String {
         let mut sections: Vec<String> = self.units.iter().map(|unit| self.section(unit)).collect();
         sections.sort();
@@ -172,7 +195,11 @@ impl Graph {
         let name = |hash: &DefHash| match self.nodes.get(hash) {
             Some(node) if node.crate_name == unit.crate_name => node.path.clone(),
             Some(node) => format!("{} in {}", node.path, node.crate_name),
-            None => "(a function in no unit)".to_owned(),
+            None => match self.items.get(hash) {
+                Some((crate_name, path)) if *crate_name == unit.crate_name => path.clone(),
+                Some((crate_name, path)) => format!("{path} in {crate_name}"),
+                None => "(a function in no unit)".to_owned(),
+            },
         };
         let mut lines: Vec<String> = Vec::new();
         for function in &unit.functions {
@@ -241,13 +268,46 @@ impl Graph {
                 name(&follows.helper)
             ));
         }
-        // `fn`, `impl`, `call`, `exceeds`, `vouched`, `follows`, then by
-        // text.
+        let origins = Origins {
+            workspace: self
+                .units
+                .iter()
+                .map(|unit| unit.crate_name.clone())
+                .collect(),
+            packages: self.packages.clone(),
+        };
+        let scope = Scope::of(unit);
+        for item in &unit.items {
+            let mut line = format!("item {} {} {}", item.kind, item.path, item.digest);
+            if item.kind == fingerprint::Kind::Fn
+                && let Some(closure) = scope.closure(item.hash, &origins)
+            {
+                line.push_str(&format!(", fp {}", closure.fingerprint));
+            }
+            lines.push(line);
+        }
+        for (from, to) in &unit.uses {
+            lines.push(format!("uses {} -> {}", name(from), name(to)));
+        }
+        for end in &unit.ends {
+            lines.push(format!(
+                "end {} -> {} ({}), {}",
+                name(&end.from),
+                end.path,
+                end.crate_name,
+                end.kind
+            ));
+        }
+        // `fn`, `impl`, `call`, `exceeds`, `vouched`, `follows`, `item`,
+        // `uses`, `end`, then by text.
         lines.sort_by(|a, b| {
             let rank = |line: &str| {
-                ["fn ", "impl ", "call ", "exceeds ", "vouched ", "follows "]
-                    .iter()
-                    .position(|prefix| line.starts_with(prefix))
+                [
+                    "fn ", "impl ", "call ", "exceeds ", "vouched ", "follows ", "item ", "uses ",
+                    "end ",
+                ]
+                .iter()
+                .position(|prefix| line.starts_with(prefix))
             };
             (rank(a), a).cmp(&(rank(b), b))
         });

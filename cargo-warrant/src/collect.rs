@@ -35,6 +35,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 use warrant_core::facts::{FACTS_EXTENSION, Facts, FactsError};
+use warrant_core::fingerprint::Package;
 
 /// The variable the lint reads the run's directory from.
 const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
@@ -508,6 +509,81 @@ fn is_library(kind: &str) -> bool {
         kind,
         "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro"
     )
+}
+
+/// The packages outside the workspace, by the crate names of their
+/// libraries, as `cargo metadata` gives them, for the fingerprints `cargo
+/// warrant facts` prints (M3c): each with its version and where it comes
+/// from, `registry` or `git <commit>`. A path dependency outside the
+/// workspace is left out (nothing identifies its code, so a fingerprint
+/// counts it open). Empty if `cargo metadata` can't say without the
+/// network.
+pub(crate) fn packages(root: &Path) -> BTreeMap<String, BTreeSet<Package>> {
+    let mut packages: BTreeMap<String, BTreeSet<Package>> = BTreeMap::new();
+    let Ok(output) = cargo()
+        .current_dir(root)
+        .args([
+            "metadata",
+            "--color",
+            "never",
+            "--format-version",
+            "1",
+            "--offline",
+        ])
+        .output()
+    else {
+        return packages;
+    };
+    let Ok(metadata) = serde_json::from_slice::<Value>(&output.stdout) else {
+        return packages;
+    };
+    let members: BTreeSet<&str> = metadata["workspace_members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    for package in metadata["packages"].as_array().into_iter().flatten() {
+        let (Some(id), Some(name), Some(version)) = (
+            package["id"].as_str(),
+            package["name"].as_str(),
+            package["version"].as_str(),
+        ) else {
+            continue;
+        };
+        let source = match package["source"].as_str() {
+            Some(source) if source.starts_with("registry+") || source.starts_with("sparse+") => {
+                "registry".to_owned()
+            }
+            Some(source) if source.starts_with("git+") => match source.rsplit_once('#') {
+                Some((_, commit)) => format!("git {commit}"),
+                None => continue,
+            },
+            _ => continue,
+        };
+        if members.contains(id) {
+            continue;
+        }
+        for target in package["targets"].as_array().into_iter().flatten() {
+            let library = target["kind"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(is_library);
+            if let (true, Some(crate_name)) = (library, target["name"].as_str()) {
+                packages
+                    .entry(crate_name.replace('-', "_"))
+                    .or_default()
+                    .insert(Package {
+                        name: name.to_owned(),
+                        version: version.to_owned(),
+                        source: source.clone(),
+                    });
+            }
+        }
+    }
+    packages
 }
 
 /// `cargo`, as the one that ran this command if it did.

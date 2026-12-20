@@ -18,7 +18,10 @@ Don't start later milestones without being asked.
 ## Layout
 
 - `warrant-core/`: claim vocabulary and marker encoding. No dependencies. The
-  only place the vocabulary is defined.
+  only place the vocabulary is defined. `warrant-core/src/fingerprint.rs` is
+  the fingerprint (M3c-1): SHA-256, the lexer, the item digest and the
+  closure over the facts' `item`, `uses` and `end` records, which
+  `warrant-lint/src/fingerprint.rs` writes.
 - `warrant-macros/`: the `#[warrant(...)]` attribute. Must build on stable.
 - `cargo-warrant/`: the CLI. `cargo warrant diff` (M2a) compares committed
   snapshots between two revisions; `--consumers` (M2b) runs `cargo dylint`
@@ -93,6 +96,9 @@ Don't start later milestones without being asked.
   fixture itself; `facts` and `check` also run on a temporary workspace of
   its own that decodes through a facade crate re-exporting another's traits,
   the shape of serde and `serde_core` (#87, #88).
+  `warrant-lint/tests/fingerprint.rs` runs `cargo warrant facts` on a
+  temporary one-crate codec and its edits, and checks which move a
+  function's fingerprint (the design's F1).
 
 ## Commands
 

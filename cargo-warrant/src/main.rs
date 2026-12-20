@@ -121,7 +121,9 @@ they depend on. The others are listed in notes as not selected. A change to
 `.cargo/` checks the whole workspace, and a note says why.
 
 `facts` checks the workspace the same way and prints the facts, joined, by
-path: a debugging aid.
+path: a debugging aid. Each function's line among the items is followed by its
+fingerprint (`fp`), the digest of its own source tokens and of everything it
+reaches in its crate, which a proofs entry is honoured against.
 
 `check`, `facts` and `diff --consumers` read facts the lint writes, so they
 note on stderr when the workspace has Dylint build warrant-lint from a git
@@ -669,7 +671,8 @@ fn facts(dylint: &[String]) -> Result<String, String> {
     for (name, kind) in &collected.unselected_targets {
         text.push_str(&format!("note: {NOT_SELECTED}{name} ({kind})\n"));
     }
-    text.push_str(&Graph::new(collected.units).dump());
+    let packages = collect::packages(&root);
+    text.push_str(&Graph::new(collected.units).with_packages(packages).dump());
     Ok(text)
 }
 

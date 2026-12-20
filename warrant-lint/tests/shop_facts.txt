@@ -120,9 +120,240 @@ app (bin)
   call taxed_note -> audit::append
   call taxed_note -> pricing::sales_tax in store
   vouched game::position_hash (declared: deterministic, pure) -> <Pos as std::hash::Hash>::hash in sim, taken as deterministic, pure: calls `<sim::Pos as std::hash::Hash>::hash`, at app/src/game.rs:54:5
+  item fn <game::Gravity as sim::Rule>::apply 3dcd744c739af50f, fp aacbac6026d5d838
+  item fn <game::Wind as sim::Rule>::apply ccf4d000c1eaa986, fp 5a135deb9046a549
+  item fn <mailer::Beeper as store::orders::Notifier>::notify b8c5f69e790abdc0, fp 6e77a1ed2086ae27
+  item fn <mailer::Buzzer as store::orders::Notifier>::notify 41f9cbed28716471, fp a3fba2ee368c04d4
+  item fn <mailer::Mailer as store::orders::Notifier>::notify 0b102453f59c33de, fp a68866e08fa9a5c0
+  item fn <mailer::Pager as store::orders::Notifier>::notify 4d108aeb6f7f5a0c, fp 3be10fab347de9bf
+  item fn audit::append b5c84622c37853d5, fp 2c8070ffa95d4788
+  item fn audit_lines 4385432b35deb919, fp 8bc210658f8e45be
+  item fn cart_total 3bcd7204339850c6, fp 5c096021131ee8eb
+  item fn checkout 6501766ad5f3f43d, fp 16158db4bf2c0692
+  item fn first_listed 8eeadbff2d4422f5, fp 51d901631c287b5b
+  item fn game::camera c66209e33365fa07, fp b6385d0364fdc258
+  item fn game::narrate 0928ac010aac18f6, fp 2abf1dafe6144b7d
+  item fn game::position_hash 813c69d49462b425, fp 73104a05725e58d1
+  item fn game::replay_run 6039cfdb592023f5, fp 3fe834ad858ba79f
+  item fn history::entry_count d8db1e9e7ededaae, fp 2e5649f8d9bb7587
+  item fn history::log_size e3b83e0710c94512, fp fff10df2a685dfec
+  item fn history::longest_entry ab77149f9d6ab487, fp 284eb8529839f2c9
+  item fn lines_sum 74e136f6bfbae2be, fp 37d1c0a533630fb8
+  item fn lines_total 40393a1555a87249, fp 1fe2133166fff153
+  item fn main 80d5d58858c9006b, fp a9503b016ad40694
+  item fn publish_price 084f5f21d2813004, fp b04f3e9d3169a83d
+  item fn quote_and_log a31a714ae0a2f8f3, fp 495737a189453174
+  item fn quote_with_tax a4f51538829ba3f0, fp cf2dcc7533f0ef80
+  item fn receipt::Heading::label 0927ce7f7f088c6e, fp 044047aca2141740
+  item fn receipt::heading_text c42f314c65e4949b, fp 10b2c9c726f2bfd9
+  item fn receipt::receipt_line 4c69828a255184fe, fp 168b53c47b8e74e5
+  item fn receipt::receipt_lines c1c6ccbf4946b2f5, fp dafb5625c0ff3a7d
+  item fn receipt::receipt_sku 1b84f15d3a368271, fp 83b92c39d182e103
+  item fn receipt::receipt_tax 22572c9905294763, fp 6a9cd7dbba689b56
+  item fn receipt::receipt_total aab4a1503dae16b5, fp 2a292437abe888d5
+  item fn replay deb09cd1124dd036, fp 2f8412772b473dcf
+  item fn reprice 28a1b199cefb49a5, fp be749def1ba3549a
+  item fn retry_checkout be531e8890aa47da, fp d3b48091f96d5a15
+  item fn sku_for ad103dc804c5c560, fp 1dd220513545b85d
+  item fn taxed_note 8794e9a9eb6c9c51, fp 4115205869352eaa
+  item static PRICE_LIST c552c5b8204354be
+  item type game::Gravity 3d99129f57b858df
+  item type game::Wind 0f44e10c77f7d7ed
+  item type mailer::Beeper 0f0b223dbe4883b3
+  item type mailer::Buzzer 2503a98daf66bd63
+  item type mailer::Mailer 74b06b1144409439
+  item type mailer::Pager aa642fd0e0aeed68
+  item type receipt::Heading c834d0e4aa66b105
+  uses <game::Gravity as sim::Rule>::apply -> Pos in sim
+  uses <game::Gravity as sim::Rule>::apply -> game::Gravity
+  uses <game::Wind as sim::Rule>::apply -> Pos in sim
+  uses <game::Wind as sim::Rule>::apply -> game::Wind
+  uses <mailer::Beeper as store::orders::Notifier>::notify -> mailer::Beeper
+  uses <mailer::Buzzer as store::orders::Notifier>::notify -> mailer::Buzzer
+  uses <mailer::Mailer as store::orders::Notifier>::notify -> mailer::Mailer
+  uses <mailer::Pager as store::orders::Notifier>::notify -> mailer::Pager
+  uses PRICE_LIST -> pricing::quote in store
+  uses cart_total -> cart::Cart in store
+  uses first_listed -> PRICE_LIST
+  uses game::narrate -> Pos in sim
+  uses game::position_hash -> Pos in sim
+  uses game::replay_run -> Pos in sim
+  uses history::entry_count -> log::LogLines in store
+  uses history::log_size -> log::LogLines in store
+  uses history::longest_entry -> log::LogLines in store
+  uses main -> Pos in sim
+  uses main -> Rule::apply in sim
+  uses main -> cart::Cart in store
+  uses main -> game::Gravity
+  uses main -> game::Wind
+  uses main -> mailer::Beeper
+  uses main -> mailer::Buzzer
+  uses main -> mailer::Mailer
+  uses main -> mailer::Pager
+  uses main -> orders::Notifier::notify in store
+  uses main -> receipt::Heading
+  uses receipt::Heading::label -> derive_label in labels
+  uses receipt::Heading::label -> receipt::Heading
+  uses receipt::heading_text -> receipt::Heading
+  uses receipt::receipt_lines -> cart::Cart in store
+  end <game::Gravity as sim::Rule>::apply -> core::fmt::Arguments (core), expanded
+  end <game::Gravity as sim::Rule>::apply -> core::fmt::Arguments::new (core), expanded
+  end <game::Gravity as sim::Rule>::apply -> core::fmt::rt::Argument (core), expanded
+  end <game::Gravity as sim::Rule>::apply -> core::fmt::rt::Argument::new_pointer (core), expanded
+  end <game::Gravity as sim::Rule>::apply -> core::macros::builtin::format_args_nl (core), expanded
+  end <game::Gravity as sim::Rule>::apply -> sim::Pos (sim), written
+  end <game::Gravity as sim::Rule>::apply -> std::io::stdio::_print (std), expanded
+  end <game::Gravity as sim::Rule>::apply -> std::macros::println (std), written
+  end <game::Wind as sim::Rule>::apply -> sim::Pos (sim), written
+  end <game::Wind as sim::Rule>::apply -> sim::trace (sim), written
+  end <mailer::Beeper as store::orders::Notifier>::notify -> core::fmt::Arguments (core), expanded
+  end <mailer::Beeper as store::orders::Notifier>::notify -> core::fmt::Arguments::new (core), expanded
+  end <mailer::Beeper as store::orders::Notifier>::notify -> core::fmt::rt::Argument (core), expanded
+  end <mailer::Beeper as store::orders::Notifier>::notify -> core::fmt::rt::Argument::new_display (core), expanded
+  end <mailer::Beeper as store::orders::Notifier>::notify -> core::macros::builtin::format_args_nl (core), expanded
+  end <mailer::Beeper as store::orders::Notifier>::notify -> std::io::stdio::_print (std), expanded
+  end <mailer::Beeper as store::orders::Notifier>::notify -> std::macros::println (std), written
+  end <mailer::Buzzer as store::orders::Notifier>::notify -> core::fmt::Arguments (core), expanded
+  end <mailer::Buzzer as store::orders::Notifier>::notify -> core::fmt::Arguments::new (core), expanded
+  end <mailer::Buzzer as store::orders::Notifier>::notify -> core::fmt::rt::Argument (core), expanded
+  end <mailer::Buzzer as store::orders::Notifier>::notify -> core::fmt::rt::Argument::new_display (core), expanded
+  end <mailer::Buzzer as store::orders::Notifier>::notify -> core::macros::builtin::format_args_nl (core), expanded
+  end <mailer::Buzzer as store::orders::Notifier>::notify -> std::io::stdio::_print (std), expanded
+  end <mailer::Buzzer as store::orders::Notifier>::notify -> std::macros::println (std), written
+  end <mailer::Mailer as store::orders::Notifier>::notify -> store::db::save_order (store), written
+  end <mailer::Pager as store::orders::Notifier>::notify -> core::fmt::Arguments (core), expanded
+  end <mailer::Pager as store::orders::Notifier>::notify -> core::fmt::Arguments::new (core), expanded
+  end <mailer::Pager as store::orders::Notifier>::notify -> core::fmt::rt::Argument (core), expanded
+  end <mailer::Pager as store::orders::Notifier>::notify -> core::fmt::rt::Argument::new_display (core), expanded
+  end <mailer::Pager as store::orders::Notifier>::notify -> core::macros::builtin::format_args_nl (core), expanded
+  end <mailer::Pager as store::orders::Notifier>::notify -> std::io::stdio::_print (std), expanded
+  end <mailer::Pager as store::orders::Notifier>::notify -> std::macros::println (std), written
+  end PRICE_LIST -> alloc::boxed::Box (alloc), expanded
+  end PRICE_LIST -> alloc::boxed::Box::new_uninit (alloc), expanded
+  end PRICE_LIST -> alloc::boxed::box_assume_init_into_vec_unsafe (alloc), expanded
+  end PRICE_LIST -> alloc::intrinsics::write_box_via_move (alloc), expanded
+  end PRICE_LIST -> alloc::macros::vec (alloc), written
+  end PRICE_LIST -> alloc::vec::Vec (alloc), written
+  end PRICE_LIST -> std::sync::lazy_lock::LazyLock (std), written
+  end PRICE_LIST -> std::sync::lazy_lock::LazyLock::new (std), written
+  end PRICE_LIST -> store::pricing::quote (store), written
+  end audit_lines -> store::pricing::each_line_price (store), written
+  end cart_total -> store::cart::Cart (store), written
+  end cart_total -> store::cart::Cart::add (store), written
+  end cart_total -> store::cart::Cart::new (store), written
+  end checkout -> store::orders::place_order (store), written
+  end first_listed -> <[_]>::first (core), written
+  end first_listed -> core::option::Option::<&_>::copied (core), written
+  end first_listed -> core::option::Option::unwrap_or (core), written
+  end game::camera -> sim::render::sway (sim), written
+  end game::narrate -> sim::Pos (sim), written
+  end game::narrate -> sim::trace (sim), written
+  end game::position_hash -> <sim::Pos as core::hash::Hash>::hash (sim), written
+  end game::position_hash -> core::hash::Hash::hash (core), written
+  end game::position_hash -> sim::Pos (sim), written
+  end game::position_hash -> std::hash::random::DefaultHasher (std), written
+  end game::replay_run -> sim::Pos (sim), written
+  end game::replay_run -> sim::advance (sim), written
+  end game::replay_run -> sim::step (sim), written
+  end history::entry_count -> <store::log::LogLines as core::iter::traits::iterator::Iterator>::next (store), expanded
+  end history::entry_count -> core::iter::traits::iterator::Iterator::count (core), written
+  end history::entry_count -> store::log::LogLines (store), written
+  end history::entry_count -> store::log::LogLines::open (store), written
+  end history::log_size -> <store::log::LogLines as core::iter::traits::iterator::Iterator>::next (store), expanded
+  end history::log_size -> alloc::string::String::is_empty (alloc), written
+  end history::log_size -> alloc::string::String::len (alloc), written
+  end history::log_size -> core::iter::traits::collect::IntoIterator::into_iter (core), expanded
+  end history::log_size -> core::iter::traits::iterator::Iterator::count (core), written
+  end history::log_size -> core::iter::traits::iterator::Iterator::filter (core), written
+  end history::log_size -> core::iter::traits::iterator::Iterator::next (core), expanded
+  end history::log_size -> core::option::Option (core), expanded
+  end history::log_size -> store::log::LogLines (store), written
+  end history::log_size -> store::log::LogLines::open (store), written
+  end history::longest_entry -> <store::log::LogLines as core::iter::traits::iterator::Iterator>::next (store), expanded
+  end history::longest_entry -> alloc::string::String::len (alloc), written
+  end history::longest_entry -> core::cmp::Ord::max (core), written
+  end history::longest_entry -> core::iter::traits::collect::IntoIterator::into_iter (core), expanded
+  end history::longest_entry -> core::iter::traits::iterator::Iterator::next (core), expanded
+  end history::longest_entry -> core::option::Option (core), expanded
+  end history::longest_entry -> store::log::LogLines (store), written
+  end history::longest_entry -> store::log::LogLines::open (store), written
+  end lines_sum -> store::pricing::each_line_price (store), written
+  end lines_total -> <[_]>::iter (core), written
+  end lines_total -> <u32>::saturating_add (core), written
+  end lines_total -> core::iter::traits::iterator::Iterator::fold (core), written
+  end lines_total -> core::iter::traits::iterator::Iterator::map (core), written
+  end lines_total -> store::pricing::line_price (store), written
+  end main -> core::default::Default::default (core), written
+  end main -> sim::Pos (sim), written
+  end main -> sim::Rule::apply (sim), written
+  end main -> store::cart::Cart (store), written
+  end main -> store::cart::Cart::new (store), written
+  end main -> store::orders::Notifier::notify (store), written
+  end publish_price -> store::db::export_prices (store), written
+  end publish_price -> store::pricing::quote (store), written
+  end quote_and_log -> store::pricing::quote (store), written
+  end quote_with_tax -> store::pricing::quote (store), written
+  end quote_with_tax -> store::pricing::sales_tax (store), written
+  end receipt::Heading::label -> labels::Label (labels), written
+  end receipt::receipt_line -> store::pricing::apply_discount (store), written
+  end receipt::receipt_lines -> <[_]>::iter (core), written
+  end receipt::receipt_lines -> alloc::fmt::format (alloc), expanded
+  end receipt::receipt_lines -> alloc::macros::format (alloc), written
+  end receipt::receipt_lines -> alloc::string::String (alloc), written
+  end receipt::receipt_lines -> alloc::vec::Vec (alloc), written
+  end receipt::receipt_lines -> alloc::vec::Vec::push (alloc), written
+  end receipt::receipt_lines -> core::fmt::Arguments (core), expanded
+  end receipt::receipt_lines -> core::fmt::Arguments::new (core), expanded
+  end receipt::receipt_lines -> core::fmt::rt::Argument (core), expanded
+  end receipt::receipt_lines -> core::fmt::rt::Argument::new_display (core), expanded
+  end receipt::receipt_lines -> core::hint::must_use (core), expanded
+  end receipt::receipt_lines -> core::iter::traits::iterator::Iterator::collect (core), written
+  end receipt::receipt_lines -> core::iter::traits::iterator::Iterator::enumerate (core), written
+  end receipt::receipt_lines -> core::iter::traits::iterator::Iterator::map (core), written
+  end receipt::receipt_lines -> core::macros::builtin::format_args (core), expanded
+  end receipt::receipt_lines -> core::option::Option (core), written
+  end receipt::receipt_lines -> store::cart::Cart (store), written
+  end receipt::receipt_lines -> store::cart::Cart::priciest (store), written
+  end receipt::receipt_lines -> store::pricing::format_price (store), written
+  end receipt::receipt_sku -> alloc::string::String (alloc), written
+  end receipt::receipt_sku -> store::legacy::sku (store), written
+  end receipt::receipt_tax -> store::pricing::sales_tax (store), written
+  end receipt::receipt_total -> store::db::save_order (store), written
+  end replay -> store::db::load_price (store), written
+  end replay -> store::db::save_order (store), written
+  end reprice -> store::db::set_price (store), written
+  end reprice -> store::pricing::quote (store), written
+  end retry_checkout -> store::db::load_price (store), written
+  end retry_checkout -> store::db::save_order (store), written
+  end sku_for -> alloc::string::String (alloc), written
+  end sku_for -> store::legacy::sku (store), written
+  end taxed_note -> store::pricing::sales_tax (store), written
   snapshot: 34 lines
 labels (lib)
   fn derive_label
+  item fn derive_label 45308ab1fba113d0, fp 2a4a69b4e4315d27
+  end derive_label -> <str>::parse (core), written
+  end derive_label -> alloc::fmt::format (alloc), expanded
+  end derive_label -> alloc::macros::format (alloc), written
+  end derive_label -> alloc::string::ToString::to_string (alloc), written
+  end derive_label -> core::cmp::PartialEq::eq (core), written
+  end derive_label -> core::fmt::Arguments (core), expanded
+  end derive_label -> core::fmt::Arguments::from_str (core), expanded
+  end derive_label -> core::fmt::Arguments::new (core), expanded
+  end derive_label -> core::fmt::rt::Argument (core), expanded
+  end derive_label -> core::fmt::rt::Argument::new_display (core), expanded
+  end derive_label -> core::hint::must_use (core), expanded
+  end derive_label -> core::iter::traits::collect::IntoIterator::into_iter (core), written
+  end derive_label -> core::iter::traits::iterator::Iterator::next (core), written
+  end derive_label -> core::macros::builtin::const_format_args (core), expanded
+  end derive_label -> core::macros::builtin::format_args (core), expanded
+  end derive_label -> core::option::Option (core), written
+  end derive_label -> core::panic::panic_2021 (core), expanded
+  end derive_label -> core::panicking::panic_fmt (core), expanded
+  end derive_label -> core::result::Result::expect (core), written
+  end derive_label -> proc_macro::TokenStream (proc_macro), written
+  end derive_label -> proc_macro::TokenTree (proc_macro), written
+  end derive_label -> std::macros::panic (std), written
   snapshot: none
 sim (lib)
   fn <Pos as std::clone::Clone>::clone
@@ -153,6 +384,102 @@ sim (lib)
   call sway_all -> render::sway
   vouched <Pos as std::cmp::PartialOrd>::partial_cmp (quiet std::cmp::PartialOrd::partial_cmp: deterministic, pure) -> <Pos as std::cmp::Ord>::cmp, taken as deterministic, pure: calls `<Pos as std::cmp::Ord>::cmp`, at sim/src/lib.rs:14:54
   vouched trace (declared: effects(console)) -> <Pos as std::fmt::Debug>::fmt, taken as deterministic, pure: calls `core::fmt::rt::Argument::new_debug`, which may call `<Pos as std::fmt::Debug>::fmt`, at sim/src/lib.rs:41:5
+  item fn <Pos as std::clone::Clone>::clone a600f67186b85b41, fp de5c6be6286ddaa8
+  item fn <Pos as std::cmp::Eq>::assert_fields_are_eq 2ac6bb0d65988f5f, fp e698961ff1b74126
+  item fn <Pos as std::cmp::Ord>::cmp 60db25dc1cb34a93, fp 14b59958da8e761b
+  item fn <Pos as std::cmp::PartialEq>::eq 41454ad0d5b1aa10, fp 41f84cb52df7297c
+  item fn <Pos as std::cmp::PartialOrd>::partial_cmp f45a2ed1a56f1b01, fp d648ff04b4acf0f0
+  item fn <Pos as std::default::Default>::default 7301e1b9edbb62e8, fp 319d24f537367673
+  item fn <Pos as std::fmt::Debug>::fmt 371d67cb50ad7070, fp 689a5206e36e4e90
+  item fn <Pos as std::hash::Hash>::hash d51e6cce8a1082ee, fp 23ef3be9018f21d2
+  item fn <Score as std::fmt::Display>::fmt c8aaa0ce4fc27498, fp 75b5c2c26074557d
+  item fn <Score as std::hash::Hash>::hash bbdce972f505d362, fp 06bf056bd702d90c
+  item fn Rule::apply 9aff2aa45bbde2b9, fp b577868e514d6ab9
+  item fn advance a7672a9f3a2d7250, fp 3158deacbfc5e1a0
+  item fn apply_with 765ab035f65b0ada, fp f6dc42dad4657de8
+  item fn read_boxed 5b5a87180d3bc2bf, fp 5af89ff9814da340
+  item fn read_byte a0ddd78d0825a1e9, fp a2434ef7c007ce4e
+  item fn read_pos df76889ecbd83f7c, fp a9c28a7b779a33fa
+  item fn render::sway 7198197ac604986e, fp d400f59cb66366c8
+  item fn step bc5d26adcdd2a2a1, fp 360587acbf61a032
+  item fn sway_all 9a13a5d1c2c0be4c, fp 848226c2c5c6ff68
+  item fn tick a4eda3697f96f9aa, fp 17cc4e1f1efe895f
+  item fn trace e2f00a5fdeb68aa1, fp 49e3305cfd126c6a
+  item type Pos 2a6c3ed672835748
+  item type Score 508df6116d0e08b4
+  uses <Pos as std::clone::Clone>::clone -> Pos
+  uses <Pos as std::cmp::Eq>::assert_fields_are_eq -> Pos
+  uses <Pos as std::cmp::Ord>::cmp -> Pos
+  uses <Pos as std::cmp::PartialEq>::eq -> Pos
+  uses <Pos as std::cmp::PartialOrd>::partial_cmp -> Pos
+  uses <Pos as std::default::Default>::default -> Pos
+  uses <Pos as std::fmt::Debug>::fmt -> Pos
+  uses <Pos as std::hash::Hash>::hash -> Pos
+  uses <Score as std::fmt::Display>::fmt -> Score
+  uses <Score as std::hash::Hash>::hash -> Score
+  uses Rule::apply -> Pos
+  uses advance -> Pos
+  uses apply_with -> Pos
+  uses read_pos -> Pos
+  uses step -> Pos
+  uses trace -> <Pos as std::fmt::Debug>::fmt
+  uses trace -> Pos
+  end <Pos as std::clone::Clone>::clone -> core::clone::AssertParamIsClone (core), expanded
+  end <Pos as std::clone::Clone>::clone -> core::clone::Clone (core), written
+  end <Pos as std::cmp::Eq>::assert_fields_are_eq -> core::cmp::AssertParamIsEq (core), expanded
+  end <Pos as std::cmp::Eq>::assert_fields_are_eq -> core::cmp::Eq (core), written
+  end <Pos as std::cmp::Ord>::cmp -> core::cmp::Ord (core), written
+  end <Pos as std::cmp::Ord>::cmp -> core::cmp::Ord::cmp (core), expanded
+  end <Pos as std::cmp::Ord>::cmp -> core::cmp::Ordering (core), expanded
+  end <Pos as std::cmp::PartialEq>::eq -> core::cmp::PartialEq (core), written
+  end <Pos as std::cmp::PartialOrd>::partial_cmp -> core::cmp::Ord::cmp (core), expanded
+  end <Pos as std::cmp::PartialOrd>::partial_cmp -> core::cmp::Ordering (core), expanded
+  end <Pos as std::cmp::PartialOrd>::partial_cmp -> core::cmp::PartialOrd (core), written
+  end <Pos as std::cmp::PartialOrd>::partial_cmp -> core::option::Option (core), expanded
+  end <Pos as std::default::Default>::default -> core::default::Default (core), written
+  end <Pos as std::default::Default>::default -> core::default::Default::default (core), expanded
+  end <Pos as std::fmt::Debug>::fmt -> core::fmt::Formatter (core), expanded
+  end <Pos as std::fmt::Debug>::fmt -> core::fmt::Formatter::debug_tuple_field1_finish (core), expanded
+  end <Pos as std::fmt::Debug>::fmt -> core::fmt::Result (core), expanded
+  end <Pos as std::fmt::Debug>::fmt -> core::fmt::macros::Debug (core), written
+  end <Pos as std::hash::Hash>::hash -> core::hash::Hash::hash (core), expanded
+  end <Pos as std::hash::Hash>::hash -> core::hash::macros::Hash (core), written
+  end <Score as std::fmt::Display>::fmt -> core::fmt::Arguments (core), expanded
+  end <Score as std::fmt::Display>::fmt -> core::fmt::Arguments::new (core), expanded
+  end <Score as std::fmt::Display>::fmt -> core::fmt::Formatter (core), written
+  end <Score as std::fmt::Display>::fmt -> core::fmt::Formatter::write_fmt (core), expanded
+  end <Score as std::fmt::Display>::fmt -> core::fmt::Result (core), written
+  end <Score as std::fmt::Display>::fmt -> core::fmt::rt::Argument (core), expanded
+  end <Score as std::fmt::Display>::fmt -> core::fmt::rt::Argument::new_display (core), expanded
+  end <Score as std::fmt::Display>::fmt -> core::macros::builtin::format_args (core), expanded
+  end <Score as std::fmt::Display>::fmt -> core::macros::write (core), written
+  end <Score as std::hash::Hash>::hash -> core::hash::Hasher::write_u32 (core), open
+  end <Score as std::hash::Hash>::hash -> core::hash::Hasher::write_u32 (core), written
+  end advance -> core::iter::traits::collect::IntoIterator::into_iter (core), expanded
+  end advance -> core::iter::traits::iterator::Iterator::next (core), expanded
+  end advance -> core::ops::range::Range (core), expanded
+  end advance -> core::option::Option (core), expanded
+  end apply_with -> F (-), open
+  end apply_with -> fn(Pos) -> Pos (-), open
+  end read_boxed -> alloc::boxed::Box (alloc), written
+  end read_byte -> alloc::io::read::Read::read_exact (alloc), open
+  end read_byte -> alloc::io::read::Read::read_exact (alloc), written
+  end read_pos -> core::convert::From::from (core), written
+  end render::sway -> <f64>::sin (std), written
+  end step -> <i64>::wrapping_add (core), written
+  end sway_all -> <[_]>::iter (core), written
+  end sway_all -> alloc::vec::Vec (alloc), written
+  end sway_all -> core::iter::traits::iterator::Iterator::collect (core), written
+  end sway_all -> core::iter::traits::iterator::Iterator::map (core), written
+  end tick -> <u8>::checked_add (core), written
+  end tick -> core::option::Option::unwrap (core), written
+  end trace -> core::fmt::Arguments (core), expanded
+  end trace -> core::fmt::Arguments::new (core), expanded
+  end trace -> core::fmt::rt::Argument (core), expanded
+  end trace -> core::fmt::rt::Argument::new_debug (core), expanded
+  end trace -> core::macros::builtin::format_args_nl (core), expanded
+  end trace -> std::io::stdio::_print (std), expanded
+  end trace -> std::macros::println (std), written
   snapshot: 17 lines
 store (lib)
   fn <cart::Cart as std::default::Default>::default = pure
@@ -199,4 +526,122 @@ store (lib)
   call pricing::each_line_price -> pricing::line_price
   call pricing::quote -> db::load_price
   call pricing::quote -> pricing::apply_discount
+  item fn <cart::Cart as std::default::Default>::default 799d4697102f8c1f, fp 4f7ad5486527040f
+  item fn <log::LogLines as std::iter::Iterator>::next 4e7da54f865efa7b, fp 1804d6b731287f85
+  item fn <std::vec::Vec<units::Qty<_>> as units::Unit>::unit e55a4d686e9b33c4, fp bf0536f0d6dca33b
+  item fn <units::Cents as std::convert::From<u32>>::from 2d28d1d1d7fa3aa9, fp f33e41734549e267
+  item fn <units::Cents as std::convert::From<u64>>::from 9c29dbe150444a9a, fp 8fed3a175c54d367
+  item fn <units::Prices as std::iter::Iterator>::next e8271cd0281d7e81, fp 6fb53250034d22ff
+  item fn <units::Qty<u32> as units::Unit>::unit 467f4c85e97f5f36, fp e12adb843c3966bf
+  item fn <units::Qty<u64> as units::Unit>::unit 35fc4366067ce404, fp f06ba73d6cdcdbb4
+  item fn cart::Cart::add a5cea18801d37dcc, fp 68ca2dd22c2accc2
+  item fn cart::Cart::new b635cc7773dfbeca, fp f0a0db6b355fd0bc
+  item fn cart::Cart::priciest 7fbe7a9cbcf44182, fp af5ab1113ae0b818
+  item fn db::export_prices 08f44274874f8d14, fp 442f22f0be46a7da
+  item fn db::load_price 7b931e63824af93f, fp 82e788bf5ab8bd4e
+  item fn db::save_order 556cbde282db0351, fp 07992c0a58b357a1
+  item fn db::set_price 754c3e00570df78b, fp 7b98b55973592d99
+  item fn legacy::sku a9c030c650042385, fp f10a5a9cfe110aab
+  item fn legacy::width b04e417294fbed12, fp 35fa4e612cd8c28a
+  item fn log::LogLines::open 4f8b7afd6e1671c6, fp b2d079167943e365
+  item fn orders::Notifier::notify 2361441a1e0beccc, fp 848c5db1a309ae1b
+  item fn orders::place_order 3c27564a680b8bbf, fp 07c7ed7a1781e5a8
+  item fn pricing::apply_discount 49fe68a065de532d, fp ef1de0348256a7fa
+  item fn pricing::each_line_price 3dd499fb6263cda9, fp 685e7e2dd0e7106a
+  item fn pricing::format_price 54c9f6977c1a7889, fp cd7e169fda78fe94
+  item fn pricing::line_price d985a4be7a2fbb04, fp 191434408d2a6dfb
+  item fn pricing::quote 4828bb89399b88da, fp a5d108c86d47d822
+  item fn pricing::sales_tax 6ad1042ac0a9061c, fp 776e3224d1bfaee2
+  item fn units::Prices::over 970ee52b13e5f02c, fp 06604a794afe2d85
+  item fn units::Prices::remaining d34815e5ea5a1262, fp addd7e0a2d07f81a
+  item fn units::Qty::<u8>::small 3445cfa8bba004d7, fp 127d8d0fedcf479e
+  item fn units::Qty::get b0da61cb969c90a5, fp c7fdb4d30dcd4d97
+  item fn units::Unit::unit 9cc9623243f401d4, fp 77d4cf4e6b15b545
+  item type <log::LogLines as std::iter::Iterator>::Item a481e923923d3387
+  item type <units::Prices as std::iter::Iterator>::Item 910212634b3e16c3
+  item type cart::Cart 0c46c39d02edb8b4
+  item type log::LogLines baa45863252ae390
+  item type units::Cents 002e13a65fdaf7be
+  item type units::Prices 909bd9da3738c055
+  item type units::Qty aaf2a777a0f25d34
+  uses <cart::Cart as std::default::Default>::default -> cart::Cart
+  uses <log::LogLines as std::iter::Iterator>::next -> log::LogLines
+  uses <std::vec::Vec<units::Qty<_>> as units::Unit>::unit -> units::Qty
+  uses <units::Cents as std::convert::From<u32>>::from -> units::Cents
+  uses <units::Cents as std::convert::From<u64>>::from -> units::Cents
+  uses <units::Prices as std::iter::Iterator>::next -> units::Prices
+  uses <units::Qty<u32> as units::Unit>::unit -> units::Qty
+  uses <units::Qty<u64> as units::Unit>::unit -> units::Qty
+  uses cart::Cart::add -> cart::Cart
+  uses cart::Cart::new -> cart::Cart
+  uses cart::Cart::priciest -> cart::Cart
+  uses log::LogLines::open -> log::LogLines
+  uses orders::place_order -> cart::Cart
+  uses units::Prices::over -> units::Prices
+  uses units::Prices::remaining -> units::Prices
+  uses units::Qty::<u8>::small -> units::Qty
+  uses units::Qty::get -> units::Qty
+  end <log::LogLines as std::iter::Iterator>::Item -> alloc::string::String (alloc), written
+  end <log::LogLines as std::iter::Iterator>::next -> <str>::lines (core), written
+  end <log::LogLines as std::iter::Iterator>::next -> alloc::borrow::ToOwned::to_owned (alloc), written
+  end <log::LogLines as std::iter::Iterator>::next -> alloc::string::String (alloc), written
+  end <log::LogLines as std::iter::Iterator>::next -> core::iter::traits::iterator::Iterator::nth (core), written
+  end <log::LogLines as std::iter::Iterator>::next -> core::ops::control_flow::ControlFlow (core), expanded
+  end <log::LogLines as std::iter::Iterator>::next -> core::ops::try_trait::FromResidual::from_residual (core), expanded
+  end <log::LogLines as std::iter::Iterator>::next -> core::ops::try_trait::Try::branch (core), expanded
+  end <log::LogLines as std::iter::Iterator>::next -> core::option::Option (core), written
+  end <log::LogLines as std::iter::Iterator>::next -> core::result::Result::ok (core), written
+  end <log::LogLines as std::iter::Iterator>::next -> std::fs::read_to_string (std), written
+  end <std::vec::Vec<units::Qty<_>> as units::Unit>::unit -> alloc::alloc::Global (alloc), written
+  end <std::vec::Vec<units::Qty<_>> as units::Unit>::unit -> alloc::vec::Vec (alloc), written
+  end <units::Cents as std::convert::From<u32>>::from -> core::convert::From::from (core), written
+  end <units::Prices as std::iter::Iterator>::next -> <[_]>::get (core), written
+  end <units::Prices as std::iter::Iterator>::next -> <usize>::saturating_add (core), written
+  end <units::Prices as std::iter::Iterator>::next -> core::option::Option (core), written
+  end <units::Prices as std::iter::Iterator>::next -> core::option::Option::<&_>::copied (core), written
+  end cart::Cart -> alloc::vec::Vec (alloc), written
+  end cart::Cart::add -> alloc::vec::Vec::push (alloc), written
+  end cart::Cart::new -> alloc::vec::Vec (alloc), written
+  end cart::Cart::new -> alloc::vec::Vec::new (alloc), written
+  end cart::Cart::priciest -> <[_]>::iter (core), written
+  end cart::Cart::priciest -> core::iter::traits::iterator::Iterator::copied (core), written
+  end cart::Cart::priciest -> core::iter::traits::iterator::Iterator::max (core), written
+  end cart::Cart::priciest -> core::option::Option (core), written
+  end db::export_prices -> alloc::fmt::format (alloc), expanded
+  end db::export_prices -> alloc::macros::format (alloc), written
+  end db::export_prices -> core::fmt::Arguments (core), expanded
+  end db::export_prices -> core::fmt::Arguments::new (core), expanded
+  end db::export_prices -> core::fmt::rt::Argument (core), expanded
+  end db::export_prices -> core::fmt::rt::Argument::new_debug (core), expanded
+  end db::export_prices -> core::hint::must_use (core), expanded
+  end db::export_prices -> core::macros::builtin::format_args (core), expanded
+  end db::export_prices -> std::fs::write (std), written
+  end legacy::sku -> alloc::fmt::format (alloc), expanded
+  end legacy::sku -> alloc::macros::format (alloc), written
+  end legacy::sku -> alloc::string::String (alloc), written
+  end legacy::sku -> core::fmt::Arguments (core), expanded
+  end legacy::sku -> core::fmt::Arguments::new (core), expanded
+  end legacy::sku -> core::fmt::rt::Argument (core), expanded
+  end legacy::sku -> core::fmt::rt::Argument::from_usize (core), expanded
+  end legacy::sku -> core::fmt::rt::Argument::new_display (core), expanded
+  end legacy::sku -> core::hint::must_use (core), expanded
+  end legacy::sku -> core::macros::builtin::format_args (core), expanded
+  end log::LogLines -> alloc::string::String (alloc), written
+  end log::LogLines::open -> alloc::borrow::ToOwned::to_owned (alloc), written
+  end pricing::each_line_price -> F (-), open
+  end pricing::each_line_price -> core::iter::traits::collect::IntoIterator::into_iter (core), expanded
+  end pricing::each_line_price -> core::iter::traits::iterator::Iterator::next (core), expanded
+  end pricing::each_line_price -> core::option::Option (core), expanded
+  end pricing::format_price -> alloc::fmt::format (alloc), expanded
+  end pricing::format_price -> alloc::macros::format (alloc), written
+  end pricing::format_price -> alloc::string::String (alloc), written
+  end pricing::format_price -> core::fmt::Arguments (core), expanded
+  end pricing::format_price -> core::fmt::Arguments::new (core), expanded
+  end pricing::format_price -> core::fmt::rt::Argument (core), expanded
+  end pricing::format_price -> core::fmt::rt::Argument::new_display (core), expanded
+  end pricing::format_price -> core::hint::must_use (core), expanded
+  end pricing::format_price -> core::macros::builtin::format_args (core), expanded
+  end pricing::line_price -> <u32>::saturating_mul (core), written
+  end units::Prices::remaining -> <[_]>::len (core), written
+  end units::Prices::remaining -> <usize>::saturating_sub (core), written
   snapshot: 30 lines
