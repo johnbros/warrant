@@ -1146,10 +1146,10 @@ Functions whose claims did not change, by crate: `sim (lib)` 2, `store (lib)` 4.
 /// The header of a proofs file for `fx (lib)` with `settings` (M3c).
 fn proofs_header(settings: &str) -> String {
     format!(
-        "# warrant proofs v1: crate `fx` (lib). Written by cargo warrant prove; do not edit.\n\
+        "# warrant proofs v2: crate `fx` (lib). Written by cargo warrant prove; do not edit.\n\
          # verifier: flux 0123456789abcdef0123456789abcdef01234567\n\
          # settings: {settings}\n\
-         # pointer width: 64\n"
+         # pointer widths: 64\n"
     )
 }
 

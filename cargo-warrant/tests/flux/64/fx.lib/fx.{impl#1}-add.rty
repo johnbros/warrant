@@ -1,16 +1,20 @@
 (
     Generics {
-        parent: None,
+        parent: Some(
+            DefId(0:6 ~ fx[98ec]::{impl#1}),
+        ),
         parent_count: 0,
         own_params: [],
         has_self: false,
     },
     EarlyBinder(
         RefinementGenerics {
-            parent: None,
+            parent: Some(
+                DefId(0:6 ~ fx[98ec]::{impl#1}),
+            ),
             parent_count: 0,
             own_params: [],
         },
     ),
-    fn(&DebruijnIndex(0)BoundRegion { var: 0, kind: Named(DefId(0:38 ~ fx[2d6d]::nth::'_)) } Vec<i64>, usize) -> i64,
+    fn(Fx, Fx) -> Fx,
 )

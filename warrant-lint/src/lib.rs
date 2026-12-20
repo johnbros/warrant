@@ -77,6 +77,7 @@ mod config;
 mod eval;
 mod facts;
 mod fingerprint;
+mod flux_attrs;
 mod paths;
 mod proofs;
 mod snapshot;
@@ -754,6 +755,12 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
                 key: cx.tcx.def_path(*def_id).to_filename_friendly_no_crate(),
             })
             .collect();
+        // The Flux attributes on each and around it (v11, #102), with them.
+        let local: Vec<_> = function_fps
+            .iter()
+            .filter_map(|(def_id, _)| def_id.as_local())
+            .collect();
+        let flux = flux_attrs::records(cx, &local);
         facts::write(
             cx,
             &collected,
@@ -761,6 +768,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             &reached,
             &function_fps,
             sites,
+            flux,
             exceeds,
             &vouched,
             &follows,
@@ -9875,7 +9883,8 @@ mod tests {
             .run();
         // Proofs by a verifier, read from `ui/proofs` (M3c): fresh ones
         // discharge the panics charged in their functions' bodies; stale
-        // ones, `requires` and entries for no function do not.
+        // ones, `requires`, entries for no function and files whose header
+        // is not what `prove` writes now do not.
         // The snapshots they write carry the `by(..)` marks: each must be
         // the committed file, byte for byte.
         let committed = proofs_snapshots();
@@ -9884,6 +9893,11 @@ mod tests {
             .run();
         Test::example(NAME, "proofs_fail")
             .dylint_toml(include_str!("../ui/proofs_fail.dylint.toml"))
+            .run();
+        // A file whose header is not what `cargo warrant prove` writes now
+        // (#102) honours nothing.
+        Test::example(NAME, "proofs_header_fail")
+            .dylint_toml(include_str!("../ui/proofs_header_fail.dylint.toml"))
             .run();
         assert_eq!(
             proofs_snapshots(),
@@ -9894,7 +9908,7 @@ mod tests {
 
     /// The claims snapshots of the proofs fixtures, as they are on disk.
     fn proofs_snapshots() -> Vec<String> {
-        ["proofs_pass", "proofs_fail"]
+        ["proofs_pass", "proofs_fail", "proofs_header_fail"]
             .iter()
             .map(|name| {
                 let path = format!("{}/ui/proofs/{name}.bin.claims", env!("CARGO_MANIFEST_DIR"));

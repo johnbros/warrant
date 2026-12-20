@@ -68,6 +68,7 @@ pub fn write(
     reached: &[(DefId, DefId)],
     function_fps: &[(DefId, warrant_core::fingerprint::Digest)],
     sites: Vec<warrant_core::facts::Site>,
+    flux: Vec<warrant_core::facts::FluxRecord>,
     exceeds: Vec<Exceeds>,
     vouched: &[VouchedAt],
     follows: &[(DefId, DefId, Vec<String>)],
@@ -125,6 +126,7 @@ pub fn write(
         .map(|&(function, digest)| (hash(tcx, function), digest))
         .collect();
     facts.sites = sites;
+    facts.flux = flux;
     facts.exceeds = exceeds;
     facts.vouched = vouched
         .iter()

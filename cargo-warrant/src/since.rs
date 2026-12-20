@@ -450,6 +450,7 @@ mod tests {
             proc_macro: false,
             sources: Vec::new(),
             flux: false,
+            flux_ignore: false,
         };
         let workspace = Workspace {
             members: BTreeMap::from([

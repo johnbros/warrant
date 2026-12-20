@@ -10,27 +10,33 @@
 //!    name = "flux", commit = "<commit>" }`, and `cargo flux -Vv` must say
 //!    the Flux installed is built from it, from an unmodified tree.
 //! 2. `cargo dylint` checks the workspace, as `check` does, for each
-//!    function's fingerprint and site (facts v10); its findings are not
-//!    printed, being from before the proofs.
-//! 3. The selected members' Flux builds are cleaned (`cargo flux clean`), so
-//!    Flux checks every one again, and `cargo flux check` runs with
-//!    `no-panic`, strict overflow checks, std's specs and the target's
-//!    pointer width ([`SETTINGS`]), and with the dumps the reading needs.
-//!    This binary wraps rustc for the workspace's members
+//!    function's fingerprint, site and Flux attributes (facts v11); its
+//!    findings are not printed, being from before the proofs.
+//! 3. For each pointer width `pointer_widths` in `dylint.toml` lists (the
+//!    host's when it lists none), the selected members' Flux builds are
+//!    cleaned (`cargo flux clean`), so Flux checks every one again, and
+//!    `cargo flux check` runs with `no-panic`, strict overflow checks, std's
+//!    specs, no Lean and no raw dereferences
+//!    ([`warrant_core::prove::SETTINGS`]), `--Fpointer-width`, and the
+//!    dumps the reading needs. Flags from the environment and
+//!    `build.fluxflags` are cleared (`FLUX_ENCODED_FLAGS` set empty). This
+//!    binary wraps rustc for the workspace's members
 //!    (`RUSTC_WORKSPACE_WRAPPER`, [`wrap`]), giving each unit Flux checks a
 //!    log directory of its own, since Flux writes its call graph under one
 //!    name whatever the crate, and the `-L` std's specs need.
-//! 4. What Flux wrote is read ([`flux`]) and judged per function
-//!    (`warrant_core::prove`), each entry with the lint's fingerprint for
-//!    it.
+//! 4. What Flux wrote at each width is read ([`flux`]) and judged per
+//!    function (`warrant_core::prove`), each entry with the lint's
+//!    fingerprint for it and the verdict that holds at every width.
 //!
 //! Two hidden variables serve the tests, which can't assume Flux:
 //! `WARRANT_PROVE_REPLAY=<dir>` reads a recording instead of running Flux
 //! (step 3, and the version), and `WARRANT_PROVE_RECORD=<dir>` writes one
-//! after a real run: `version.txt`, `messages.json` (the error messages,
-//! by target), and per unit `<crate>.<kind>/` with the timings, the call
-//! graph (file paths relative to the workspace root) and the signatures of
-//! the unit's functions.
+//! after a real run: `version.txt`; per width, `<width>/messages.json` (the
+//! error messages, by target) and per unit `<width>/<crate>.<kind>/` with
+//! the timings, the call graph (file paths relative to the workspace root)
+//! and the signatures of the unit's functions; and per unit
+//! `<crate>.<kind>.lint`, the lint's view of its functions, for the unit
+//! tests (`prove` does not read it).
 
 mod flux;
 
@@ -40,18 +46,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use serde_json::Value;
-use warrant_core::proofs::{ProofsHeader, Verifier, is_commit, proofs_file_name};
-use warrant_core::prove::{LintUnit, ProveError, differences};
+use warrant_core::proofs::{Expected, ProofsHeader, Verifier, is_commit, proofs_file_name};
+use warrant_core::prove::{FLUX_WIDTHS, FluxUnit, LintUnit, SETTINGS, differences};
+use warrant_core::widths::width_phrase;
 
 use crate::collect::{self, Workspace};
-
-/// The settings a proof is made with, as the proofs header writes them,
-/// and the Flux flag for each. The pointer width is the header's own line.
-pub const SETTINGS: [(&str, &str); 3] = [
-    ("check-overflow=strict", "--Fcheck-overflow=strict"),
-    ("no-panic", "--Fno-panic=true"),
-    ("std-extern-specs", "--Fstd-extern-specs=true"),
-];
 
 /// The flags for the dumps the reading needs: the functions checked, the
 /// call graph, the signatures, and the note naming each error's item.
@@ -103,6 +102,7 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
     let dir = crate::snapshot_dir(&dylint_toml).map_err(|problem| {
         format!("`dylint.toml` in the working tree: {problem}; the proofs files go there")
     })?;
+    let widths = proof_widths(&dylint_toml)?;
     let replay = std::env::var_os(REPLAY).map(PathBuf::from);
 
     // 1. The Flux installed is the one pinned.
@@ -187,51 +187,85 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
         })
         .collect();
 
-    // 3. Flux.
-    let pointer_width = usize::BITS;
-    let (log, messages, stderr) = match &replay {
-        Some(dir) => {
-            eprintln!(
-                "warrant: replaying Flux's output recorded in `{}`",
-                dir.display()
-            );
-            (dir.clone(), read(&dir.join("messages.json"))?, Vec::new())
-        }
+    // 3. Flux, once per pointer width.
+    let mut runs: Vec<Run> = Vec::new();
+    match &replay {
+        Some(dir) => eprintln!(
+            "warrant: replaying Flux's output recorded in `{}`",
+            dir.display()
+        ),
         None => {
-            let log = workspace.target_dir.join("warrant-prove");
-            let _ = std::fs::remove_dir_all(&log);
-            std::fs::create_dir_all(&log)
-                .map_err(|error| format!("could not create `{}`: {error}", log.display()))?;
-            let sysroot = version.sysroot.as_deref().ok_or(
-                "`cargo flux -Vv` printed no `sysroot:` line, which std's specs need (`-L`)",
-            )?;
-            let (messages, stderr) =
-                run_flux(root, &packages, &log, Path::new(sysroot), pointer_width)?;
-            (log, messages, stderr)
+            let _ = std::fs::remove_dir_all(workspace.target_dir.join("warrant-prove"));
         }
-    };
-    let errors = flux::read_messages(&messages, root);
+    }
+    for &width in &widths {
+        let run = match &replay {
+            Some(dir) => {
+                let log = dir.join(width.to_string());
+                let messages = read(&log.join("messages.json"))?;
+                Run {
+                    width,
+                    log,
+                    messages,
+                    stderr: Vec::new(),
+                }
+            }
+            None => {
+                let log = workspace
+                    .target_dir
+                    .join("warrant-prove")
+                    .join(width.to_string());
+                std::fs::create_dir_all(&log)
+                    .map_err(|error| format!("could not create `{}`: {error}", log.display()))?;
+                let sysroot = version.sysroot.as_deref().ok_or(
+                    "`cargo flux -Vv` printed no `sysroot:` line, which std's specs need (`-L`)",
+                )?;
+                let (messages, stderr) =
+                    run_flux(root, &packages, &log, Path::new(sysroot), width)?;
+                Run {
+                    width,
+                    log,
+                    messages,
+                    stderr,
+                }
+            }
+        };
+        runs.push(run);
+    }
+    let errors: Vec<_> = runs
+        .iter()
+        .map(|run| flux::read_messages(&run.messages, root))
+        .collect();
 
     // 4. Each unit's verdicts.
     let header = ProofsHeader {
         verifier: Verifier::Flux,
         commit: pin.clone(),
-        settings: SETTINGS
-            .iter()
-            .map(|(name, _)| (*name).to_owned())
-            .collect(),
-        pointer_width,
+        settings: warrant_core::prove::settings(),
+        pointer_widths: widths.clone(),
     };
     let targets: BTreeSet<(String, String)> = proved
         .iter()
         .flat_map(|member| member.targets.iter().cloned())
         .collect();
+    // Whether Flux ignores each target's items by default.
+    let ignore_default: BTreeMap<&(String, String), bool> = proved
+        .iter()
+        .flat_map(|member| {
+            member
+                .targets
+                .iter()
+                .map(|target| (target, member.flux_ignore))
+        })
+        .collect();
     let mut report = format!(
-        "Flux {} ({}), with {}, for {pointer_width}-bit targets\n",
+        "Flux {} ({}), with {}, for {} targets\n",
         version.commit,
         version.date,
-        header.settings_text()
+        header.settings_text(),
+        width_phrase(&widths)
     );
+    let mut printed_stderr = false;
     let mut problems = Vec::new();
     let mut differing = Vec::new();
     let mut recorded = Vec::new();
@@ -246,18 +280,24 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
             ));
             continue;
         };
-        let unit_dir = log.join(format!("{crate_name}.{kind}"));
-        let mut flux_unit = flux::read_unit(&unit_dir, crate_name, root)?;
-        flux_unit.errors = errors
-            .get(&(crate_name.clone(), kind.clone()))
-            .cloned()
-            .unwrap_or_default();
-        recorded.push((crate_name.clone(), kind.clone(), unit_dir.clone(), lint));
-        let proven = match warrant_core::prove::prove(lint, &flux_unit, &header) {
+        let key = (crate_name.clone(), kind.clone());
+        let mut flux_runs: Vec<(u32, FluxUnit)> = Vec::new();
+        for (run, errors) in runs.iter().zip(&errors) {
+            let unit_dir = run.log.join(format!("{crate_name}.{kind}"));
+            let mut flux_unit = flux::read_unit(&unit_dir, crate_name, root)?;
+            flux_unit.errors = errors.get(&key).cloned().unwrap_or_default();
+            flux_unit.ignore_default = ignore_default.get(&key).copied().unwrap_or(false);
+            flux_runs.push((run.width, flux_unit));
+        }
+        recorded.push((crate_name.clone(), kind.clone(), lint));
+        let proven = match warrant_core::prove::prove(lint, &flux_runs, &header) {
             Ok(proven) => proven,
             Err(error) => {
-                if matches!(error, ProveError::Unfinished(_)) && !stderr.is_empty() {
-                    let _ = std::io::stderr().write_all(&stderr);
+                if error.is_unfinished() && !printed_stderr {
+                    for run in &runs {
+                        let _ = std::io::stderr().write_all(&run.stderr);
+                    }
+                    printed_stderr = true;
                 }
                 problems.push(format!("{unit}: {error}\nits proofs file is left as it is"));
                 continue;
@@ -295,7 +335,7 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
     }
     if let Some(record) = std::env::var_os(RECORD) {
         let record = PathBuf::from(record);
-        write_recording(&record, &version_text, &messages, root, &recorded)?;
+        write_recording(&record, &version_text, &runs, root, &recorded)?;
         eprintln!("warrant: recorded Flux's output in `{}`", record.display());
     }
     for note in &notes {
@@ -340,6 +380,71 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
     Ok(Outcome {
         report,
         code: ExitCode::from(if failed { 1 } else { 0 }),
+    })
+}
+
+/// One run of Flux, at one pointer width.
+struct Run {
+    width: u32,
+    /// The directory the units' log directories are in.
+    log: PathBuf,
+    /// Cargo's JSON messages.
+    messages: String,
+    /// What it printed on stderr.
+    stderr: Vec<u8>,
+}
+
+/// The pointer widths to prove at: those `pointer_widths` in `dylint.toml`
+/// lists, or the host's when it lists none. Each must be one Flux checks
+/// at.
+fn proof_widths(dylint_toml: &str) -> Result<Vec<u32>, String> {
+    let settings = crate::settings(dylint_toml)
+        .map_err(|problem| format!("`dylint.toml` in the working tree: {problem}"))?;
+    let widths: Vec<u32> = match &settings.pointer_widths {
+        Some(widths) => widths.widths().collect(),
+        None => vec![usize::BITS],
+    };
+    if let Some(width) = widths.iter().find(|width| !FLUX_WIDTHS.contains(width)) {
+        return Err(format!(
+            "`pointer_widths` in `dylint.toml` lists {width}, and Flux checks only at {} bits \
+             (`--Fpointer-width`), so no proof can cover {width}-bit targets",
+            FLUX_WIDTHS
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(" or ")
+        ));
+    }
+    Ok(widths)
+}
+
+/// What a proofs file's header must say for the lint to honour it, from
+/// `dylint.toml`'s text (#102): the commit `[warrant_lint] verifier` pins,
+/// if it pins one; `prove`'s settings; and every pointer width
+/// `pointer_widths` lists, or the host's when it lists none (the lint
+/// checks with the target's).
+pub fn expected(dylint_toml: &str) -> Result<Expected, String> {
+    let settings = crate::settings(dylint_toml)?;
+    let (pointer_widths, widths_from) = match &settings.pointer_widths {
+        Some(widths) => {
+            let widths: Vec<u32> = widths.widths().collect();
+            let list = widths
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            (widths, format!("`pointer_widths = [{list}]` lists"))
+        }
+        None => (
+            vec![usize::BITS],
+            "is the width of the target checked".to_owned(),
+        ),
+    };
+    Ok(Expected {
+        commit: pinned_commit(dylint_toml).ok(),
+        settings: Some(warrant_core::prove::settings()),
+        pointer_widths,
+        widths_from,
     })
 }
 
@@ -478,16 +583,24 @@ fn cargo_flux_version() -> Result<String, String> {
 }
 
 /// `cargo-flux`, run directly rather than through `cargo`, whose own
-/// toolchain need not be Flux's (`cargo-flux` picks its own).
+/// toolchain need not be Flux's (`cargo-flux` picks its own). Flux's flags
+/// from the environment (`FLUXFLAGS`) and from `.flux/config.toml`'s
+/// `build.fluxflags` are cleared: the first of `FLUX_ENCODED_FLAGS`,
+/// `FLUXFLAGS` and `build.fluxflags` that is set gives them, so an empty
+/// `FLUX_ENCODED_FLAGS` gives none.
 fn cargo_flux() -> Command {
     let mut command = Command::new("cargo-flux");
-    command.env_remove("RUSTUP_TOOLCHAIN");
+    command
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("FLUXFLAGS")
+        .env("FLUX_ENCODED_FLAGS", "");
     command
 }
 
-/// Cleans `packages`' Flux builds and runs `cargo flux check` on them, with
-/// this binary wrapping rustc to give each unit `log/<crate>.<kind>/`.
-/// Returns cargo's JSON messages, and what it printed on stderr.
+/// Cleans `packages`' Flux builds and runs `cargo flux check` on them at
+/// `pointer_width`, with this binary wrapping rustc to give each unit
+/// `log/<crate>.<kind>/`. Returns cargo's JSON messages, and what it
+/// printed on stderr.
 fn run_flux(
     root: &Path,
     packages: &[String],
@@ -511,7 +624,10 @@ fn run_flux(
     }
     let wrapper = std::env::current_exe()
         .map_err(|error| format!("could not find this binary, to wrap rustc with: {error}"))?;
-    eprintln!("warrant: running Flux on {}", packages.join(", "));
+    eprintln!(
+        "warrant: running Flux on {} for {pointer_width}-bit targets",
+        packages.join(", ")
+    );
     let output = cargo_flux()
         .current_dir(root)
         .args(["flux", "check", "--message-format", "json"])
@@ -580,13 +696,13 @@ pub fn wrap(log: &Path, args: &[String]) -> ExitCode {
     }
 }
 
-/// Writes a recording of a run to `dir`: see the module's docs.
+/// Writes a recording of the runs to `dir`: see the module's docs.
 fn write_recording(
     dir: &Path,
     version: &str,
-    messages: &str,
+    runs: &[Run],
     root: &Path,
-    units: &[(String, String, PathBuf, &LintUnit)],
+    units: &[(String, String, &LintUnit)],
 ) -> Result<(), String> {
     let write = |path: PathBuf, text: String| {
         if let Some(parent) = path.parent() {
@@ -606,64 +722,96 @@ fn write_recording(
     write(dir.join("version.txt"), version)?;
     let wanted: BTreeSet<(&str, &str)> = units
         .iter()
-        .map(|(name, kind, ..)| (name.as_str(), kind.as_str()))
+        .map(|(name, kind, _)| (name.as_str(), kind.as_str()))
         .collect();
-    let mut kept = String::new();
-    for line in messages.lines() {
-        let Ok(message) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if message["reason"].as_str() != Some("compiler-message") {
-            continue;
+    for run in runs {
+        let out_run = dir.join(run.width.to_string());
+        let mut kept = String::new();
+        for line in run.messages.lines() {
+            let Ok(message) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if message["reason"].as_str() != Some("compiler-message") {
+                continue;
+            }
+            let Some((name, kind)) = flux::unit_of(&message["target"]) else {
+                continue;
+            };
+            if !wanted.contains(&(name.as_str(), kind.as_str()))
+                || !message["message"]["level"]
+                    .as_str()
+                    .is_some_and(|level| level.starts_with("error"))
+            {
+                continue;
+            }
+            let normalized = serde_json::json!({
+                "reason": "compiler-message",
+                "target": { "name": message["target"]["name"], "kind": message["target"]["kind"] },
+                "message": message["message"],
+            });
+            kept.push_str(&normalized.to_string());
+            kept.push('\n');
         }
-        let Some((name, kind)) = flux::unit_of(&message["target"]) else {
-            continue;
-        };
-        if !wanted.contains(&(name.as_str(), kind.as_str()))
-            || !message["message"]["level"]
-                .as_str()
-                .is_some_and(|level| level.starts_with("error"))
-        {
-            continue;
-        }
-        let normalized = serde_json::json!({
-            "reason": "compiler-message",
-            "target": { "name": message["target"]["name"], "kind": message["target"]["kind"] },
-            "message": message["message"],
-        });
-        kept.push_str(&normalized.to_string());
-        kept.push('\n');
-    }
-    write(dir.join("messages.json"), kept)?;
-    for (name, kind, unit_dir, lint) in units {
-        let out = dir.join(format!("{name}.{kind}"));
-        let timings = format!("{name}-timings.json");
-        if let Ok(text) = std::fs::read_to_string(unit_dir.join(&timings)) {
-            write(out.join(&timings), text)?;
-        }
-        if let Ok(text) = std::fs::read_to_string(unit_dir.join(flux::CALL_GRAPH)) {
-            let mut graph: Value = serde_json::from_str(&text)
-                .map_err(|error| format!("`{}`: {error}", flux::CALL_GRAPH))?;
-            for node in graph.as_array_mut().into_iter().flatten() {
-                let file = node["span"]["file"].as_str().map(str::to_owned);
-                if let Some(file) = file {
-                    let relative = flux::location(&file, 1, 1, root)
-                        .map(|at| at.file)
-                        .unwrap_or(file);
-                    node["span"]["file"] = Value::String(relative);
+        write(out_run.join("messages.json"), kept)?;
+        for (name, kind, lint) in units {
+            let unit_dir = run.log.join(format!("{name}.{kind}"));
+            let out = out_run.join(format!("{name}.{kind}"));
+            let timings = format!("{name}-timings.json");
+            if let Ok(text) = std::fs::read_to_string(unit_dir.join(&timings)) {
+                write(out.join(&timings), text)?;
+            }
+            if let Ok(text) = std::fs::read_to_string(unit_dir.join(flux::CALL_GRAPH)) {
+                let mut graph: Value = serde_json::from_str(&text)
+                    .map_err(|error| format!("`{}`: {error}", flux::CALL_GRAPH))?;
+                for node in graph.as_array_mut().into_iter().flatten() {
+                    let file = node["span"]["file"].as_str().map(str::to_owned);
+                    if let Some(file) = file {
+                        let relative = flux::location(&file, 1, 1, root)
+                            .map(|at| at.file)
+                            .unwrap_or(file);
+                        node["span"]["file"] = Value::String(relative);
+                    }
+                }
+                let text = serde_json::to_string_pretty(&graph).unwrap_or_default();
+                write(out.join(flux::CALL_GRAPH), format!("{text}\n"))?;
+            }
+            for function in &lint.functions {
+                let file = format!("{name}.{}.rty", function.key);
+                if let Ok(text) = std::fs::read_to_string(unit_dir.join(&file)) {
+                    write(out.join(&file), text)?;
                 }
             }
-            let text = serde_json::to_string_pretty(&graph).unwrap_or_default();
-            write(out.join(flux::CALL_GRAPH), format!("{text}\n"))?;
-        }
-        for function in &lint.functions {
-            let file = format!("{name}.{}.rty", function.key);
-            if let Ok(text) = std::fs::read_to_string(unit_dir.join(&file)) {
-                write(out.join(&file), text)?;
-            }
         }
     }
+    for (name, kind, lint) in units {
+        write(dir.join(format!("{name}.{kind}.lint")), lint_text(lint))?;
+    }
     Ok(())
+}
+
+/// The lint's view of a unit's functions, as a recording keeps it: a line
+/// `fn <path> <fingerprint> <site> <key>` for each, and `flux <path> <depth>
+/// <scope> <attribute>` for each Flux attribute, tab-separated.
+fn lint_text(lint: &LintUnit) -> String {
+    let mut text = String::new();
+    for function in &lint.functions {
+        let at = function
+            .at
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "-".to_owned());
+        text.push_str(&format!(
+            "fn\t{}\t{}\t{at}\t{}\n",
+            function.path, function.fingerprint, function.key
+        ));
+        for attribute in &function.flux {
+            text.push_str(&format!(
+                "flux\t{}\t{}\t{}\t{}\n",
+                function.path, attribute.depth, attribute.scope, attribute.text
+            ));
+        }
+    }
+    text
 }
 
 /// A file's text.
@@ -676,6 +824,8 @@ fn read(path: &Path) -> Result<String, String> {
 mod tests {
     use super::*;
     use warrant_core::fingerprint::Digest;
+    use warrant_core::flux::Attribute;
+    use warrant_core::proofs::Verdict;
     use warrant_core::prove::LintFunction;
 
     #[test]
@@ -711,81 +861,44 @@ mod tests {
         }
     }
 
-    /// `fixtures/fx`'s functions as warrant-lint's facts give them: each
-    /// path, fingerprint, site and key, from the run Flux was recorded in.
-    fn fx() -> LintUnit {
-        let functions = [
-            (
-                "<Fx as std::clone::Clone>::clone",
-                "0f4ef10b2e4de0ae",
-                "src/lib.rs:55:10",
-                "{impl#4}-clone",
-            ),
-            (
-                "<Fx as std::ops::Add>::add",
-                "d024e682196fb97f",
-                "src/lib.rs:70:5",
-                "{impl#1}-add",
-            ),
-            (
-                "Fx::half",
-                "c965a194f0ab033b",
-                "src/lib.rs:61:5",
-                "{impl#0}-half",
-            ),
-            (
-                "Pair::first",
-                "fab5d12cce57ac9a",
-                "src/lib.rs:81:5",
-                "{impl#2}-first",
-            ),
-            ("clamp24", "7f38afa00f9d29d9", "src/lib.rs:18:1", "clamp24"),
-            (
-                "div_or_zero",
-                "0ec5f591ddde85eb",
-                "src/lib.rs:42:1",
-                "div_or_zero",
-            ),
-            ("isqrt", "fbddf1660aa44bb7", "src/lib.rs:50:1", "isqrt"),
-            ("mul24", "c21c614a9d1d3f2d", "src/lib.rs:11:1", "mul24"),
-            (
-                "mul24_clamped",
-                "acc64919a0571d05",
-                "src/lib.rs:30:1",
-                "mul24_clamped",
-            ),
-            (
-                "mul24_unclamped",
-                "ace0b2edf328da28",
-                "src/lib.rs:36:1",
-                "mul24_unclamped",
-            ),
-            ("nth", "78b7b78b39181457", "src/lib.rs:100:1", "nth"),
-            (
-                "table::get",
-                "3fb3fefb352e3023",
-                "src/lib.rs:92:5",
-                "table-get",
-            ),
-        ];
-        LintUnit {
-            crate_name: "fx".to_owned(),
-            kind: "lib".to_owned(),
-            functions: functions
-                .iter()
-                .map(|(path, fp, at, key)| LintFunction {
-                    path: (*path).to_owned(),
+    /// `fixtures/fx`'s functions as warrant-lint's facts gave them in the
+    /// run Flux was recorded in (`fx.lib.lint`, [`lint_text`]).
+    fn fx(recorded: &Path) -> LintUnit {
+        let text = read(&recorded.join("fx.lib.lint")).unwrap();
+        let mut functions: Vec<LintFunction> = Vec::new();
+        for line in text.lines() {
+            match line.split('\t').collect::<Vec<_>>()[..] {
+                ["fn", path, fp, at, key] => functions.push(LintFunction {
+                    path: path.to_owned(),
                     fingerprint: Digest::parse(fp).unwrap(),
                     at: warrant_core::facts::Location::parse(at),
-                    key: (*key).to_owned(),
-                })
-                .collect(),
+                    key: key.to_owned(),
+                    flux: Vec::new(),
+                }),
+                ["flux", path, depth, scope, text] => {
+                    let function = functions.last_mut().unwrap();
+                    assert_eq!(function.path, path);
+                    function.flux.push(Attribute {
+                        depth: depth.parse().unwrap(),
+                        scope: scope.to_owned(),
+                        text: text.to_owned(),
+                    });
+                }
+                _ => panic!("not a line of `fx.lib.lint`: {line}"),
+            }
         }
+        let unit = LintUnit {
+            crate_name: "fx".to_owned(),
+            kind: "lib".to_owned(),
+            functions,
+        };
+        assert_eq!(lint_text(&unit), text);
+        unit
     }
 
     /// The recording, read as `prove` reads it, against the fixture's
-    /// functions: with no Flux, the verdicts real Flux gave, and the proofs
-    /// file `prove` wrote from them.
+    /// functions: with no Flux, the verdicts real Flux gave at 32 and 64
+    /// bits, and the proofs file `prove` wrote from them.
     #[test]
     fn recorded_flux_output() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -793,37 +906,91 @@ mod tests {
         let root = Path::new("/nowhere");
         let version = flux::read_version(&read(&recorded.join("version.txt")).unwrap()).unwrap();
         assert_eq!(version.commit, "94a22733fc198adc88b5f84855c2846dea4874d6");
-        let errors = flux::read_messages(&read(&recorded.join("messages.json")).unwrap(), root);
-        let mut unit = flux::read_unit(&recorded.join("fx.lib"), "fx", root).unwrap();
-        unit.errors = errors[&("fx".to_owned(), "lib".to_owned())].clone();
+        let widths =
+            proof_widths(&read(&manifest.join("../fixtures/fx/dylint.toml")).unwrap()).unwrap();
+        assert_eq!(widths, [32, 64]);
+        let runs: Vec<(u32, FluxUnit)> = widths
+            .iter()
+            .map(|width| {
+                let dir = recorded.join(width.to_string());
+                let errors = flux::read_messages(&read(&dir.join("messages.json")).unwrap(), root);
+                let mut unit = flux::read_unit(&dir.join("fx.lib"), "fx", root).unwrap();
+                unit.errors = errors[&("fx".to_owned(), "lib".to_owned())].clone();
+                (*width, unit)
+            })
+            .collect();
         let header = ProofsHeader {
             verifier: Verifier::Flux,
             commit: version.commit.clone(),
-            settings: SETTINGS
-                .iter()
-                .map(|(name, _)| (*name).to_owned())
-                .collect(),
-            pointer_width: 64,
+            settings: warrant_core::prove::settings(),
+            pointer_widths: widths,
         };
-        let proven = warrant_core::prove::prove(&fx(), &unit, &header).unwrap();
+        let proven = warrant_core::prove::prove(&fx(&recorded), &runs, &header).unwrap();
         let committed = read(&manifest.join("../fixtures/fx/warrant/fx.lib.proofs")).unwrap();
         assert_eq!(proven.text().as_deref(), Some(committed.as_str()));
-        assert_eq!(
-            proven.summary("wrote `warrant/fx.lib.proofs`"),
-            "fx (lib): 8 verified (1 under their `requires`), 1 trusted, 3 failed; wrote \
-             `warrant/fx.lib.proofs`\n  \
-             verified: <Fx as std::clone::Clone>::clone, <Fx as std::ops::Add>::add, \
-             Fx::half, Pair::first, clamp24, mul24_clamped, table::get\n  \
-             verified, requires: mul24\n  \
-             trusted: isqrt\n  \
-             failed: div_or_zero\n    \
-             assertion might fail: possible division with overflow (src/lib.rs:43:17)\n  \
-             failed: mul24_unclamped\n    \
-             refinement type error: a precondition cannot be proved (src/lib.rs:37:5)\n  \
-             failed: nth\n    \
-             call to alloc[2c3a]::vec::{impl#16}::index may panic: MightPanic(Transitive) \
-             (src/lib.rs:101:23)\n"
+        assert_eq!(proven.summary("wrote `warrant/fx.lib.proofs`"), SUMMARY);
+        // At 64 bits alone, `next_index` verifies.
+        let header64 = ProofsHeader {
+            pointer_widths: vec![64],
+            ..header
+        };
+        let proven = warrant_core::prove::prove(&fx(&recorded), &runs[1..], &header64).unwrap();
+        assert!(proven.with(Verdict::Verified).contains(&"next_index"));
+    }
+
+    /// What `prove` prints for the fixture, from the recording.
+    const SUMMARY: &str = "\
+fx (lib): 10 verified (2 under their `requires`), 1 trusted, 4 failed, 4 not recorded, 1 ignored; wrote `warrant/fx.lib.proofs`
+  verified: <Fx as std::clone::Clone>::clone, <Fx as std::ops::Add>::add, Fx::half, Pair::first, clamp24, loose::halve, mul24_clamped, table::get
+  verified, requires: mul24, positive
+  trusted: isqrt
+  failed: div_or_zero
+    assertion might fail: possible division with overflow (src/lib.rs:43:17)
+  failed: mul24_unclamped
+    refinement type error: a precondition cannot be proved (src/lib.rs:37:5)
+  failed for 32-bit targets: next_index
+    arithmetic operation may overflow (src/lib.rs:151:5)
+  failed: nth
+    call to alloc[2c3a]::vec::{impl#16}::index may panic: MightPanic(Transitive) (src/lib.rs:101:23)
+  not recorded: add_twice
+    it calls `add_unchecked`, whose proof is not recorded, and its proof rests on that one's
+  not recorded: add_unchecked
+    `check_overflow = \"none\"` in `#[flux::opts]` on the function overrides the `check_overflow = \"strict\"` the proofs file's settings state
+  not recorded: loose::mul
+    `check_overflow = \"none\"` in `#[flux::opts]` on module `loose` overrides the `check_overflow = \"strict\"` the proofs file's settings state
+  not recorded: sum_should_fail
+    it is marked `#[flux::should_fail]`, so Flux reports it only if it verifies
+  ignored by Flux: triple_ignored
+  note: `positive` is proven not to panic only where the `#[flux::no_panic_if]` on the function holds, so its proof holds only under a `requires`
+";
+
+    #[test]
+    fn widths_and_what_check_expects() {
+        let pin = "[warrant_lint]\nverifier = { name = \"flux\", commit = \
+                   \"94a22733fc198adc88b5f84855c2846dea4874d6\" }\n";
+        assert_eq!(proof_widths(pin), Ok(vec![usize::BITS]));
+        let both = format!("{pin}pointer_widths = [64, 32]\n");
+        assert_eq!(proof_widths(&both), Ok(vec![32, 64]));
+        let error = proof_widths(&format!("{pin}pointer_widths = [16, 32]\n")).unwrap_err();
+        assert!(
+            error.starts_with(
+                "`pointer_widths` in `dylint.toml` lists 16, and Flux checks only at 32 or 64 \
+                 bits"
+            ),
+            "{error}"
         );
+        let pinned = expected(&both).unwrap();
+        assert_eq!(
+            pinned.commit.as_deref(),
+            Some("94a22733fc198adc88b5f84855c2846dea4874d6")
+        );
+        assert_eq!(pinned.pointer_widths, [32, 64]);
+        assert_eq!(pinned.widths_from, "`pointer_widths = [32, 64]` lists");
+        assert_eq!(pinned.settings, Some(warrant_core::prove::settings()));
+        // A verifier with no pin: any commit is honoured.
+        let unpinned = expected("[warrant_lint]\nverifier = \"flux\"\n").unwrap();
+        assert_eq!(unpinned.commit, None);
+        assert_eq!(unpinned.pointer_widths, [usize::BITS]);
     }
 
     #[test]

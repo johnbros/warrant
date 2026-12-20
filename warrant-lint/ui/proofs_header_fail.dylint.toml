@@ -1,0 +1,7 @@
+# Passed to the `proofs_header_fail` UI test as the workspace's `dylint.toml`.
+
+[warrant_lint]
+implicit_panics = ["bounds", "division", "overflow"]
+pointer_widths = [32, 64]
+snapshot = "ui/proofs"
+verifier = { name = "flux", commit = "94a22733fc198adc88b5f84855c2846dea4874d6" }

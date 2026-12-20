@@ -664,11 +664,11 @@ impl Report {
                 format!("settings `{}`", header.settings_text())
             };
             format!(
-                "trusted for `by({})` marks: {} at {}, with {settings}, for {}-bit targets: {}",
+                "trusted for `by({})` marks: {} at {}, with {settings}, for {} targets: {}",
                 header.verifier,
                 header.verifier,
                 header.commit,
-                header.pointer_width,
+                crate::widths::width_phrase(&header.pointer_widths),
                 crates.join(", ")
             )
         }))
@@ -1526,10 +1526,10 @@ square = deterministic, pure  # by(flux, requires)
 ";
         let proofs = (
             "fx.lib.proofs".to_owned(),
-            "# warrant proofs v1: crate `fx` (lib). Written by cargo warrant prove; do not edit.\n\
+            "# warrant proofs v2: crate `fx` (lib). Written by cargo warrant prove; do not edit.\n\
              # verifier: flux 0123456789abcdef0123456789abcdef01234567\n\
              # settings: check-overflow=strict\n\
-             # pointer width: 64\n\
+             # pointer widths: 64\n\
              lerp = verified  # fp 0000000000000001\n\
              raw::read = trusted  # fp 0000000000000003\n\
              square = verified, requires  # fp 0000000000000002\n"

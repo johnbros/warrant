@@ -2097,8 +2097,8 @@ store (lib)
         (
             "fx.lib.proofs".to_owned(),
             format!(
-                "# warrant proofs v1: crate `fx` (lib). Written by cargo warrant prove; do not \
-                 edit.\n# verifier: flux {}\n# settings:{settings}\n# pointer width: 64\n\
+                "# warrant proofs v2: crate `fx` (lib). Written by cargo warrant prove; do not \
+                 edit.\n# verifier: flux {}\n# settings:{settings}\n# pointer widths: 64\n\
                  {entries}",
                 commit.to_string().repeat(40)
             ),

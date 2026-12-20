@@ -1266,10 +1266,10 @@ pub fn half_of(x: u32) -> u32 {
 
 /// The header of the copy's `warrant/store.lib.proofs`.
 const PROOFS_HEADER: &str = "\
-# warrant proofs v1: crate `store` (lib). Written by cargo warrant prove; do not edit.
+# warrant proofs v2: crate `store` (lib). Written by cargo warrant prove; do not edit.
 # verifier: flux 0123456789abcdef0123456789abcdef01234567
-# settings: check-overflow=strict
-# pointer width: 64
+# settings: allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, std-extern-specs
+# pointer widths: 64
 ";
 
 /// A proofs file in a copy of the shop whose `dylint.toml` names the
@@ -1366,6 +1366,57 @@ fn check_proofs_on_a_copy_of_the_shop() {
         "error: `cargo dylint` reported 15 errors, printed above\n\ncheck failed: 1 error\n",
         "\n{stderr}"
     );
+
+    // Pinned at another commit than the file's, and built for 32-bit
+    // targets too, which the file does not cover (#102): the file is stale
+    // whole, `check` fails on it, and the lint honours none of it, so
+    // `halve`'s panic is charged again.
+    let verified_toml = std::fs::read_to_string(shop.join("dylint.toml")).unwrap();
+    edit(&shop.join("dylint.toml"), |text| {
+        text.replace(
+            "verifier = \"flux\"\n",
+            "verifier = { name = \"flux\", commit = \"94a22733fc198adc88b5f84855c2846dea4874d6\" \
+             }\npointer_widths = [32, 64]\n",
+        )
+    });
+    let output = warrant(&shop, &["check"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "\n{report}\n{stderr}");
+    let reasons = [
+        "the file was proven with flux 0123456789abcdef0123456789abcdef01234567, and \
+         `dylint.toml` pins 94a22733fc198adc88b5f84855c2846dea4874d6",
+        "the file covers 64-bit targets, not 32-bit ones, which `pointer_widths = [32, 64]` \
+         lists",
+    ];
+    assert!(
+        report.contains(&format!(
+            "error: stale proofs: `warrant/store.lib.proofs` is not what `cargo warrant prove` \
+             writes now, so warrant-lint honours none of its entries\n  \
+             = note: {}\n  \
+             = note: {}\n  \
+             = help: rerun `cargo warrant prove` under the verifier `dylint.toml` pins, and \
+             commit `warrant/store.lib.proofs`; until then warrant-lint charges the panics these \
+             proofs discharged\n",
+            reasons[0], reasons[1]
+        )),
+        "\n{report}"
+    );
+    assert!(
+        stderr.contains(&format!(
+            "warning: warrant_lint: the proofs file `warrant/store.lib.proofs` is stale: {}; {}; \
+             no proof in it is honoured",
+            reasons[0], reasons[1]
+        )),
+        "\n{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "error: `proved::halve` is declared `pure` but calls `std::option::Option::unwrap`"
+        ),
+        "\n{stderr}"
+    );
+    std::fs::write(shop.join("dylint.toml"), verified_toml).unwrap();
 
     // `halve` changes, so the entry is stale, and so is one for a function
     // `store` does not have: `check` fails on both, and the lint charges

@@ -44,11 +44,15 @@ Don't start later milestones without being asked.
   `warrant-core/src/proofs.rs` is the format, `check` reports stale ones
   (`check::stale_proofs`, from the lint's `fp` facts records), and `diff`
   and `risk` read their `by(..)` marks and headers. `prove` (M3c-3) writes
-  them: it runs `cargo dylint` for the `fp` and `site` records, then Flux,
-  at the commit `[warrant_lint] verifier = { name = "flux", commit = ... }`
-  pins, with `cargo-warrant` as rustc wrapper (`cargo-warrant/src/prove.rs`;
-  Flux's output read in `prove/flux.rs`, judged in
-  `warrant-core/src/prove.rs`); `--check` compares instead.
+  them: it runs `cargo dylint` for the `fp`, `site` and `flux` records
+  (Flux's attributes, read from the source, `warrant-core/src/flux.rs`),
+  then Flux, at the commit `[warrant_lint] verifier = { name = "flux",
+  commit = ... }` pins, once per width `pointer_widths` lists, with
+  `cargo-warrant` as rustc wrapper (`cargo-warrant/src/prove.rs`; Flux's
+  output read in `prove/flux.rs`, judged in `warrant-core/src/prove.rs`);
+  `--check` compares instead. The lint and `check` honour a proofs file
+  only if its header matches the pin, `prove`'s settings and the widths
+  (#102).
   `WARRANT_PROVE_REPLAY=<dir>` reads a recording of Flux's output instead of
   running it, and `WARRANT_PROVE_RECORD=<dir>` writes one after a real run;
   `cargo-warrant/tests/flux/` is Flux's output on `fixtures/fx`. Stable, no rustc
@@ -57,7 +61,9 @@ Don't start later milestones without being asked.
 - `warrant-lint/`: the Dylint library. Its own workspace, on the nightly pinned
   in `warrant-lint/rust-toolchain.toml`. With `[warrant_lint] verifier`, it
   reads the crate's proofs file (`src/proofs.rs`) and computes each
-  function's fingerprint before checking bodies (`src/fingerprint.rs`).
+  function's fingerprint before checking bodies (`src/fingerprint.rs`), and
+  writes the Flux attributes on each function and around it
+  (`src/flux_attrs.rs`).
 - `warrant-lint/ui/`: UI fixtures, each an example target in
   `warrant-lint/Cargo.toml` and listed in the tests at the bottom of
   `warrant-lint/src/lib.rs`. `pass.rs` and the `*_pass.rs` files must produce

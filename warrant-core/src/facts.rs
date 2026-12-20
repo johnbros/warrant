@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v10: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v11: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -114,6 +114,15 @@
 //!   names (`DefPath::to_filename_friendly_no_crate`: `{impl#0}-half`,
 //!   `table-get`). `cargo warrant prove` joins Flux's output to the
 //!   unit's functions by them (`crate::prove`).
+//! - `flux <hash> <depth> <scope> <attribute>` (v11, #102) for each Flux
+//!   attribute that changes what Flux's verdict on a function of the unit
+//!   means, when `dylint.toml` names a verifier: found on the function
+//!   (depth 0) or on an item around it (1 for the item it is in, and so on
+//!   out to the crate root), which `scope` names (`fn`, `impl`, `trait`,
+//!   `mod <path>`, `crate`, `fn <path>` for an enclosing function), as
+//!   [`crate::flux::attributes`] writes it, or `(unread: <where from>)`
+//!   when the item's attributes may come from a macro the lint can't see
+//!   into. `cargo warrant prove` reads them with [`crate::flux::Marks`].
 //! - `snapshot <line>`, once per line of the unit's rendered claims
 //!   snapshot, in order; none when the unit has no snapshot file.
 //!
@@ -143,8 +152,9 @@ use crate::{Claims, Marks};
 /// `check` can point at it. `8` adds the records fingerprints are computed
 /// from (M3c): `item`, `uses` and `end`. `9` moves the impls reached
 /// through generic code out of `call` into `reached`, and adds `fp` (M3c).
-/// `10` adds `site`, for `cargo warrant prove` (M3c).
-pub const FACTS_VERSION: u32 = 10;
+/// `10` adds `site`, for `cargo warrant prove` (M3c). `11` adds `flux`, the
+/// Flux attributes `prove` reads (#102).
+pub const FACTS_VERSION: u32 = 11;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -359,6 +369,15 @@ pub struct Site {
     pub key: String,
 }
 
+/// A Flux attribute on a function or an item around it (v11, #102).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FluxRecord {
+    /// The function.
+    pub function: DefHash,
+    /// The attribute, and where it is.
+    pub attribute: crate::flux::Attribute,
+}
+
 /// What the lint knows about one compiled unit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -398,6 +417,9 @@ pub struct Facts {
     /// Where each function is defined, when the lint was given a verifier
     /// (v10).
     pub sites: Vec<Site>,
+    /// The Flux attributes on each function and the items around it, when
+    /// the lint was given a verifier (v11).
+    pub flux: Vec<FluxRecord>,
     /// The unit's rendered claims snapshot, `None` if it has none (its file
     /// would be removed).
     pub snapshot: Option<String>,
@@ -600,6 +622,18 @@ impl Facts {
                 site.key
             )
         });
+        let mut flux = self.flux.clone();
+        flux.sort();
+        flux.dedup();
+        let flux = flux.into_iter().map(|record| {
+            format!(
+                "flux\t{}\t{}\t{}\t{}",
+                record.function,
+                record.attribute.depth,
+                record.attribute.scope,
+                record.attribute.text
+            )
+        });
         for record in records
             .into_iter()
             .chain(vouched)
@@ -609,6 +643,7 @@ impl Facts {
             .chain(ends)
             .chain(fingerprints)
             .chain(sites)
+            .chain(flux)
         {
             text.push_str(&record);
             text.push('\n');
@@ -673,6 +708,16 @@ impl Facts {
                             at => Some(Location::parse(at).ok_or_else(bad)?),
                         },
                         key: key.to_owned(),
+                    })
+                }
+                ["flux", function, depth, scope, text] if !scope.is_empty() && !text.is_empty() => {
+                    facts.flux.push(FluxRecord {
+                        function: hash(function)?,
+                        attribute: crate::flux::Attribute {
+                            depth: depth.parse().map_err(|_| bad())?,
+                            scope: (*scope).to_owned(),
+                            text: (*text).to_owned(),
+                        },
                     })
                 }
                 [
@@ -795,7 +840,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v10: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v11: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -987,6 +1032,24 @@ mod tests {
                 },
             ],
             reached: vec![(h(1), h(5)), (h(1), h(5))],
+            flux: vec![
+                FluxRecord {
+                    function: h(2),
+                    attribute: crate::flux::Attribute {
+                        depth: 1,
+                        scope: "mod pricing".to_owned(),
+                        text: "opts(check_overflow = \"none\")".to_owned(),
+                    },
+                },
+                FluxRecord {
+                    function: h(2),
+                    attribute: crate::flux::Attribute {
+                        depth: 0,
+                        scope: "fn".to_owned(),
+                        text: "trusted".to_owned(),
+                    },
+                },
+            ],
             snapshot: Some(
                 "# header\norders::Notifier::notify = effects(network)  # trait\n".into(),
             ),
@@ -998,7 +1061,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v10: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v11: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -1022,6 +1085,8 @@ mod tests {
              fp\t00000000000000000000000000000002\t1f2e3d4c5b6a7980\n\
              site\t00000000000000000000000000000001\t(unknown)\t{impl#0}-next\n\
              site\t00000000000000000000000000000002\tstore/src/pricing.rs:4:1\tpricing-sales_tax\n\
+             flux\t00000000000000000000000000000002\t0\tfn\ttrusted\n\
+             flux\t00000000000000000000000000000002\t1\tmod pricing\topts(check_overflow = \"none\")\n\
              snapshot\t# header\n\
              snapshot\torders::Notifier::notify = effects(network)  # trait\n"
         );
@@ -1044,6 +1109,9 @@ mod tests {
         let mut sites = sample().sites;
         sites.sort();
         assert_eq!(read.sites, sites);
+        let mut flux = sample().flux;
+        flux.sort();
+        assert_eq!(read.flux, flux);
         assert_eq!(read.snapshot_file(), "store.lib.claims");
         assert_eq!(read.snapshot, sample().snapshot);
     }
@@ -1096,7 +1164,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v10: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v11: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -1142,7 +1210,7 @@ mod tests {
             Facts::parse("# warrant facts v9: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(9))
         );
-        let header = "# warrant facts v10: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v11: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -1196,7 +1264,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v10"
+            "line 1: the facts are format v1, and this reader reads v11"
         );
     }
 }

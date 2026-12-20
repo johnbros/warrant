@@ -134,8 +134,10 @@ reaches in its crate, which a proofs entry is honoured against.
 
 `prove` runs Flux on the members that enable it (`[package.metadata.flux]
 enabled = true`), or those named with `-p`, and writes each one's proofs file
-in the snapshot directory: an entry for each function Flux verified or took on
-trust, with the fingerprint the lint computes. `dylint.toml` must pin the Flux
+in the snapshot directory: an entry for each function Flux verified at every
+width `pointer_widths` lists (the host's when it lists none) under the settings
+the file states, or took on trust, with the fingerprint the lint computes.
+`dylint.toml` must pin the Flux
 commit (`[warrant_lint] verifier = { name = \"flux\", commit = \"<commit>\" }`),
 and `cargo flux -Vv` must name that commit. It runs `cargo dylint` first, as
 `check` does, without printing its diagnostics. With `--check`, it writes
@@ -661,7 +663,8 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
         None => Vec::new(),
     };
     let (before, proofs) = (claims_files(&read), proofs_files(&read));
-    let verifier = names_verifier(&Side::WorkingTree.dylint_toml(&root)?.0);
+    let dylint_toml = Side::WorkingTree.dylint_toml(&root)?.0;
+    let verifier = names_verifier(&dylint_toml);
     let collected = collect::collect(&root, dylint)?;
     let mut found = Vec::new();
     if collected.errors > 0 || !collected.succeeded {
@@ -729,11 +732,14 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
                     .chain(&collected.unselected_targets)
                     .map(|(name, kind)| format!("{name}.{kind}"))
                     .collect();
+                let expected = prove::expected(&dylint_toml)
+                    .map_err(|problem| format!("`dylint.toml`: {problem}"))?;
                 found.extend(warrant_core::check::stale_proofs(
                     &collected.units,
                     dir,
                     &proofs,
                     &unchecked,
+                    &expected,
                 ));
             } else if !proofs.is_empty() {
                 notes.push(format!(

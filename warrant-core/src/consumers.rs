@@ -311,13 +311,23 @@ impl Graph {
                 end.kind
             ));
         }
+        // The Flux attributes `cargo warrant prove` reads (v11), each with
+        // the function it bears on and where it is.
+        for record in &unit.flux {
+            lines.push(format!(
+                "flux {} {}: {}",
+                name(&record.function),
+                record.attribute.place(),
+                record.attribute.text
+            ));
+        }
         // `fn`, `impl`, `call`, `exceeds`, `vouched`, `follows`, `item`,
-        // `uses`, `end`, then by text.
+        // `uses`, `end`, `flux`, then by text.
         lines.sort_by(|a, b| {
             let rank = |line: &str| {
                 [
                     "fn ", "impl ", "call ", "exceeds ", "vouched ", "follows ", "item ", "uses ",
-                    "end ",
+                    "end ", "flux ",
                 ]
                 .iter()
                 .position(|prefix| line.starts_with(prefix))

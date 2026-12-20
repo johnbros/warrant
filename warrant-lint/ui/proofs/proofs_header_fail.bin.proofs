@@ -1,0 +1,5 @@
+# warrant proofs v2: crate `proofs_header_fail` (bin). Written by cargo warrant prove; do not edit.
+# verifier: flux 0123456789abcdef0123456789abcdef01234567
+# settings: check-overflow=strict
+# pointer widths: 64
+sum = verified  # fp ca5e98e61e589ea1

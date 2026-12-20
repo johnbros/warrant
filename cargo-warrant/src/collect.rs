@@ -90,6 +90,9 @@ pub(crate) struct Member {
     /// Whether Flux checks it: `[package.metadata.flux] enabled = true`
     /// (`cargo warrant prove`, M3c).
     pub(crate) flux: bool,
+    /// Whether Flux ignores its items unless an attribute says otherwise:
+    /// `[package.metadata.flux.ignore] default = true` (#102).
+    pub(crate) flux_ignore: bool,
 }
 
 /// What the arguments given for `cargo dylint` say about which packages to
@@ -391,6 +394,8 @@ impl Workspace {
                 proc_macro: false,
                 sources: Vec::new(),
                 flux: package["metadata"]["flux"]["enabled"].as_bool() == Some(true),
+                flux_ignore: package["metadata"]["flux"]["ignore"]["default"].as_bool()
+                    == Some(true),
             };
             for target in package["targets"].as_array().ok_or_else(unreadable)? {
                 let kinds: Vec<&str> = target["kind"]
@@ -1070,6 +1075,7 @@ mod tests {
             proc_macro: false,
             sources: Vec::new(),
             flux: false,
+            flux_ignore: false,
         };
         let workspace = Workspace {
             members: BTreeMap::from([

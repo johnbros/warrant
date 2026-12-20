@@ -41,6 +41,7 @@ mod defaults;
 pub mod diff;
 pub mod facts;
 pub mod fingerprint;
+pub mod flux;
 mod grammar;
 pub mod implicit;
 pub mod proofs;

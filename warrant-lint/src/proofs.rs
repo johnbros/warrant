@@ -14,6 +14,12 @@
 //! and a warning. `trusted` entries discharge nothing: they say what the
 //! verifier took on trust, for `cargo warrant risk`.
 //!
+//! A file whose header is not what `cargo warrant prove` would write now
+//! (#102, `ProofsHeader::mismatches`) is stale whole, and a warning: proven
+//! with another commit than the one `verifier` pins, with other settings
+//! than `prove`'s, or not at every pointer width `pointer_widths` lists
+//! (the target's, when it lists none).
+//!
 //! The file is registered with the compilation, so cargo checks the crate
 //! again when it changes (see [`track`]).
 
@@ -27,7 +33,7 @@ use rustc_lint::LateContext;
 use rustc_session::Session;
 use rustc_structures::CrateType;
 use warrant_core::fingerprint::Digest;
-use warrant_core::proofs::{ProofsFile, Verdict, proofs_file_name};
+use warrant_core::proofs::{Expected, ProofsFile, Verdict, proofs_file_name};
 
 use crate::config::Config;
 use crate::snapshot::{snapshot_path, workspace_root};
@@ -78,8 +84,9 @@ pub fn track(sess: &Session, config: &Config) {
 /// Reads the crate's proofs file and works out each verified entry's
 /// state, by the functions' `fingerprints`. Problems are reported: a file
 /// that does not read, or that names another verifier, is an error and
-/// honours nothing; an entry for a function the crate does not have is a
-/// warning.
+/// honours nothing; a header that is not what `cargo warrant prove` writes
+/// now is a warning, and honours nothing; an entry for a function the crate
+/// does not have is a warning.
 pub fn read(
     cx: &LateContext<'_>,
     config: &Config,
@@ -123,6 +130,41 @@ pub fn read(
         ));
         return states;
     }
+    let (pointer_widths, widths_from) = match &config.pointer_widths {
+        Some(widths) => {
+            let widths: Vec<u32> = widths.widths().collect();
+            let list = widths
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            (widths, format!("`pointer_widths = [{list}]` lists"))
+        }
+        None => (
+            vec![u32::from(tcx.sess.target.pointer_width)],
+            "is the width of the target checked".to_owned(),
+        ),
+    };
+    let expected = Expected {
+        commit: config.verifier_commit.clone(),
+        settings: Some(warrant_core::prove::settings()),
+        pointer_widths,
+        widths_from,
+    };
+    let mismatches = proofs.header.mismatches(&expected);
+    let whole = (!mismatches.is_empty()).then(|| {
+        let reasons: Vec<String> = mismatches
+            .iter()
+            .map(|reason| format!("the file {reason}"))
+            .collect();
+        let reasons = reasons.join("; ");
+        tcx.dcx().warn(format!(
+            "warrant_lint: the proofs file `{shown}` is stale: {reasons}; no proof in it is \
+             honoured; rerun `cargo warrant prove` under the verifier `dylint.toml` pins and \
+             commit the file"
+        ));
+        reasons
+    });
     let mut functions: HashMap<String, DefId> = HashMap::new();
     for def_id in tcx.hir_crate_items(()).definitions() {
         let def_id = def_id.to_def_id();
@@ -144,15 +186,24 @@ pub fn read(
             continue;
         }
         let now = fingerprints.get(&def_id).copied();
-        let stale = (now != Some(entry.fingerprint)).then(|| {
-            let now = now.map_or_else(|| "unknown".to_owned(), |digest| digest.to_string());
-            format!(
-                "the proof of `{}` by {verifier} in `{shown}` is stale: its fingerprint is now \
-                 {now}, and the proof is of {}, so the panics it discharged are charged again; \
-                 rerun `cargo warrant prove` and commit the file",
-                entry.path, entry.fingerprint
-            )
-        });
+        let stale = if let Some(reasons) = &whole {
+            Some(format!(
+                "the proof of `{}` by {verifier} in `{shown}` is stale ({reasons}), so the \
+                 panics it discharged are charged again; rerun `cargo warrant prove` under the \
+                 verifier `dylint.toml` pins and commit the file",
+                entry.path
+            ))
+        } else {
+            (now != Some(entry.fingerprint)).then(|| {
+                let now = now.map_or_else(|| "unknown".to_owned(), |digest| digest.to_string());
+                format!(
+                    "the proof of `{}` by {verifier} in `{shown}` is stale: its fingerprint is \
+                     now {now}, and the proof is of {}, so the panics it discharged are charged \
+                     again; rerun `cargo warrant prove` and commit the file",
+                    entry.path, entry.fingerprint
+                )
+            })
+        };
         states.insert(
             def_id,
             ProofState {

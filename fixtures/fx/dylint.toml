@@ -3,6 +3,9 @@ snapshot = "warrant"
 # std's implicit panics are charged, so the `pure` claims below rest on the
 # proofs in `warrant/fx.lib.proofs` where the lint can't rule them out.
 implicit_panics = ["bounds", "calls", "division", "overflow"]
+# The pointer widths the crate is built for: `cargo warrant prove` runs Flux
+# at each, and records a proof only where it holds at both.
+pointer_widths = [32, 64]
 # The Flux `cargo warrant prove` runs: the commit it must be built from
 # (`cargo flux -Vv` prints it).
 verifier = { name = "flux", commit = "94a22733fc198adc88b5f84855c2846dea4874d6" }

@@ -24,17 +24,29 @@ use std::sync::OnceLock;
 
 /// What `prove` prints on the copy with no proofs file, from the recording.
 const PROVED: &str = "\
-Flux 94a22733fc198adc88b5f84855c2846dea4874d6 (2026-12-17), with check-overflow=strict, no-panic, std-extern-specs, for 64-bit targets
-fx (lib): 8 verified (1 under their `requires`), 1 trusted, 3 failed; wrote `warrant/fx.lib.proofs`
-  verified: <Fx as std::clone::Clone>::clone, <Fx as std::ops::Add>::add, Fx::half, Pair::first, clamp24, mul24_clamped, table::get
-  verified, requires: mul24
+Flux 94a22733fc198adc88b5f84855c2846dea4874d6 (2026-12-17), with allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, std-extern-specs, for 32- and 64-bit targets
+fx (lib): 10 verified (2 under their `requires`), 1 trusted, 4 failed, 4 not recorded, 1 ignored; wrote `warrant/fx.lib.proofs`
+  verified: <Fx as std::clone::Clone>::clone, <Fx as std::ops::Add>::add, Fx::half, Pair::first, clamp24, loose::halve, mul24_clamped, table::get
+  verified, requires: mul24, positive
   trusted: isqrt
   failed: div_or_zero
     assertion might fail: possible division with overflow (src/lib.rs:43:17)
   failed: mul24_unclamped
     refinement type error: a precondition cannot be proved (src/lib.rs:37:5)
+  failed for 32-bit targets: next_index
+    arithmetic operation may overflow (src/lib.rs:151:5)
   failed: nth
     call to alloc[2c3a]::vec::{impl#16}::index may panic: MightPanic(Transitive) (src/lib.rs:101:23)
+  not recorded: add_twice
+    it calls `add_unchecked`, whose proof is not recorded, and its proof rests on that one's
+  not recorded: add_unchecked
+    `check_overflow = \"none\"` in `#[flux::opts]` on the function overrides the `check_overflow = \"strict\"` the proofs file's settings state
+  not recorded: loose::mul
+    `check_overflow = \"none\"` in `#[flux::opts]` on module `loose` overrides the `check_overflow = \"strict\"` the proofs file's settings state
+  not recorded: sum_should_fail
+    it is marked `#[flux::should_fail]`, so Flux reports it only if it verifies
+  ignored by Flux: triple_ignored
+  note: `positive` is proven not to panic only where the `#[flux::no_panic_if]` on the function holds, so its proof holds only under a `requires`
 note: warrant-lint reported 2 errors before these proofs (not shown); `cargo warrant check` reports what remains once they are written
 next: `cargo warrant check` checks the workspace with these proofs, writing the `by(flux)` marks they make into the claims snapshots; commit both
 ";
@@ -78,7 +90,7 @@ fn prove_from_recorded_flux_output() {
     assert!(
         report.starts_with(
             "error: `warrant/fx.lib.claims` is not what warrant-lint computed for `fx (lib)`\n  \
-             = note: line 8 is `mul24 = pure` in the file, and warrant-lint computed `mul24 = \
+             = note: line 12 is `mul24 = pure` in the file, and warrant-lint computed `mul24 = \
              pure  # by(flux, requires)`\n"
         ),
         "{report}"

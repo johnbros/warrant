@@ -195,8 +195,9 @@ pub fn read_timings(text: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
-/// The nodes of a `call_graph.json`: each function's path and where its
-/// definition starts, relative to `root` (`None` outside it).
+/// The nodes of a `call_graph.json`: each function's number, path, where
+/// its definition starts, relative to `root` (`None` outside it), and the
+/// numbers of the local functions it calls.
 pub fn read_call_graph(text: &str, root: &Path) -> Result<Vec<FluxNode>, String> {
     let graph: Value = serde_json::from_str(text).map_err(|error| format!("{error}"))?;
     graph
@@ -214,9 +215,21 @@ pub fn read_call_graph(text: &str, root: &Path) -> Result<Vec<FluxNode>, String>
                     root,
                 )
             });
+            let uid = node["uid"].as_u64().ok_or("a node with no `uid`")?;
+            let deps = node["deps"]
+                .as_array()
+                .ok_or("a node with no `deps`")?
+                .iter()
+                .map(|dep| {
+                    dep.as_u64()
+                        .ok_or("a node with a `deps` entry that is no number")
+                })
+                .collect::<Result<Vec<u64>, _>>()?;
             Ok(FluxNode {
+                uid,
                 path: path.to_owned(),
                 at,
+                deps,
             })
         })
         .collect()
@@ -302,6 +315,7 @@ pub fn read_unit(dir: &Path, crate_name: &str, root: &Path) -> Result<FluxUnit, 
         nodes,
         signatures,
         errors: Vec::new(),
+        ignore_default: false,
     })
 }
 

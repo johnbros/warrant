@@ -313,6 +313,9 @@ pub struct Config {
     /// The verifier whose proofs files the lint reads from the snapshot
     /// directory (M3c); `None` (the default) reads none.
     pub verifier: Option<Verifier>,
+    /// The commit `verifier`'s table form pins it at, if it pins one: a
+    /// proofs file proven with another is not honoured (#102).
+    pub verifier_commit: Option<String>,
     /// The built-in table's reasons for what it withholds on purpose: a
     /// property a listed key lacks, or a key left unlisted (#71). By
     /// pattern, as table keys are; see [`Config::withheld`].
@@ -743,9 +746,10 @@ impl Config {
                              lowercase hex digits"
                         )
                     }
-                    (Some(Some(name)), ..) => match Verifier::from_name(name) {
+                    (Some(Some(name)), commit, _) => match Verifier::from_name(name) {
                         Some(verifier) => {
                             self.verifier = Some(verifier);
+                            self.verifier_commit = commit.flatten().map(str::to_owned);
                             return;
                         }
                         None => NO_SUCH_VERIFIER.to_owned(),
@@ -1004,6 +1008,14 @@ mod tests {
             ),
             (Some(Verifier::Flux), Vec::new())
         );
+        let mut config = Config::default();
+        config.add_section(
+            &section(&format!(
+                "[warrant_lint]\nverifier = {{ name = \"flux\", commit = \"{commit}\" }}\n"
+            )),
+            Origin::DylintToml,
+        );
+        assert_eq!(config.verifier_commit.as_deref(), Some(commit));
         // Without a commit, the table reads as the string does: only
         // `cargo warrant prove` needs the pin.
         assert_eq!(

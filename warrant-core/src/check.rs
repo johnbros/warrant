@@ -31,7 +31,7 @@ use std::fmt;
 
 use crate::facts::{DefHash, Exceeds, Facts, Held, Location, Vouched};
 use crate::fingerprint::Kind;
-use crate::proofs::{PROOFS_EXTENSION, ProofsFile};
+use crate::proofs::{Expected, PROOFS_EXTENSION, ProofsFile};
 use crate::{Claims, Effect, Excess, Property};
 
 /// One error `check` reports, rendered like the lint's diagnostics, with no
@@ -512,12 +512,17 @@ pub fn freshness(
 /// target at all is an orphan, as a claims snapshot is. The units' facts
 /// carry the fingerprints (`fp` records) only when `dylint.toml` names a
 /// verifier, so the caller passes no files when it does not: nothing is
-/// read then, by the lint or here. Sorted by file name.
+/// read then, by the lint or here. A file whose header is not what `cargo
+/// warrant prove` writes now (`expected`: another verifier commit than
+/// `dylint.toml` pins, other settings, a pointer width it does not cover,
+/// #102) is stale whole, as the lint honours none of its entries. Sorted by
+/// file name.
 pub fn stale_proofs(
     units: &[Facts],
     dir: &str,
     files: &[(String, String)],
     unchecked: &[String],
+    expected: &Expected,
 ) -> Vec<Diagnostic> {
     let mut files: Vec<&(String, String)> = files.iter().collect();
     files.sort();
@@ -572,6 +577,26 @@ pub fn stale_proofs(
                 at: None,
                 notes: Vec::new(),
                 helps: vec![help],
+            });
+            continue;
+        }
+        let reasons = file.header.mismatches(expected);
+        if !reasons.is_empty() {
+            found.push(Diagnostic {
+                message: format!(
+                    "stale proofs: `{path}` is not what `cargo warrant prove` writes now, so \
+                     warrant-lint honours none of its entries"
+                ),
+                at: None,
+                notes: reasons
+                    .into_iter()
+                    .map(|reason| format!("the file {reason}"))
+                    .collect(),
+                helps: vec![format!(
+                    "rerun `cargo warrant prove` under the verifier `dylint.toml` pins, and \
+                     commit `{path}`; until then warrant-lint charges the panics these proofs \
+                     discharged"
+                )],
             });
             continue;
         }
@@ -1103,17 +1128,26 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
             });
         }
         fx.fingerprints = vec![(DefHash(1), Digest(0x11)), (DefHash(2), Digest(0x22))];
-        let header = "# warrant proofs v1: crate `fx` (lib). Written by cargo warrant prove; do not edit.\n\
+        let header = "# warrant proofs v2: crate `fx` (lib). Written by cargo warrant prove; do not edit.\n\
                       # verifier: flux 0123456789abcdef0123456789abcdef01234567\n\
                       # settings: check-overflow=strict\n\
-                      # pointer width: 64\n";
+                      # pointer widths: 32, 64\n";
+        let expected = Expected {
+            commit: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+            settings: Some(vec!["check-overflow=strict".to_owned()]),
+            pointer_widths: vec![64],
+            widths_from: "is the width of the target checked".to_owned(),
+        };
         let fresh = format!(
             "{header}lerp = verified  # fp 0000000000000011\n\
              mul_fx = verified, requires  # fp 0000000000000022\n"
         );
         let units = [fx];
-        let files = [("fx.lib.proofs".to_owned(), fresh)];
-        assert_eq!(stale_proofs(&units, "warrant", &files, &[]), Vec::new());
+        let files = [("fx.lib.proofs".to_owned(), fresh.clone())];
+        assert_eq!(
+            stale_proofs(&units, "warrant", &files, &[], &expected),
+            Vec::new()
+        );
         let stale = format!(
             "{header}gone = verified  # fp 0000000000000033\n\
              lerp = verified  # fp 0000000000000012\n\
@@ -1125,7 +1159,13 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
             ("skipped.bin.proofs".to_owned(), "not read".to_owned()),
             ("store.lib.claims".to_owned(), "not proofs".to_owned()),
         ];
-        let found = stale_proofs(&units, "warrant", &files, &["skipped.bin".to_owned()]);
+        let found = stale_proofs(
+            &units,
+            "warrant",
+            &files,
+            &["skipped.bin".to_owned()],
+            &expected,
+        );
         let text: Vec<String> = found.iter().map(ToString::to_string).collect();
         assert_eq!(
             text,
@@ -1143,8 +1183,50 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
                  = help: delete `warrant/old.lib.proofs`, and commit that\n",
             ]
         );
+        // Proven under another commit than the pin, and not for 16-bit
+        // targets, which `pointer_widths` lists: stale whole, though every
+        // fingerprint matches.
+        let files = [("fx.lib.proofs".to_owned(), fresh.clone())];
+        let pinned = Expected {
+            commit: Some("94a22733fc198adc88b5f84855c2846dea4874d6".to_owned()),
+            pointer_widths: vec![16, 32, 64],
+            widths_from: "`pointer_widths = [16, 32, 64]` lists".to_owned(),
+            ..expected.clone()
+        };
+        let found = stale_proofs(&units, "warrant", &files, &[], &pinned);
+        let text: Vec<String> = found.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            text,
+            [
+                "error: stale proofs: `warrant/fx.lib.proofs` is not what `cargo warrant prove` \
+              writes now, so warrant-lint honours none of its entries\n  \
+              = note: the file was proven with flux 0123456789abcdef0123456789abcdef01234567, \
+              and `dylint.toml` pins 94a22733fc198adc88b5f84855c2846dea4874d6\n  \
+              = note: the file covers 32- and 64-bit targets, not 16-bit ones, which \
+              `pointer_widths = [16, 32, 64]` lists\n  \
+              = help: rerun `cargo warrant prove` under the verifier `dylint.toml` pins, and \
+              commit `warrant/fx.lib.proofs`; until then warrant-lint charges the panics these \
+              proofs discharged\n"
+            ]
+        );
+        // Other settings than `prove` uses now.
+        let other = Expected {
+            settings: Some(vec![
+                "check-overflow=strict".to_owned(),
+                "no-panic".to_owned(),
+            ]),
+            ..expected.clone()
+        };
+        let found = stale_proofs(&units, "warrant", &files, &[], &other);
+        assert_eq!(
+            found[0].notes,
+            [
+                "the file states the settings `check-overflow=strict`, and `cargo warrant prove` \
+              uses `check-overflow=strict, no-panic`"
+            ]
+        );
         let files = [("fx.lib.proofs".to_owned(), "# warrant claims v9".to_owned())];
-        let found = stale_proofs(&units, "warrant", &files, &[]);
+        let found = stale_proofs(&units, "warrant", &files, &[], &expected);
         assert_eq!(found.len(), 1);
         assert!(
             found[0]

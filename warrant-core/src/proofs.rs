@@ -4,10 +4,10 @@
 //! committed beside the claims snapshot as `<dir>/<crate>.<lib|bin>.proofs`.
 //!
 //! ```text
-//! # warrant proofs v1: crate `fx` (lib). Written by cargo warrant prove; do not edit.
+//! # warrant proofs v2: crate `fx` (lib). Written by cargo warrant prove; do not edit.
 //! # verifier: flux 0123456789abcdef0123456789abcdef01234567
 //! # settings: check-overflow=strict, no-panic
-//! # pointer width: 64
+//! # pointer widths: 32, 64
 //! lerp = verified  # fp 1f2e3d4c5b6a7980
 //! mul_fx = verified, requires  # fp 6561cdd6d92b0638
 //! raw::read_table = trusted  # fp 0a1b2c3d4e5f6071
@@ -15,7 +15,9 @@
 //!
 //! The header names the verifier and the git commit it was built from (a
 //! pin: Flux's daily tags are deleted), the settings it ran with and the
-//! pointer width of the target it checked. Each line is a function, by the
+//! pointer widths it checked at, every entry holding at each of them (v2,
+//! #102; v1 had one width, and is rejected: `cargo warrant prove` wrote it
+//! before it read Flux's attributes). Each line is a function, by the
 //! path its line in the claims snapshot has, and the verifier's verdict:
 //!
 //! - `verified`: proved free of panics for every argument;
@@ -29,7 +31,10 @@
 //!
 //! The lint honours an entry only while its fingerprint is the function's
 //! (an entry whose fingerprint differs, or for a function the crate no
-//! longer has, is stale, and `cargo warrant check` fails on it). Builds and
+//! longer has, is stale, and `cargo warrant check` fails on it), and a file
+//! only while its header is what `prove` would write now
+//! ([`ProofsHeader::mismatches`]: the commit `dylint.toml` pins, `prove`'s
+//! settings, and every pointer width the project builds for). Builds and
 //! `check` only read this file; `cargo warrant prove` writes it, with
 //! [`ProofsFile::render`].
 //!
@@ -42,7 +47,7 @@ use std::fmt;
 use crate::fingerprint::Digest;
 
 /// The version in a proofs file's first line.
-pub const PROOFS_VERSION: u32 = 1;
+pub const PROOFS_VERSION: u32 = 2;
 
 /// What a proofs file's name ends with, after `<crate>.<lib|bin>`.
 pub const PROOFS_EXTENSION: &str = "proofs";
@@ -152,8 +157,24 @@ pub struct ProofsHeader {
     /// The settings it ran with, `name` or `name=value`, sorted by name,
     /// each name once.
     pub settings: Vec<String>,
-    /// The pointer width of the target it checked: 16, 32 or 64.
-    pub pointer_width: u32,
+    /// The pointer widths it checked at, each of 16, 32 or 64, sorted,
+    /// each once, at least one: every entry holds at each.
+    pub pointer_widths: Vec<u32>,
+}
+
+/// What a proofs file's header must say to be honoured now: what `cargo
+/// warrant prove` would write ([`ProofsHeader::mismatches`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expected {
+    /// The commit `dylint.toml` pins the verifier at, if it pins one.
+    pub commit: Option<String>,
+    /// The settings `prove` runs the verifier with, if known to the reader.
+    pub settings: Option<Vec<String>>,
+    /// The pointer widths the header must cover, sorted.
+    pub pointer_widths: Vec<u32>,
+    /// Where they come from, completing "... which ...": "`pointer_widths =
+    /// [32, 64]` lists", "is the width of the target checked".
+    pub widths_from: String,
 }
 
 /// Settings whose values are known to be ordered, weakest first: a move
@@ -224,10 +245,75 @@ impl ProofsHeader {
                 _ => {}
             }
         }
-        if self.pointer_width != base.pointer_width {
+        if base
+            .pointer_widths
+            .iter()
+            .any(|width| !self.pointer_widths.contains(width))
+        {
             reasons.push(format!(
-                "pointer width {} -> {}",
-                base.pointer_width, self.pointer_width
+                "pointer widths {} -> {}",
+                base.widths_text(),
+                self.widths_text()
+            ));
+        }
+        reasons
+    }
+
+    /// The pointer widths as the header writes them: `32, 64`.
+    pub fn widths_text(&self) -> String {
+        self.pointer_widths
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Why a file with this header is not what `cargo warrant prove` would
+    /// write now (`expected`), each completing "the file ...": proven with
+    /// another commit than the pin, with other settings, or not at every
+    /// pointer width the project builds for (more widths than those are
+    /// no reason). Empty if it is. The lint honours no entry of such a
+    /// file, and `cargo warrant check` fails on it.
+    pub fn mismatches(&self, expected: &Expected) -> Vec<String> {
+        let mut reasons = Vec::new();
+        if let Some(commit) = &expected.commit
+            && *commit != self.commit
+        {
+            reasons.push(format!(
+                "was proven with {} {}, and `dylint.toml` pins {commit}",
+                self.verifier, self.commit
+            ));
+        }
+        if let Some(settings) = &expected.settings {
+            let mut sorted = settings.clone();
+            sorted.sort();
+            if sorted != self.settings {
+                let text = |settings: &[String]| {
+                    if settings.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        format!("`{}`", settings.join(", "))
+                    }
+                };
+                reasons.push(format!(
+                    "states the settings {}, and `cargo warrant prove` uses {}",
+                    text(&self.settings),
+                    text(&sorted)
+                ));
+            }
+        }
+        let missing: Vec<u32> = expected
+            .pointer_widths
+            .iter()
+            .copied()
+            .filter(|width| !self.pointer_widths.contains(width))
+            .collect();
+        if !missing.is_empty() {
+            reasons.push(format!(
+                "covers {} targets, not {} ones, which {}",
+                crate::widths::width_phrase(&self.pointer_widths),
+                crate::widths::width_phrase(&missing),
+                expected.widths_from
             ));
         }
         reasons
@@ -295,7 +381,7 @@ pub enum ProofsErrorKind {
     Verifier,
     /// The third line is not the settings, sorted, each name once.
     Settings,
-    /// The fourth line is not a pointer width.
+    /// The fourth line is not the pointer widths.
     PointerWidth,
     /// A line that is not `path = verdict  # fp <16 hex digits>`.
     NotAnEntry,
@@ -332,9 +418,10 @@ impl fmt::Display for ProofsErrorKind {
                 "expected `# settings: ` and the settings, `name` or `name=value`, sorted by \
                  name, each once, separated by `, `",
             ),
-            ProofsErrorKind::PointerWidth => {
-                f.write_str("expected `# pointer width: ` and 16, 32 or 64")
-            }
+            ProofsErrorKind::PointerWidth => f.write_str(
+                "expected `# pointer widths: ` and the widths, each 16, 32 or 64, sorted, each \
+                 once, separated by `, `",
+            ),
             ProofsErrorKind::NotAnEntry => f.write_str(
                 "not an entry, `path = verified`, `path = verified, requires` or `path = \
                  trusted`, then `  # fp ` and 16 hex digits",
@@ -388,12 +475,12 @@ impl ProofsFile {
             "# warrant proofs v{PROOFS_VERSION}: crate `{}` ({}){HEADER_END}\n\
              # verifier: {} {}\n\
              # settings:{settings}\n\
-             # pointer width: {}\n",
+             # pointer widths: {}\n",
             self.crate_name,
             self.kind,
             self.header.verifier,
             self.header.commit,
-            self.header.pointer_width
+            self.header.widths_text()
         );
         for entry in entries {
             text.push_str(&entry.to_string());
@@ -445,10 +532,21 @@ impl ProofsFile {
         }
 
         let (number, line) = lines.next().unwrap_or((4, ""));
-        let pointer_width = line
-            .strip_prefix("# pointer width: ")
-            .and_then(|width| width.parse::<u32>().ok())
-            .filter(|width| matches!(width, 16 | 32 | 64))
+        let pointer_widths: Vec<u32> = line
+            .strip_prefix("# pointer widths: ")
+            .and_then(|widths| {
+                widths
+                    .split(", ")
+                    .map(|width| {
+                        width
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|width| matches!(width, 16 | 32 | 64))
+                            .filter(|_| !width.starts_with('0') && !width.starts_with('+'))
+                    })
+                    .collect::<Option<Vec<u32>>>()
+            })
+            .filter(|widths| widths.windows(2).all(|pair| pair[0] < pair[1]))
             .ok_or(error(number, ProofsErrorKind::PointerWidth))?;
 
         let mut entries: Vec<ProofEntry> = Vec::new();
@@ -471,7 +569,7 @@ impl ProofsFile {
                 verifier,
                 commit: commit.to_owned(),
                 settings,
-                pointer_width,
+                pointer_widths,
             },
             entries,
         })
@@ -556,7 +654,7 @@ mod tests {
                 verifier: Verifier::Flux,
                 commit: COMMIT.to_owned(),
                 settings: vec!["no-panic".to_owned(), "check-overflow=strict".to_owned()],
-                pointer_width: 64,
+                pointer_widths: vec![32, 64],
             },
             entries: vec![
                 ProofEntry {
@@ -579,10 +677,10 @@ mod tests {
     }
 
     const SAMPLE: &str = "\
-# warrant proofs v1: crate `fx` (lib). Written by cargo warrant prove; do not edit.
+# warrant proofs v2: crate `fx` (lib). Written by cargo warrant prove; do not edit.
 # verifier: flux 0123456789abcdef0123456789abcdef01234567
 # settings: check-overflow=strict, no-panic
-# pointer width: 64
+# pointer widths: 32, 64
 lerp = verified  # fp 1f2e3d4c5b6a7980
 mul_fx = verified, requires  # fp 6561cdd6d92b0638
 raw::read_table = trusted  # fp 0a1b2c3d4e5f6071
@@ -618,8 +716,8 @@ raw::read_table = trusted  # fp 0a1b2c3d4e5f6071
         let replace = |from: &str, to: &str| SAMPLE.replacen(from, to, 1);
         assert_eq!(error("").kind, ProofsErrorKind::NotAHeader);
         assert_eq!(
-            error(&replace("proofs v1", "proofs v2")).kind,
-            ProofsErrorKind::Version(2)
+            error(&replace("proofs v2", "proofs v1")).kind,
+            ProofsErrorKind::Version(1)
         );
         assert_eq!(
             error(&replace("(lib)", "(example)")).kind,
@@ -651,8 +749,15 @@ raw::read_table = trusted  # fp 0a1b2c3d4e5f6071
             error(&replace("check-overflow=strict", "Check=x")).kind,
             ProofsErrorKind::Settings
         );
+        for widths in ["48", "64, 32", "32, 32", "32,64", "", "064"] {
+            assert_eq!(
+                error(&replace("widths: 32, 64", &format!("widths: {widths}"))).kind,
+                ProofsErrorKind::PointerWidth,
+                "{widths}"
+            );
+        }
         assert_eq!(
-            error(&replace("width: 64", "width: 48")).kind,
+            error(&replace("pointer widths: 32, 64", "pointer width: 64")).kind,
             ProofsErrorKind::PointerWidth
         );
         let bad = error(&replace("= verified  #", "= proven  #"));
@@ -675,8 +780,9 @@ raw::read_table = trusted  # fp 0a1b2c3d4e5f6071
         );
         // The message names the line and what is expected.
         assert_eq!(
-            error(&replace("width: 64", "width: 48")).to_string(),
-            "line 4: expected `# pointer width: ` and 16, 32 or 64"
+            error(&replace("widths: 32, 64", "widths: 48")).to_string(),
+            "line 4: expected `# pointer widths: ` and the widths, each 16, 32 or 64, sorted, \
+             each once, separated by `, `"
         );
     }
 
@@ -686,7 +792,7 @@ raw::read_table = trusted  # fp 0a1b2c3d4e5f6071
             verifier: Verifier::Flux,
             commit: COMMIT.to_owned(),
             settings: settings.iter().map(|s| (*s).to_owned()).collect(),
-            pointer_width: width,
+            pointer_widths: vec![width],
         };
         let base = header(&["check-overflow=strict", "no-panic"], 64);
         assert!(base.weaker_than(&base).is_empty());
@@ -710,12 +816,64 @@ raw::read_table = trusted  # fp 0a1b2c3d4e5f6071
         // A setting added can't be ranked: unknown is not safe.
         assert_eq!(
             header(&["check-overflow=strict", "no-panic", "x"], 32).weaker_than(&base),
-            ["setting added: x", "pointer width 64 -> 32"]
+            ["setting added: x", "pointer widths 64 -> 32"]
         );
+        // A width added is not weaker; one dropped is.
+        let mut both = base.clone();
+        both.pointer_widths = vec![32, 64];
+        assert!(both.weaker_than(&base).is_empty());
+        assert_eq!(base.weaker_than(&both), ["pointer widths 32, 64 -> 64"]);
         assert_eq!(
             header(&["check-overflow=fast", "no-panic"], 64).weaker_than(&base),
             ["setting check-overflow=strict -> check-overflow=fast"]
         );
+    }
+
+    #[test]
+    fn headers_against_what_prove_writes() {
+        let header = ProofsHeader {
+            verifier: Verifier::Flux,
+            commit: COMMIT.to_owned(),
+            settings: vec!["check-overflow=strict".to_owned(), "no-panic".to_owned()],
+            pointer_widths: vec![32, 64],
+        };
+        let expected = Expected {
+            commit: Some(COMMIT.to_owned()),
+            settings: Some(vec![
+                "no-panic".to_owned(),
+                "check-overflow=strict".to_owned(),
+            ]),
+            pointer_widths: vec![64],
+            widths_from: "is the width of the target checked".to_owned(),
+        };
+        // More widths than needed are no reason.
+        assert!(header.mismatches(&expected).is_empty());
+        let pin = "f".repeat(40);
+        let other = Expected {
+            commit: Some(pin.clone()),
+            settings: Some(vec!["no-panic".to_owned()]),
+            pointer_widths: vec![16, 32, 64],
+            widths_from: "`pointer_widths = [16, 32, 64]` lists".to_owned(),
+        };
+        assert_eq!(
+            header.mismatches(&other),
+            [
+                format!("was proven with flux {COMMIT}, and `dylint.toml` pins {pin}"),
+                "states the settings `check-overflow=strict, no-panic`, and `cargo warrant \
+                 prove` uses `no-panic`"
+                    .to_owned(),
+                "covers 32- and 64-bit targets, not 16-bit ones, which `pointer_widths = [16, \
+                 32, 64]` lists"
+                    .to_owned(),
+            ]
+        );
+        // No pin, no settings known: only the widths are compared.
+        let lint = Expected {
+            commit: None,
+            settings: None,
+            ..other
+        };
+        assert_eq!(header.mismatches(&lint).len(), 1);
     }
 
     #[test]

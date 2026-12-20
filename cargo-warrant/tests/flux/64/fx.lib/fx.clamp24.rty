@@ -12,5 +12,5 @@
             own_params: [],
         },
     ),
-    fn(&DebruijnIndex(0)BoundRegion { var: 0, kind: Named(DefId(0:37 ~ fx[2d6d]::table::get::'_)) } [i64], usize) -> i64,
+    fn(i64) -> {v. i64[v] | 0 <= v && v <= 16777216 },
 )

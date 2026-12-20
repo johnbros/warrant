@@ -1,8 +1,9 @@
-//! What `cargo warrant prove` makes of a Flux run (M3c-3, provisional;
-//! `docs/DESIGN.md`, *Proven by a verifier*): for each function of one
-//! unit, whether Flux verified it (and whether only under its signature's
-//! precondition), took it on trust, or failed it, and from that the unit's
-//! proofs file ([`crate::proofs`]).
+//! What `cargo warrant prove` makes of Flux's runs (M3c-3, #102,
+//! provisional; `docs/DESIGN.md`, *Proven by a verifier*): for each
+//! function of one unit, whether Flux verified it (and whether only under a
+//! precondition), took it on trust, ignored it, or failed it, at every
+//! pointer width the header covers, and from that the unit's proofs file
+//! ([`crate::proofs`]).
 //!
 //! Flux gives no stable per-item verdict, so this reads what it does give,
 //! all of it unstable, and errs towards writing no entry:
@@ -14,34 +15,76 @@
 //!   the item it is about by the note Flux adds to it (``to rerun: `cargo
 //!   flux check -p fx --only-check='def:mul24'` ``);
 //! - its call graph (`-Fdump-dep-graph`, [`FluxUnit::nodes`]): each local
-//!   function's path, as rustc's `def_path_str` prints it, and where its
-//!   definition starts;
+//!   function's path, as rustc's `def_path_str` prints it, where its
+//!   definition starts, and the local functions it calls;
 //! - its signatures (`-Fdump-rty`, [`FluxUnit::signatures`]), a debug dump
 //!   per item, named by the item's definition path: whether a signature
-//!   refines an argument is read from it ([`signature_requires`]).
+//!   refines an argument is read from it ([`signature_requires`]);
+//! - and, from the lint's facts, the Flux attributes in the source on each
+//!   function and the items around it ([`crate::flux::Marks`]), which Flux's
+//!   outputs do not show: whether it is trusted or ignored, and whether
+//!   anything weakens what its check covers.
 //!
 //! Flux's paths are not the claims snapshot's (`Pair::<T>::first` is
 //! `Pair::first` there), so a function of the lint's facts
-//! ([`LintUnit`], from `fn`, `fp` and `site` records) is joined to Flux's
-//! by where its definition starts, the same `def_span` on both sides,
-//! cross-checked by the last segment of the two paths; a function the call
-//! graph has no node for (a trait's provided method) is joined by its path
-//! with generic arguments left out, when exactly one function on each side
-//! has it. One joined neither way gets no entry.
+//! ([`LintUnit`], from `fn`, `fp`, `site` and `flux` records) is joined to
+//! Flux's by where its definition starts, the same `def_span` on both
+//! sides, cross-checked by the last segment of the two paths; a function
+//! the call graph has no node for (a trait's provided method) is joined by
+//! its path with generic arguments left out, when exactly one function on
+//! each side has it. One joined neither way gets no entry.
 //!
-//! A function gets an entry when Flux checked it and reported no error for
-//! it (`verified`, or `verified, requires` when its signature refines an
-//! argument or has a `requires` clause, or when its signature can't be
-//! read), or when Flux knows it and did not check it but has a signature
-//! for it (`trusted`). An error Flux pinned to no item fails the whole
-//! unit: no proofs file is written for it ([`ProveError`]).
+//! At each width, a function Flux checked with no error is verified
+//! (`verified, requires` when its signature refines an argument or has a
+//! `requires` clause, when it can't be read, or when a `no_panic_if`
+//! applies), unless its attributes say the check covered less than the
+//! header's settings (an `opts` that weakens them, `should_fail`,
+//! `proven_externally`, attributes a macro may hide): then it is *not
+//! recorded*. One Flux did not check is `trusted` only when the source marks
+//! it trusted and Flux has its signature; *ignored* when the source (or the
+//! package's default) ignores it; otherwise not checked. The entry is the
+//! verdict that holds at every width (`requires` if any width needs it);
+//! one failed at any width is failed. Last, a proof that rests on a
+//! function of the unit with no proof or trusted entry (it calls it,
+//! directly or through others, as Flux's call graph says) is not recorded
+//! either: Flux checks each function against what it calls, so the proof is
+//! only as good as theirs. An error Flux pinned to no item, or a run that
+//! did not finish, fails the whole unit: no proofs file is written for it
+//! ([`ProveError`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::facts::{Facts, Location};
 use crate::fingerprint::Digest;
+use crate::flux::{Attribute, Marks};
 use crate::proofs::{ProofEntry, ProofsFile, ProofsHeader, Verdict};
+use crate::widths::width_phrase;
+
+/// The settings `cargo warrant prove` runs Flux with, as the proofs header
+/// writes them, and the flag for each. Flags given on the command line are
+/// applied after the package's metadata and Flux's configuration files,
+/// so they hold for the whole crate, but not under an item's
+/// `#[flux::opts]` ([`crate::flux::PINNED_OPTS`]). The pointer widths are
+/// the header's own line.
+pub const SETTINGS: [(&str, &str); 5] = [
+    ("allow-raw-deref=none", "--Fallow-raw-deref=none"),
+    ("check-overflow=strict", "--Fcheck-overflow=strict"),
+    ("lean=off", "--Flean=off"),
+    ("no-panic", "--Fno-panic=true"),
+    ("std-extern-specs", "--Fstd-extern-specs=true"),
+];
+
+/// [`SETTINGS`] as the header writes them.
+pub fn settings() -> Vec<String> {
+    SETTINGS
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect()
+}
+
+/// The pointer widths Flux can check at (`--Fpointer-width`).
+pub const FLUX_WIDTHS: [u32; 2] = [32, 64];
 
 /// A function of one unit, as the lint's facts give it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +98,8 @@ pub struct LintFunction {
     /// Its definition path in the form rustc gives file names
     /// (`{impl#0}-half`).
     pub key: String,
+    /// The Flux attributes on it and on the items around it (v11).
+    pub flux: Vec<Attribute>,
 }
 
 /// One unit's functions, as the lint's facts give them.
@@ -70,7 +115,8 @@ pub struct LintUnit {
 
 impl LintUnit {
     /// The functions of `facts` that have a fingerprint (`fp`), with their
-    /// sites (`site`): all of them, when the lint was given a verifier.
+    /// sites (`site`) and Flux attributes (`flux`): all of them, when the
+    /// lint was given a verifier.
     pub fn of(facts: &Facts) -> LintUnit {
         let paths: BTreeMap<_, _> = facts
             .functions
@@ -82,16 +128,26 @@ impl LintUnit {
             .iter()
             .map(|site| (site.function, site))
             .collect();
+        let mut attributes: BTreeMap<_, Vec<Attribute>> = BTreeMap::new();
+        for record in &facts.flux {
+            attributes
+                .entry(record.function)
+                .or_default()
+                .push(record.attribute.clone());
+        }
         let mut functions: Vec<LintFunction> = facts
             .fingerprints
             .iter()
             .filter_map(|(hash, digest)| {
                 let site = sites.get(hash)?;
+                let mut flux = attributes.get(hash).cloned().unwrap_or_default();
+                flux.sort();
                 Some(LintFunction {
                     path: (*paths.get(hash)?).to_owned(),
                     fingerprint: *digest,
                     at: site.at.clone(),
                     key: site.key.clone(),
+                    flux,
                 })
             })
             .collect();
@@ -107,10 +163,14 @@ impl LintUnit {
 /// A node of Flux's call graph: a local function.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FluxNode {
+    /// Its number in the graph.
+    pub uid: u64,
     /// Its path, as rustc's `def_path_str` prints it.
     pub path: String,
     /// Where its definition starts, relative to the workspace root.
     pub at: Option<Location>,
+    /// The nodes it calls, by number.
+    pub deps: Vec<u64>,
 }
 
 /// An error rustc or Flux reported while Flux checked a unit.
@@ -135,7 +195,7 @@ impl fmt::Display for FluxError {
     }
 }
 
-/// What Flux left for one unit.
+/// What Flux left for one unit at one pointer width.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FluxUnit {
     /// The functions whose bodies it checked, by path (its timings file);
@@ -147,6 +207,10 @@ pub struct FluxUnit {
     pub signatures: BTreeMap<String, String>,
     /// The errors reported for the unit.
     pub errors: Vec<FluxError>,
+    /// Whether Flux ignores the package's items by default
+    /// (`[package.metadata.flux.ignore] default = true`), so that a function
+    /// with no `ignore` around it is ignored.
+    pub ignore_default: bool,
 }
 
 /// Why no proofs file can be made for a unit.
@@ -158,6 +222,20 @@ pub enum ProveError {
     /// Errors Flux pinned to no item, so which functions they fail is not
     /// known.
     Unattributed(Vec<FluxError>),
+    /// One of the above, in the run at this pointer width (when there are
+    /// several).
+    AtWidth(u32, Box<ProveError>),
+}
+
+impl ProveError {
+    /// Whether Flux did not finish the unit, at some width.
+    pub fn is_unfinished(&self) -> bool {
+        match self {
+            ProveError::Unfinished(_) => true,
+            ProveError::Unattributed(_) => false,
+            ProveError::AtWidth(_, error) => error.is_unfinished(),
+        }
+    }
 }
 
 impl fmt::Display for ProveError {
@@ -172,6 +250,9 @@ impl fmt::Display for ProveError {
                  known",
                 errors,
             ),
+            ProveError::AtWidth(width, error) => {
+                return write!(f, "for {width}-bit targets: {error}");
+            }
         };
         f.write_str(what)?;
         for error in errors {
@@ -188,21 +269,39 @@ impl std::error::Error for ProveError {}
 pub struct Failed {
     /// The function's snapshot path.
     pub path: String,
-    /// Flux's errors for it, each once, in order.
-    pub errors: Vec<FluxError>,
+    /// The pointer widths it failed at.
+    pub widths: Vec<u32>,
+    /// Flux's errors for it, each once, in order, with the widths it was
+    /// reported at.
+    pub errors: Vec<(FluxError, Vec<u32>)>,
 }
 
-/// What Flux's run says of one unit's functions.
+/// A function Flux verified whose proof is not recorded, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Withheld {
+    /// The function's snapshot path.
+    pub path: String,
+    /// Why, each completing "its proof is not recorded: ...".
+    pub reasons: Vec<String>,
+}
+
+/// What Flux's runs say of one unit's functions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proven {
     /// The proofs file: header and an entry for each function verified or
-    /// trusted. With no entries, the unit has no proofs file.
+    /// trusted at every width. With no entries, the unit has no proofs file.
     pub file: ProofsFile,
-    /// The functions Flux failed, by path.
+    /// The functions Flux failed at some width, by path.
     pub failed: Vec<Failed>,
-    /// Functions Flux knows but neither checked nor has a signature for
-    /// (ignored, or not reached), and functions joined to nothing of
-    /// Flux's, by path: no entry.
+    /// The functions Flux verified whose proofs are not recorded: under
+    /// weaker settings than the header's, or resting on a function with no
+    /// proof, by path.
+    pub withheld: Vec<Withheld>,
+    /// The functions the source has Flux ignore, by path: no entry.
+    pub ignored: Vec<String>,
+    /// Functions Flux knows but neither checked nor trusts as the source
+    /// marks it (not reached, or left out by Flux's settings), and functions
+    /// joined to nothing of Flux's, by path: no entry.
     pub unchecked: Vec<String>,
     /// What else the reader noticed, each once: a signature it could not
     /// read, an error about an item that is no function, a join by path.
@@ -232,19 +331,29 @@ impl Proven {
         let verified = self.with(Verdict::Verified);
         let requires = self.with(Verdict::Requires);
         let trusted = self.with(Verdict::Trusted);
+        let mut counts = vec![
+            format!(
+                "{} verified ({} under their `requires`)",
+                verified.len() + requires.len(),
+                requires.len()
+            ),
+            format!("{} trusted", trusted.len()),
+            format!("{} failed", self.failed.len()),
+        ];
+        for (count, what) in [
+            (self.withheld.len(), "not recorded"),
+            (self.ignored.len(), "ignored"),
+            (self.unchecked.len(), "not checked"),
+        ] {
+            if count > 0 {
+                counts.push(format!("{count} {what}"));
+            }
+        }
         let mut text = format!(
-            "{} ({}): {} verified ({} under their `requires`), {} trusted, {} failed{}; {wrote}\n",
+            "{} ({}): {}; {wrote}\n",
             self.file.crate_name,
             self.file.kind,
-            verified.len() + requires.len(),
-            requires.len(),
-            trusted.len(),
-            self.failed.len(),
-            if self.unchecked.is_empty() {
-                String::new()
-            } else {
-                format!(", {} not checked", self.unchecked.len())
-            },
+            counts.join(", ")
         );
         let list = |text: &mut String, label: &str, paths: &[&str]| {
             if !paths.is_empty() {
@@ -254,12 +363,33 @@ impl Proven {
         list(&mut text, "verified", &verified);
         list(&mut text, "verified, requires", &requires);
         list(&mut text, "trusted", &trusted);
+        let all = &self.file.header.pointer_widths;
         for failed in &self.failed {
-            text.push_str(&format!("  failed: {}\n", failed.path));
-            for error in &failed.errors {
-                text.push_str(&format!("    {error}\n"));
+            if failed.widths == *all {
+                text.push_str(&format!("  failed: {}\n", failed.path));
+            } else {
+                text.push_str(&format!(
+                    "  failed for {} targets: {}\n",
+                    width_phrase(&failed.widths),
+                    failed.path
+                ));
+            }
+            for (error, widths) in &failed.errors {
+                if *widths == failed.widths {
+                    text.push_str(&format!("    {error}\n"));
+                } else {
+                    text.push_str(&format!("    ({}) {error}\n", width_phrase(widths)));
+                }
             }
         }
+        for withheld in &self.withheld {
+            text.push_str(&format!("  not recorded: {}\n", withheld.path));
+            for reason in &withheld.reasons {
+                text.push_str(&format!("    {reason}\n"));
+            }
+        }
+        let ignored: Vec<&str> = self.ignored.iter().map(String::as_str).collect();
+        list(&mut text, "ignored by Flux", &ignored);
         let unchecked: Vec<&str> = self.unchecked.iter().map(String::as_str).collect();
         list(&mut text, "not checked by Flux", &unchecked);
         for note in &self.notes {
@@ -269,14 +399,233 @@ impl Proven {
     }
 }
 
-/// What Flux's run `flux` says of the functions of `unit`, with the proofs
-/// file's `header`. A pure function of its inputs; see the module's docs
-/// for the rules.
+/// What one run says of one function, before the runs are combined.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// An entry with this verdict.
+    Entry(Verdict),
+    /// Flux reported these errors for it.
+    Failed(Vec<FluxError>),
+    /// Flux verified it, and the proof is not recorded, for these reasons.
+    Withheld(Vec<String>),
+    /// The source has Flux ignore it.
+    Ignored,
+    /// Flux did not check it, and does not trust it as the source marks it,
+    /// or it is joined to nothing of Flux's.
+    Unchecked,
+}
+
+/// What one run says of the unit's functions: an outcome for each (by
+/// index), the functions each calls (by index, or a name joined to no
+/// function), and notes.
+struct Judged {
+    outcomes: Vec<Outcome>,
+    deps: Vec<BTreeSet<Dep>>,
+    notes: Vec<String>,
+}
+
+/// A function a function calls, as Flux's call graph says.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Dep {
+    /// One of the unit's functions, by index.
+    Function(usize),
+    /// A node joined to none of them, by its path.
+    Other(String),
+}
+
+/// What Flux's runs say of the functions of `unit`, one run per pointer
+/// width, with the proofs file's `header`. A pure function of its inputs;
+/// see the module's docs for the rules.
 pub fn prove(
     unit: &LintUnit,
-    flux: &FluxUnit,
+    runs: &[(u32, FluxUnit)],
     header: &ProofsHeader,
 ) -> Result<Proven, ProveError> {
+    let mut judged = Vec::new();
+    for (width, flux) in runs {
+        match judge(unit, flux) {
+            Ok(one) => judged.push((*width, one)),
+            Err(error) if runs.len() > 1 => {
+                return Err(ProveError::AtWidth(*width, Box::new(error)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let widths: Vec<u32> = judged.iter().map(|(width, _)| *width).collect();
+    let mut notes: Vec<String> = judged
+        .iter()
+        .flat_map(|(_, one)| one.notes.iter().cloned())
+        .collect();
+
+    // The verdict that holds at every width.
+    let mut outcomes: Vec<Outcome> = Vec::with_capacity(unit.functions.len());
+    let mut failed = Vec::new();
+    for (index, function) in unit.functions.iter().enumerate() {
+        let each: Vec<(u32, &Outcome)> = judged
+            .iter()
+            .map(|(width, one)| (*width, &one.outcomes[index]))
+            .collect();
+        let failing: Vec<(u32, &Vec<FluxError>)> = each
+            .iter()
+            .filter_map(|(width, outcome)| match outcome {
+                Outcome::Failed(errors) => Some((*width, errors)),
+                _ => None,
+            })
+            .collect();
+        if !failing.is_empty() {
+            let mut errors: Vec<(FluxError, Vec<u32>)> = Vec::new();
+            for (width, these) in &failing {
+                for error in *these {
+                    match errors.iter_mut().find(|(known, _)| known == error) {
+                        Some((_, at)) => at.push(*width),
+                        None => errors.push((error.clone(), vec![*width])),
+                    }
+                }
+            }
+            failed.push(Failed {
+                path: function.path.clone(),
+                widths: failing.iter().map(|(width, _)| *width).collect(),
+                errors,
+            });
+            outcomes.push(Outcome::Failed(Vec::new()));
+            continue;
+        }
+        let combined = if let Some(reasons) = each.iter().find_map(|(_, outcome)| match outcome {
+            Outcome::Withheld(reasons) => Some(reasons.clone()),
+            _ => None,
+        }) {
+            Outcome::Withheld(reasons)
+        } else if each
+            .iter()
+            .any(|(_, outcome)| **outcome == Outcome::Ignored)
+        {
+            Outcome::Ignored
+        } else if each
+            .iter()
+            .any(|(_, outcome)| **outcome == Outcome::Unchecked)
+        {
+            Outcome::Unchecked
+        } else {
+            let verdicts: BTreeSet<Verdict> = each
+                .iter()
+                .filter_map(|(_, outcome)| match outcome {
+                    Outcome::Entry(verdict) => Some(*verdict),
+                    _ => None,
+                })
+                .collect();
+            if verdicts.len() == 1 {
+                Outcome::Entry(*verdicts.first().expect("one"))
+            } else if verdicts.iter().all(|verdict| verdict.is_proof()) {
+                Outcome::Entry(Verdict::Requires)
+            } else {
+                notes.push(format!(
+                    "Flux trusts `{}` at some pointer widths and verifies it at others, so it \
+                     gets no entry",
+                    function.path
+                ));
+                Outcome::Unchecked
+            }
+        };
+        outcomes.push(combined);
+    }
+
+    // A proof rests on what the function calls: one that calls a function
+    // of the unit with no entry, directly or through others, is not
+    // recorded either.
+    let mut deps: Vec<BTreeSet<Dep>> = vec![BTreeSet::new(); unit.functions.len()];
+    for (_, one) in &judged {
+        for (index, these) in one.deps.iter().enumerate() {
+            deps[index].extend(these.iter().cloned());
+        }
+    }
+    loop {
+        let mut changed = false;
+        for index in 0..unit.functions.len() {
+            if !matches!(outcomes[index], Outcome::Entry(verdict) if verdict.is_proof()) {
+                continue;
+            }
+            let mut reasons = Vec::new();
+            for dep in &deps[index] {
+                let why = match dep {
+                    Dep::Function(callee) if *callee == index => None,
+                    Dep::Function(callee) => match &outcomes[*callee] {
+                        Outcome::Entry(_) => None,
+                        Outcome::Failed(_) => Some("which Flux failed"),
+                        Outcome::Withheld(_) => Some("whose proof is not recorded"),
+                        Outcome::Ignored => Some("which Flux ignores"),
+                        Outcome::Unchecked => Some("which Flux did not check"),
+                    }
+                    .map(|why| (unit.functions[*callee].path.clone(), why)),
+                    Dep::Other(path) => Some((
+                        path.clone(),
+                        "which is no function of this unit warrant-lint knows",
+                    )),
+                };
+                if let Some((path, why)) = why {
+                    reasons.push(format!(
+                        "it calls `{path}`, {why}, and its proof rests on that one's"
+                    ));
+                }
+            }
+            if !reasons.is_empty() {
+                outcomes[index] = Outcome::Withheld(reasons);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut entries = Vec::new();
+    let mut withheld = Vec::new();
+    let mut ignored = Vec::new();
+    let mut unchecked = Vec::new();
+    for (function, outcome) in unit.functions.iter().zip(outcomes) {
+        match outcome {
+            Outcome::Entry(verdict) => entries.push(ProofEntry {
+                path: function.path.clone(),
+                verdict,
+                fingerprint: function.fingerprint,
+            }),
+            Outcome::Failed(_) => {}
+            Outcome::Withheld(reasons) => withheld.push(Withheld {
+                path: function.path.clone(),
+                reasons,
+            }),
+            Outcome::Ignored => ignored.push(function.path.clone()),
+            Outcome::Unchecked => unchecked.push(function.path.clone()),
+        }
+    }
+    entries.sort();
+    entries.dedup_by(|a, b| a.path == b.path);
+    ignored.sort();
+    ignored.dedup();
+    unchecked.sort();
+    unchecked.dedup();
+    notes.sort();
+    notes.dedup();
+    let mut header = header.clone();
+    if header.pointer_widths.is_empty() {
+        header.pointer_widths = widths;
+    }
+    Ok(Proven {
+        file: ProofsFile {
+            crate_name: unit.crate_name.clone(),
+            kind: unit.kind.clone(),
+            header,
+            entries,
+        },
+        failed,
+        withheld,
+        ignored,
+        unchecked,
+        notes,
+    })
+}
+
+/// What one run, `flux`, says of each function of `unit`.
+fn judge(unit: &LintUnit, flux: &FluxUnit) -> Result<Judged, ProveError> {
     let mut errors = flux.errors.clone();
     errors.sort();
     errors.dedup();
@@ -323,11 +672,9 @@ pub fn prove(
             .or_default() += 1;
     }
 
-    let mut entries = Vec::new();
-    let mut failed = Vec::new();
-    let mut unchecked = Vec::new();
-    let mut joined: BTreeSet<&str> = BTreeSet::new();
-    for function in &unit.functions {
+    let mut outcomes = Vec::with_capacity(unit.functions.len());
+    let mut joined: BTreeMap<&str, usize> = BTreeMap::new();
+    for (index, function) in unit.functions.iter().enumerate() {
         let by_place = function
             .at
             .as_ref()
@@ -354,62 +701,111 @@ pub fn prove(
             }
         };
         let Some(flux_path) = flux_path else {
-            unchecked.push(function.path.clone());
+            outcomes.push(Outcome::Unchecked);
             continue;
         };
-        joined.insert(flux_path);
+        joined.insert(flux_path, index);
+        let marks = Marks::of(&function.flux);
         let mine: Vec<FluxError> = errors
             .iter()
             .filter(|error| error.item.as_deref() == Some(flux_path))
             .cloned()
             .collect();
-        let verdict = if !mine.is_empty() {
-            failed.push(Failed {
-                path: function.path.clone(),
-                errors: mine,
-            });
-            continue;
+        let outcome = if !mine.is_empty() {
+            Outcome::Failed(mine)
         } else if checked.contains(flux_path) {
-            match flux
-                .signatures
-                .get(&function.key)
-                .map(|rty| signature_requires(rty))
-            {
-                Some(Some(false)) => Verdict::Verified,
-                Some(Some(true)) => Verdict::Requires,
-                Some(None) => {
-                    notes.push(format!(
-                        "Flux's signature of `{}` could not be read, so its proof is taken to \
-                         hold only under a `requires`",
-                        function.path
-                    ));
-                    Verdict::Requires
-                }
-                None => {
-                    notes.push(format!(
-                        "Flux dumped no signature of `{}`, so its proof is taken to hold only \
-                         under a `requires`",
-                        function.path
-                    ));
-                    Verdict::Requires
+            let mut reasons = marks.withheld();
+            let ignored = marks.ignored(flux.ignore_default);
+            if marks.trusted() || ignored {
+                reasons.push(format!(
+                    "the source has Flux {} it, and Flux checked it all the same, so warrant \
+                     can't tell what Flux did",
+                    if ignored { "ignore" } else { "trust" }
+                ));
+            }
+            if !reasons.is_empty() {
+                Outcome::Withheld(reasons)
+            } else {
+                let signature = match flux
+                    .signatures
+                    .get(&function.key)
+                    .map(|rty| signature_requires(rty))
+                {
+                    Some(Some(false)) => Verdict::Verified,
+                    Some(Some(true)) => Verdict::Requires,
+                    Some(None) => {
+                        notes.push(format!(
+                            "Flux's signature of `{}` could not be read, so its proof is taken \
+                             to hold only under a `requires`",
+                            function.path
+                        ));
+                        Verdict::Requires
+                    }
+                    None => {
+                        notes.push(format!(
+                            "Flux dumped no signature of `{}`, so its proof is taken to hold \
+                             only under a `requires`",
+                            function.path
+                        ));
+                        Verdict::Requires
+                    }
+                };
+                match (&marks.no_panic_if, signature) {
+                    (Some(place), Verdict::Verified) => {
+                        notes.push(format!(
+                            "`{}` is proven not to panic only where the `#[flux::no_panic_if]` \
+                             {place} holds, so its proof holds only under a `requires`",
+                            function.path
+                        ));
+                        Outcome::Entry(Verdict::Requires)
+                    }
+                    (_, verdict) => Outcome::Entry(verdict),
                 }
             }
-        } else if known.contains(flux_path) && flux.signatures.contains_key(&function.key) {
-            Verdict::Trusted
+        } else if !known.contains(flux_path) {
+            Outcome::Unchecked
+        } else if marks.ignored(flux.ignore_default) {
+            Outcome::Ignored
+        } else if marks.trusted()
+            && marks.unread.is_empty()
+            && flux.signatures.contains_key(&function.key)
+        {
+            Outcome::Entry(Verdict::Trusted)
         } else {
-            unchecked.push(function.path.clone());
+            Outcome::Unchecked
+        };
+        outcomes.push(outcome);
+    }
+
+    // What each function calls, by Flux's call graph.
+    let by_uid: BTreeMap<u64, &FluxNode> = flux.nodes.iter().map(|node| (node.uid, node)).collect();
+    let mut deps = vec![BTreeSet::new(); unit.functions.len()];
+    for node in &flux.nodes {
+        let Some(&index) = joined.get(node.path.as_str()) else {
             continue;
         };
-        entries.push(ProofEntry {
-            path: function.path.clone(),
-            verdict,
-            fingerprint: function.fingerprint,
-        });
+        for uid in &node.deps {
+            let Some(callee) = by_uid.get(uid) else {
+                deps[index].insert(Dep::Other(format!("(node {uid})")));
+                continue;
+            };
+            match joined.get(callee.path.as_str()) {
+                Some(&callee) => {
+                    deps[index].insert(Dep::Function(callee));
+                }
+                // A closure is checked with the function it is in.
+                None if callee.path.contains("{closure#") => {}
+                None => {
+                    deps[index].insert(Dep::Other(callee.path.clone()));
+                }
+            }
+        }
     }
+
     let strays: BTreeSet<&str> = errors
         .iter()
         .filter_map(|error| error.item.as_deref())
-        .filter(|item| !joined.contains(item))
+        .filter(|item| !joined.contains_key(item))
         .collect();
     for item in strays {
         notes.push(format!(
@@ -417,21 +813,9 @@ pub fn prove(
              knows; they fail none of its entries"
         ));
     }
-    entries.sort();
-    entries.dedup_by(|a, b| a.path == b.path);
-    unchecked.sort();
-    unchecked.dedup();
-    notes.sort();
-    notes.dedup();
-    Ok(Proven {
-        file: ProofsFile {
-            crate_name: unit.crate_name.clone(),
-            kind: unit.kind.clone(),
-            header: header.clone(),
-            entries,
-        },
-        failed,
-        unchecked,
+    Ok(Judged {
+        outcomes,
+        deps,
         notes,
     })
 }
@@ -618,7 +1002,7 @@ pub fn differences(committed: Option<&str>, proven: Option<&str>) -> Vec<String>
                 vec![
                     format!("verifier: {} {}", file.header.verifier, file.header.commit),
                     format!("settings: {}", file.header.settings_text()),
-                    format!("pointer width: {}", file.header.pointer_width),
+                    format!("pointer widths: {}", file.header.widths_text()),
                 ]
             };
             for (old, new) in header(&old).into_iter().zip(header(&new)) {
@@ -653,19 +1037,15 @@ pub fn differences(committed: Option<&str>, proven: Option<&str>) -> Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::facts::{DefHash, Function, Site};
+    use crate::facts::{DefHash, FluxRecord, Function, Site};
     use crate::proofs::Verifier;
 
     fn header() -> ProofsHeader {
         ProofsHeader {
             verifier: Verifier::Flux,
             commit: "94a22733fc198adc88b5f84855c2846dea4874d6".to_owned(),
-            settings: vec![
-                "check-overflow=strict".to_owned(),
-                "no-panic".to_owned(),
-                "std-extern-specs".to_owned(),
-            ],
-            pointer_width: 64,
+            settings: settings(),
+            pointer_widths: Vec::new(),
         }
     }
 
@@ -679,14 +1059,43 @@ mod tests {
             fingerprint: Digest(fp),
             at: if place.is_empty() { None } else { at(place) },
             key: key.to_owned(),
+            flux: Vec::new(),
         }
+    }
+
+    /// `function` with Flux attributes, `(depth, scope, text)`.
+    fn marked(mut function: LintFunction, attributes: &[(u32, &str, &str)]) -> LintFunction {
+        function.flux = attributes
+            .iter()
+            .map(|(depth, scope, text)| Attribute {
+                depth: *depth,
+                scope: (*scope).to_owned(),
+                text: (*text).to_owned(),
+            })
+            .collect();
+        function
     }
 
     fn node(path: &str, place: &str) -> FluxNode {
         FluxNode {
+            uid: 0,
             path: path.to_owned(),
             at: at(place),
+            deps: Vec::new(),
         }
+    }
+
+    /// Nodes numbered in order, with what each calls, by number.
+    fn graph(nodes: &[(&str, &str, &[u64])]) -> Vec<FluxNode> {
+        nodes
+            .iter()
+            .enumerate()
+            .map(|(uid, (path, place, deps))| FluxNode {
+                uid: uid as u64,
+                deps: deps.to_vec(),
+                ..node(path, place)
+            })
+            .collect()
     }
 
     const PLAIN: &str = "(\n    Generics,\n    fn(i64, i64) -> i64,\n)\n";
@@ -771,7 +1180,10 @@ mod tests {
             function("mul24", 1, "src/lib.rs:11:1", "mul24"),
             function("clamp24", 2, "src/lib.rs:18:1", "clamp24"),
             function("bad", 3, "src/lib.rs:30:1", "bad"),
-            function("isqrt", 4, "src/lib.rs:40:1", "isqrt"),
+            marked(
+                function("isqrt", 4, "src/lib.rs:40:1", "isqrt"),
+                &[(0, "fn", "trusted")],
+            ),
             function("ignored", 5, "src/lib.rs:50:1", "ignored"),
             function("Pair::first", 6, "src/lib.rs:60:5", "{impl#0}-first"),
             // A provided method: no node, joined by its path.
@@ -813,14 +1225,16 @@ mod tests {
                 ),
                 error(Some("CONST"), "assertion might fail"),
             ],
+            ignore_default: false,
         };
-        let proven = prove(&unit, &flux, &header()).unwrap();
+        let proven = prove(&unit, &[(64, flux)], &header()).unwrap();
         assert_eq!(
             proven.text().unwrap(),
-            "# warrant proofs v1: crate `fx` (lib). Written by cargo warrant prove; do not edit.\n\
+            "# warrant proofs v2: crate `fx` (lib). Written by cargo warrant prove; do not edit.\n\
              # verifier: flux 94a22733fc198adc88b5f84855c2846dea4874d6\n\
-             # settings: check-overflow=strict, no-panic, std-extern-specs\n\
-             # pointer width: 64\n\
+             # settings: allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, \
+             std-extern-specs\n\
+             # pointer widths: 64\n\
              Pair::first = verified, requires  # fp 0000000000000006\n\
              Unit::unit = verified, requires  # fp 0000000000000007\n\
              clamp24 = verified  # fp 0000000000000002\n\
@@ -865,8 +1279,9 @@ mod tests {
                 .map(|key| (key.to_owned(), PLAIN.to_owned()))
                 .collect(),
             errors: Vec::new(),
+            ignore_default: false,
         };
-        let proven = prove(&unit, &flux, &header()).unwrap();
+        let proven = prove(&unit, &[(64, flux)], &header()).unwrap();
         assert_eq!(proven.with(Verdict::Verified), ["a", "b"]);
         assert_eq!(proven.unchecked, ["c"]);
         assert_eq!(
@@ -888,7 +1303,7 @@ mod tests {
             checked: Some(["P::<u8>::f", "P::<u16>::f"].map(str::to_owned).to_vec()),
             ..FluxUnit::default()
         };
-        let proven = prove(&unit2, &flux, &header()).unwrap();
+        let proven = prove(&unit2, &[(64, flux)], &header()).unwrap();
         assert!(proven.file.entries.is_empty());
         assert_eq!(proven.text(), None);
     }
@@ -901,7 +1316,7 @@ mod tests {
             errors: vec![error(None, "cannot find value `x` in this scope")],
             ..FluxUnit::default()
         };
-        let error_text = prove(&unit, &unfinished, &header())
+        let error_text = prove(&unit, &[(64, unfinished.clone())], &header())
             .unwrap_err()
             .to_string();
         assert_eq!(
@@ -915,11 +1330,321 @@ mod tests {
             ..FluxUnit::default()
         };
         assert_eq!(
-            prove(&unit, &unattributed, &header()),
+            prove(&unit, &[(64, unattributed.clone())], &header()),
             Err(ProveError::Unattributed(vec![error(
                 None,
                 "invalid refinement annotation"
             )]))
+        );
+        // With several widths, the error says at which.
+        let fine = FluxUnit {
+            checked: Some(vec!["f".to_owned()]),
+            ..FluxUnit::default()
+        };
+        let error = prove(&unit, &[(32, unfinished), (64, fine)], &header()).unwrap_err();
+        assert!(error.is_unfinished());
+        assert_eq!(
+            error.to_string(),
+            "for 32-bit targets: Flux did not finish checking it (it wrote no timings)\n  \
+             cannot find value `x` in this scope (src/lib.rs:9:5)"
+        );
+    }
+
+    #[test]
+    fn attributes_that_weaken_or_skip_the_check() {
+        let unit = unit(vec![
+            marked(
+                function("weak", 1, "src/lib.rs:1:1", "weak"),
+                &[(0, "fn", "opts(check_overflow = \"none\")")],
+            ),
+            marked(
+                function("loose::mul", 2, "src/lib.rs:5:5", "loose-mul"),
+                &[(1, "mod loose", "opts(check_overflow = \"none\")")],
+            ),
+            // The nearest `opts` wins, key by key.
+            marked(
+                function("loose::halve", 3, "src/lib.rs:9:5", "loose-halve"),
+                &[
+                    (
+                        0,
+                        "fn",
+                        "opts(check_overflow = \"strict\", solver = \"z3\")",
+                    ),
+                    (1, "mod loose", "opts(check_overflow = \"none\")"),
+                ],
+            ),
+            marked(
+                function("skipped", 4, "src/lib.rs:13:1", "skipped"),
+                &[(0, "fn", "ignore")],
+            ),
+            marked(
+                function("sf", 5, "src/lib.rs:17:1", "sf"),
+                &[(0, "fn", "should_fail")],
+            ),
+            marked(
+                function("positive", 6, "src/lib.rs:21:1", "positive"),
+                &[(0, "fn", "no_panic_if(x > 0)")],
+            ),
+            // `trusted(no)` under a trusted module: checked.
+            marked(
+                function("t::checked", 7, "src/lib.rs:25:5", "t-checked"),
+                &[(0, "fn", "trusted(no)"), (1, "mod t", "trusted")],
+            ),
+            marked(
+                function("t::taken", 8, "src/lib.rs:29:5", "t-taken"),
+                &[(1, "mod t", "trusted"), (1, "mod t", "ignore(no)")],
+            ),
+            marked(
+                function("generated", 9, "src/lib.rs:33:1", "generated"),
+                &[(0, "fn", "(unread: the macro `make`)")],
+            ),
+            // Trusted, and Flux dumped no signature of it.
+            marked(
+                function("t::bare", 10, "src/lib.rs:37:5", "t-bare"),
+                &[(1, "mod t", "trusted")],
+            ),
+        ]);
+        let paths = [
+            ("weak", "src/lib.rs:1:1"),
+            ("loose::mul", "src/lib.rs:5:5"),
+            ("loose::halve", "src/lib.rs:9:5"),
+            ("skipped", "src/lib.rs:13:1"),
+            ("sf", "src/lib.rs:17:1"),
+            ("positive", "src/lib.rs:21:1"),
+            ("t::checked", "src/lib.rs:25:5"),
+            ("t::taken", "src/lib.rs:29:5"),
+            ("generated", "src/lib.rs:33:1"),
+            ("t::bare", "src/lib.rs:37:5"),
+        ];
+        let checked = [
+            "weak",
+            "loose::mul",
+            "loose::halve",
+            "sf",
+            "positive",
+            "t::checked",
+            "generated",
+        ];
+        let flux = FluxUnit {
+            checked: Some(checked.map(str::to_owned).to_vec()),
+            nodes: paths.iter().map(|(path, at)| node(path, at)).collect(),
+            signatures: paths
+                .iter()
+                .filter(|(path, _)| *path != "t::bare")
+                .map(|(path, _)| (path.replace("::", "-"), PLAIN.to_owned()))
+                .collect(),
+            errors: Vec::new(),
+            ignore_default: false,
+        };
+        let proven = prove(&unit, &[(64, flux.clone())], &header()).unwrap();
+        assert_eq!(
+            proven.summary("wrote it"),
+            "fx (lib): 3 verified (1 under their `requires`), 1 trusted, 0 failed, 4 not \
+             recorded, 1 ignored, 1 not checked; wrote it\n  \
+             verified: loose::halve, t::checked\n  \
+             verified, requires: positive\n  \
+             trusted: t::taken\n  \
+             not recorded: weak\n    \
+             `check_overflow = \"none\"` in `#[flux::opts]` on the function overrides the \
+             `check_overflow = \"strict\"` the proofs file's settings state\n  \
+             not recorded: loose::mul\n    \
+             `check_overflow = \"none\"` in `#[flux::opts]` on module `loose` overrides the \
+             `check_overflow = \"strict\"` the proofs file's settings state\n  \
+             not recorded: sf\n    \
+             it is marked `#[flux::should_fail]`, so Flux reports it only if it verifies\n  \
+             not recorded: generated\n    \
+             it comes from the macro `make`, which may give it Flux attributes warrant can't \
+             read\n  \
+             ignored by Flux: skipped\n  \
+             not checked by Flux: t::bare\n  \
+             note: `positive` is proven not to panic only where the `#[flux::no_panic_if]` on \
+             the function holds, so its proof holds only under a `requires`\n"
+        );
+        // Under `ignore.default = true`, a function with no `ignore` around
+        // it is ignored, trusted or not.
+        let ignoring = FluxUnit {
+            checked: Some(Vec::new()),
+            ignore_default: true,
+            ..flux
+        };
+        let proven = prove(&unit, &[(64, ignoring)], &header()).unwrap();
+        assert_eq!(
+            proven.ignored,
+            [
+                "generated",
+                "loose::halve",
+                "loose::mul",
+                "positive",
+                "sf",
+                "skipped",
+                "t::bare",
+                "t::checked",
+                "weak"
+            ]
+        );
+        assert_eq!(proven.with(Verdict::Trusted), ["t::taken"]);
+        assert!(proven.unchecked.is_empty());
+    }
+
+    #[test]
+    fn proofs_rest_on_their_callees() {
+        // `top` calls `mid`, which calls `weak` (not recorded); `other`
+        // calls `bad` (failed); `fine` calls `isqrt` (trusted) and a
+        // closure; `far` calls a function the lint has no entry for.
+        let unit = unit(vec![
+            function("top", 1, "src/lib.rs:1:1", "top"),
+            function("mid", 2, "src/lib.rs:2:1", "mid"),
+            marked(
+                function("weak", 3, "src/lib.rs:3:1", "weak"),
+                &[(0, "fn", "opts(check_overflow = \"lazy\")")],
+            ),
+            function("other", 4, "src/lib.rs:4:1", "other"),
+            function("bad", 5, "src/lib.rs:5:1", "bad"),
+            function("fine", 6, "src/lib.rs:6:1", "fine"),
+            marked(
+                function("isqrt", 7, "src/lib.rs:7:1", "isqrt"),
+                &[(0, "fn", "trusted")],
+            ),
+            function("far", 8, "src/lib.rs:9:1", "far"),
+        ]);
+        let flux = FluxUnit {
+            checked: Some(
+                ["top", "mid", "weak", "other", "bad", "fine", "far"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            ),
+            nodes: graph(&[
+                ("top", "src/lib.rs:1:1", &[1]),
+                ("mid", "src/lib.rs:2:1", &[2, 1]),
+                ("weak", "src/lib.rs:3:1", &[]),
+                ("other", "src/lib.rs:4:1", &[4]),
+                ("bad", "src/lib.rs:5:1", &[]),
+                ("fine", "src/lib.rs:6:1", &[6, 7]),
+                ("isqrt", "src/lib.rs:7:1", &[]),
+                ("fine::{closure#0}", "src/lib.rs:6:20", &[]),
+                ("far", "src/lib.rs:9:1", &[9]),
+                ("hidden", "src/lib.rs:10:1", &[]),
+            ]),
+            signatures: ["top", "mid", "weak", "other", "bad", "fine", "isqrt", "far"]
+                .into_iter()
+                .map(|key| (key.to_owned(), PLAIN.to_owned()))
+                .collect(),
+            errors: vec![error(Some("bad"), "assertion might fail")],
+            ignore_default: false,
+        };
+        let proven = prove(&unit, &[(64, flux)], &header()).unwrap();
+        assert_eq!(proven.with(Verdict::Verified), ["fine"]);
+        assert_eq!(proven.with(Verdict::Trusted), ["isqrt"]);
+        let withheld: Vec<(&str, &[String])> = proven
+            .withheld
+            .iter()
+            .map(|withheld| (withheld.path.as_str(), withheld.reasons.as_slice()))
+            .collect();
+        assert_eq!(
+            withheld,
+            [
+                (
+                    "top",
+                    &["it calls `mid`, whose proof is not recorded, and its proof rests on that \
+                       one's"
+                        .to_owned()][..]
+                ),
+                (
+                    "mid",
+                    &["it calls `weak`, whose proof is not recorded, and its proof rests on that \
+                       one's"
+                        .to_owned()][..]
+                ),
+                (
+                    "weak",
+                    &["`check_overflow = \"lazy\"` in `#[flux::opts]` on the function overrides \
+                       the `check_overflow = \"strict\"` the proofs file's settings state"
+                        .to_owned()][..]
+                ),
+                (
+                    "other",
+                    &["it calls `bad`, which Flux failed, and its proof rests on that one's"
+                        .to_owned()][..]
+                ),
+                (
+                    "far",
+                    &["it calls `hidden`, which is no function of this unit warrant-lint knows, \
+                       and its proof rests on that one's"
+                        .to_owned()][..]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn verdicts_that_hold_at_every_width() {
+        let unit = unit(vec![
+            function("both", 1, "src/lib.rs:1:1", "both"),
+            function("wide", 2, "src/lib.rs:2:1", "wide"),
+            function("narrow", 3, "src/lib.rs:3:1", "narrow"),
+            function("bad", 4, "src/lib.rs:4:1", "bad"),
+        ]);
+        let run = |signatures: &[(&str, &str)], errors: Vec<FluxError>| FluxUnit {
+            checked: Some(
+                ["both", "wide", "narrow", "bad"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            ),
+            nodes: graph(&[
+                ("both", "src/lib.rs:1:1", &[]),
+                ("wide", "src/lib.rs:2:1", &[]),
+                ("narrow", "src/lib.rs:3:1", &[]),
+                ("bad", "src/lib.rs:4:1", &[]),
+            ]),
+            signatures: signatures
+                .iter()
+                .map(|(key, dump)| ((*key).to_owned(), (*dump).to_owned()))
+                .collect(),
+            errors,
+            ignore_default: false,
+        };
+        let at32 = run(
+            &[
+                ("both", PLAIN),
+                ("wide", PLAIN),
+                ("narrow", REFINED),
+                ("bad", PLAIN),
+            ],
+            vec![
+                error(Some("wide"), "arithmetic operation may overflow"),
+                error(Some("bad"), "assertion might fail"),
+            ],
+        );
+        let at64 = run(
+            &[
+                ("both", PLAIN),
+                ("wide", PLAIN),
+                ("narrow", PLAIN),
+                ("bad", PLAIN),
+            ],
+            vec![
+                error(Some("bad"), "assertion might fail"),
+                error(Some("bad"), "a precondition cannot be proved"),
+            ],
+        );
+        let proven = prove(&unit, &[(32, at32), (64, at64)], &header()).unwrap();
+        assert_eq!(proven.file.header.pointer_widths, [32, 64]);
+        assert_eq!(
+            proven.summary("wrote it"),
+            "fx (lib): 2 verified (1 under their `requires`), 0 trusted, 2 failed; wrote it\n  \
+             verified: both\n  \
+             verified, requires: narrow\n  \
+             failed for 32-bit targets: wide\n    \
+             arithmetic operation may overflow (src/lib.rs:9:5)\n  \
+             failed: bad\n    \
+             assertion might fail (src/lib.rs:9:5)\n    \
+             (64-bit) a precondition cannot be proved (src/lib.rs:9:5)\n"
+        );
+        assert!(
+            proven
+                .text()
+                .unwrap()
+                .contains("# pointer widths: 32, 64\n")
         );
     }
 
@@ -947,11 +1672,35 @@ mod tests {
                 at: at("src/lib.rs:11:1"),
                 key: "mul24".to_owned(),
             }],
+            flux: vec![
+                FluxRecord {
+                    function: h(1),
+                    attribute: Attribute {
+                        depth: 1,
+                        scope: "crate".to_owned(),
+                        text: "opts(check_overflow = \"none\")".to_owned(),
+                    },
+                },
+                FluxRecord {
+                    function: h(1),
+                    attribute: Attribute {
+                        depth: 0,
+                        scope: "fn".to_owned(),
+                        text: "trusted".to_owned(),
+                    },
+                },
+            ],
             ..Facts::default()
         };
         assert_eq!(
             LintUnit::of(&facts).functions,
-            [function("mul24", 9, "src/lib.rs:11:1", "mul24")]
+            [marked(
+                function("mul24", 9, "src/lib.rs:11:1", "mul24"),
+                &[
+                    (0, "fn", "trusted"),
+                    (1, "crate", "opts(check_overflow = \"none\")")
+                ]
+            )]
         );
     }
 
@@ -959,9 +1708,9 @@ mod tests {
     fn differences_between_files() {
         let file = |entries: &str| {
             format!(
-                "# warrant proofs v1: crate `fx` (lib). Written by cargo warrant prove; do not \
+                "# warrant proofs v2: crate `fx` (lib). Written by cargo warrant prove; do not \
                  edit.\n# verifier: flux 94a22733fc198adc88b5f84855c2846dea4874d6\n# settings: \
-                 no-panic\n# pointer width: 64\n{entries}"
+                 no-panic\n# pointer widths: 64\n{entries}"
             )
         };
         let old = file("a = verified  # fp 0000000000000001\nb = trusted  # fp 0000000000000002\n");

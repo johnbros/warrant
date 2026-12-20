@@ -100,3 +100,69 @@ pub mod table {
 pub fn nth(v: &Vec<i64>, i: usize) -> i64 {
     if i < v.len() { v[i] } else { 0 }
 }
+
+/// `a + b`, with Flux's overflow checks off for it: Flux verifies it, and
+/// `prove` records no proof, since the proofs file says `check-overflow=strict`.
+#[warrant(effects(may_panic))]
+#[cfg_attr(flux, flux::opts(check_overflow = "none"))]
+pub fn add_unchecked(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+/// `a + b + b`: Flux verifies it, and its proof rests on `add_unchecked`'s,
+/// so `prove` records none.
+#[warrant(effects(may_panic))]
+pub fn add_twice(a: i32, b: i32) -> i32 {
+    add_unchecked(add_unchecked(a, b), b)
+}
+
+/// Kernels with Flux's overflow checks off for the whole module.
+pub mod loose {
+    #![cfg_attr(flux, flux::opts(check_overflow = "none"))]
+
+    use warrant_macros::warrant;
+
+    /// `a * b`, not checked for overflow: no proof.
+    #[warrant(effects(may_panic))]
+    pub fn mul(a: i32, b: i32) -> i32 {
+        a * b
+    }
+
+    /// Half of `x`, checked again: its own `opts` overrides the module's.
+    #[warrant(pure)]
+    #[cfg_attr(flux, flux::opts(check_overflow = "strict"))]
+    pub fn halve(x: i32) -> i32 {
+        x / 2
+    }
+}
+
+/// `x * 3`, which Flux does not check at all (nothing Flux checks may call
+/// it).
+#[warrant(effects(may_panic))]
+#[cfg_attr(flux, flux::ignore)]
+pub fn triple_ignored(x: i64) -> i64 {
+    x * 3
+}
+
+/// The index after `i`: `u32::MAX as usize + 1` overflows on 32-bit
+/// targets, not on 64-bit ones.
+#[warrant(effects(may_panic))]
+pub fn next_index(i: u32) -> usize {
+    i as usize + 1
+}
+
+/// `x`, which must be positive: proven not to panic only when it is.
+#[warrant(effects(may_panic))]
+#[cfg_attr(flux, flux::spec(fn(x: i64) -> i64))]
+#[cfg_attr(flux, flux::no_panic_if(x > 0))]
+pub fn positive(x: i64) -> i64 {
+    if x <= 0 { panic!("not positive") } else { x }
+}
+
+/// `a + b`, which Flux is told should fail: it reports it only if it
+/// verifies, so a failure looks like a pass.
+#[warrant(effects(may_panic))]
+#[cfg_attr(flux, flux::should_fail)]
+pub fn sum_should_fail(a: i64, b: i64) -> i64 {
+    a + b
+}

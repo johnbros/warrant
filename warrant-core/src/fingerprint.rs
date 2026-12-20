@@ -642,6 +642,120 @@ impl<'a> Lexed<'a> {
         let start = self.tokens.get(k).map_or(lo, |token| token.start.min(lo));
         self.src.get(start..hi).unwrap_or_default()
     }
+
+    /// The text of token `k`.
+    fn text(&self, k: usize) -> &'a str {
+        &self.src[self.tokens[k].clone()]
+    }
+
+    /// The index of the token that closes the bracket token `k` opens.
+    fn closing(&self, k: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        for j in k..self.tokens.len() {
+            match self.text(j) {
+                "[" | "(" | "{" => depth += 1,
+                "]" | ")" | "}" => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(j);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The index of the token that opens the bracket token `k` closes.
+    fn opening(&self, k: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        for j in (0..=k).rev() {
+            match self.text(j) {
+                "]" | ")" | "}" => depth += 1,
+                "[" | "(" | "{" => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(j);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The tokens inside the brackets `open..=close`.
+    fn inside(&self, open: usize, close: usize) -> Vec<&'a str> {
+        (open + 1..close).map(|j| self.text(j)).collect()
+    }
+
+    /// The outer attributes (`#[...]`) written right before `lo`, a byte
+    /// offset into the file, each as the tokens between its brackets, in
+    /// the order written: for `#[a] #[b(x)] fn f` with `lo` at `fn`, `a`
+    /// and `b ( x )`. The run ends at anything else, an inner attribute
+    /// included. What [`Lexed::item_text`] extends an item's text over.
+    pub fn outer_attributes(&self, lo: usize) -> Vec<Vec<&'a str>> {
+        let mut k = self.tokens.partition_point(|token| token.start < lo);
+        let mut found = Vec::new();
+        while k > 0 && self.text(k - 1) == "]" {
+            let Some(open) = self.opening(k - 1) else {
+                break;
+            };
+            if self.text(open) != "[" || open == 0 || self.text(open - 1) != "#" {
+                break;
+            }
+            found.push(self.inside(open, k - 1));
+            k = open - 1;
+        }
+        found.reverse();
+        found
+    }
+
+    /// The inner attributes (`#![...]`) that start at `pos`, a byte offset
+    /// into the file: from the first token at or after it (past a `{`
+    /// there, so `pos` may be a block's start), each as the tokens between
+    /// its brackets, in the order written.
+    pub fn inner_attributes_after(&self, pos: usize) -> Vec<Vec<&'a str>> {
+        let mut k = self.tokens.partition_point(|token| token.start < pos);
+        if k < self.tokens.len() && self.text(k) == "{" {
+            k += 1;
+        }
+        let mut found = Vec::new();
+        while k + 2 < self.tokens.len()
+            && self.text(k) == "#"
+            && self.text(k + 1) == "!"
+            && self.text(k + 2) == "["
+        {
+            let Some(close) = self.closing(k + 2) else {
+                break;
+            };
+            found.push(self.inside(k + 2, close));
+            k = close + 1;
+        }
+        found
+    }
+
+    /// The inner attributes (`#![...]`) of the block that ends right
+    /// before `hi`, a byte offset into the file (an item's end, its `}`),
+    /// each as the tokens between its brackets, in the order written; none
+    /// if the text before `hi` ends in no block.
+    pub fn block_inner_attributes(&self, hi: usize) -> Vec<Vec<&'a str>> {
+        let k = self.tokens.partition_point(|token| token.start < hi);
+        if k == 0 || self.text(k - 1) != "}" {
+            return Vec::new();
+        }
+        match self.opening(k - 1) {
+            Some(open) => self.inner_attributes_after(self.tokens[open].start),
+            None => Vec::new(),
+        }
+    }
+
+    /// The tokens of the text `lo..hi`, byte offsets into the file.
+    pub fn tokens_in(&self, lo: usize, hi: usize) -> Vec<&'a str> {
+        let start = self.tokens.partition_point(|token| token.start < lo);
+        let end = self.tokens.partition_point(|token| token.start < hi);
+        (start..end.max(start)).map(|k| self.text(k)).collect()
+    }
 }
 
 /// What an item is, as its `item` record says.

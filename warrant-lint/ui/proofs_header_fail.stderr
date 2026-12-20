@@ -1,0 +1,16 @@
+warning: warrant_lint: the proofs file `ui/proofs/proofs_header_fail.bin.proofs` is stale: the file was proven with flux 0123456789abcdef0123456789abcdef01234567, and `dylint.toml` pins 94a22733fc198adc88b5f84855c2846dea4874d6; the file states the settings `check-overflow=strict`, and `cargo warrant prove` uses `allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, std-extern-specs`; the file covers 64-bit targets, not 32-bit ones, which `pointer_widths = [32, 64]` lists; no proof in it is honoured; rerun `cargo warrant prove` under the verifier `dylint.toml` pins and commit the file
+
+error: `sum` is declared `pure` but may overflow `u32` in `+`, which has effect `may_panic`
+  --> $DIR/proofs_header_fail.rs:13:5
+   |
+LL |     a + b
+   |     ^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = note: the proof of `sum` by flux in `ui/proofs/proofs_header_fail.bin.proofs` is stale (the file was proven with flux 0123456789abcdef0123456789abcdef01234567, and `dylint.toml` pins 94a22733fc198adc88b5f84855c2846dea4874d6; the file states the settings `check-overflow=strict`, and `cargo warrant prove` uses `allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, std-extern-specs`; the file covers 64-bit targets, not 32-bit ones, which `pointer_widths = [32, 64]` lists), so the panics it discharged are charged again; rerun `cargo warrant prove` under the verifier `dylint.toml` pins and commit the file
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: aborting due to 1 previous error; 1 warning emitted
+
