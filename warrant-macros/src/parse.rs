@@ -5,11 +5,24 @@ use syn::meta::ParseNestedMeta;
 use syn::parse::Parser;
 use warrant_core::{ClaimError, Claims, ClaimsBuilder, Property};
 
+/// What the attribute's arguments say: the effects-level claims, if any
+/// are given, and the version constant of a `wire(version = PATH)` claim
+/// (M4a), if one is.
+pub(crate) struct Parsed {
+    /// The claims the marker records; `None` when the attribute has only a
+    /// wire claim, which writes no marker.
+    pub(crate) claims: Option<Claims>,
+    /// The path `wire(version = ...)` names.
+    pub(crate) wire: Option<syn::Path>,
+}
+
 /// Reads the attribute's arguments. The grammar's rules live in
 /// `warrant_core::ClaimsBuilder`, shared with the plain-text parser that reads
 /// claims tables; this function only walks the tokens and attaches each
-/// error to the token it is about.
-pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
+/// error to the token it is about. A `wire(version = PATH)` claim is read
+/// here and not by the grammar, since its path is Rust tokens rather than
+/// claim text (M4a).
+pub(crate) fn claims(args: TokenStream) -> syn::Result<Parsed> {
     if args.is_empty() {
         return Err(syn::Error::new(
             proc_macro2::Span::call_site(),
@@ -20,10 +33,52 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
     let mut builder = ClaimsBuilder::new();
     let mut pure = None;
     let mut deterministic = None;
+    let mut wire: Option<syn::Path> = None;
+    let mut effects_level = false;
 
     let parser = syn::meta::parser(|meta| {
         let ident = ident_of(&meta)?;
         let name = ident.to_string();
+
+        if name == "wire" {
+            if wire.is_some() {
+                return Err(meta.error(
+                    "`wire(...)` is given more than once: a root names one version constant",
+                ));
+            }
+            if meta.input.is_empty() || meta.input.peek(syn::Token![,]) {
+                return Err(meta.error(
+                    "write the version constant as `wire(version = PATH)`, e.g. \
+                     `wire(version = PROTOCOL_VERSION)`",
+                ));
+            }
+            let fork = meta.input.fork();
+            let content;
+            syn::parenthesized!(content in fork);
+            if content.is_empty() {
+                return Err(
+                    meta.error("`wire(...)` needs the version constant: `wire(version = PATH)`")
+                );
+            }
+            let mut version: Option<syn::Path> = None;
+            meta.parse_nested_meta(|inner| {
+                if !inner.path.is_ident("version") {
+                    return Err(
+                        inner.error("`wire(...)` takes one key, `version`: `wire(version = PATH)`")
+                    );
+                }
+                if version.is_some() {
+                    return Err(inner.error("`version` is given more than once"));
+                }
+                version = Some(inner.value()?.parse()?);
+                Ok(())
+            })?;
+            wire = Some(version.ok_or_else(|| {
+                meta.error("`wire(...)` needs the version constant: `wire(version = PATH)`")
+            })?);
+            return Ok(());
+        }
+        effects_level = true;
 
         if name == "effects" || name == "assert" {
             let fork = meta.input.fork();
@@ -63,15 +118,22 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Claims> {
     });
     parser.parse2(args)?;
 
+    if !effects_level {
+        return Ok(Parsed { claims: None, wire });
+    }
     // Every contradiction is about `pure` or `deterministic` (with effects,
     // or with an assertion either already implies); point at that word.
-    builder.finish().map_err(|error| {
+    let claims = builder.finish().map_err(|error| {
         let span = match error {
             ClaimError::PureWithEffects(_) | ClaimError::PureWithAssertion(_) => pure,
             ClaimError::DeterministicWithEffects(_)
             | ClaimError::DeterministicWithAssertedIdempotent => deterministic,
         };
         syn::Error::new(span.unwrap_or_else(proc_macro2::Span::call_site), error)
+    })?;
+    Ok(Parsed {
+        claims: Some(claims),
+        wire,
     })
 }
 
@@ -88,13 +150,69 @@ mod tests {
     use quote::quote;
 
     fn marker(args: TokenStream) -> String {
-        claims(args).expect("claims should parse").to_marker()
+        claims(args)
+            .expect("claims should parse")
+            .claims
+            .expect("effects-level claims")
+            .to_marker()
     }
 
     fn error(args: TokenStream) -> String {
-        claims(args)
-            .expect_err("claims should not parse")
-            .to_string()
+        match claims(args) {
+            Ok(_) => panic!("claims should not parse"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    fn wire(args: TokenStream) -> (Option<String>, String) {
+        let parsed = claims(args).expect("claims should parse");
+        let path = parsed.wire.expect("a wire claim");
+        (
+            parsed.claims.map(|claims| claims.to_marker()),
+            quote!(#path).to_string(),
+        )
+    }
+
+    #[test]
+    fn parses_wire_claims() {
+        // Alone: no marker.
+        assert_eq!(
+            wire(quote!(wire(version = PROTOCOL_VERSION))),
+            (None, "PROTOCOL_VERSION".to_owned())
+        );
+        assert_eq!(
+            wire(quote!(wire(version = crate::wire::PROTOCOL_VERSION,))),
+            (None, "crate :: wire :: PROTOCOL_VERSION".to_owned())
+        );
+        // With effects claims, in any order: their marker, unchanged.
+        assert_eq!(
+            wire(quote!(pure, deterministic, wire(version = V))),
+            (
+                Some("**Warrant:** `deterministic, pure` <!-- warrant/2 -->".to_owned()),
+                "V".to_owned()
+            )
+        );
+        assert_eq!(
+            wire(quote!(wire(version = V), effects(fs))),
+            (
+                Some("**Warrant:** `effects(fs)` <!-- warrant/2 -->".to_owned()),
+                "V".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn rejects_bad_wire_claims() {
+        assert!(error(quote!(wire(version = A), wire(version = B))).contains("more than once"));
+        assert!(error(quote!(wire)).contains("`wire(version = PATH)`"));
+        assert!(error(quote!(wire, pure)).contains("`wire(version = PATH)`"));
+        let message = error(quote!(wire()));
+        assert!(message.contains("needs the version constant"), "{message}");
+        assert!(error(quote!(wire(versoin = A))).contains("takes one key, `version`"));
+        assert!(error(quote!(wire(version = A, version = B))).contains("more than once"));
+        assert!(error(quote!(wire(version = 7))).contains("expected identifier"));
+        // The effects-level rules still apply beside it.
+        assert!(error(quote!(pure, effects(fs), wire(version = A))).contains("`pure` contradicts"));
     }
 
     #[test]

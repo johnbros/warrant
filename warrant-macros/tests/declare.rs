@@ -133,6 +133,65 @@ declared! {
     pub(crate) fn from_macro() -> u32 { 8 }
 }
 
+/// Wire claims (M4a): alone, beside other claims, on methods, from a macro,
+/// with inner attributes, and naming constants by any path to an item.
+mod wire {
+    use warrant_macros::warrant;
+
+    pub const PROTOCOL_VERSION: u16 = 3;
+
+    pub mod save {
+        pub const VERSION: u32 = 1;
+    }
+
+    pub struct Frame(pub u8);
+
+    impl Frame {
+        pub const VERSION: u8 = 2;
+
+        #[warrant(wire(version = PROTOCOL_VERSION))]
+        pub fn encode(&self, buf: &mut Vec<u8>) {
+            buf.push(self.0);
+        }
+
+        #[warrant(pure, wire(version = Frame::VERSION))]
+        pub const fn tag(&self) -> u8 {
+            self.0
+        }
+    }
+
+    pub trait Encode {
+        #[warrant(wire(version = save::VERSION))]
+        fn encode(&self) -> Vec<u8> {
+            Vec::new()
+        }
+    }
+
+    impl Encode for Frame {}
+
+    #[warrant(pure, deterministic, wire(version = crate::wire::PROTOCOL_VERSION))]
+    pub fn decode(bytes: &[u8]) -> Option<Frame> {
+        #![allow(clippy::get_first)]
+        bytes.get(0).map(|&b| Frame(b))
+    }
+
+    #[warrant(wire(version = self::save::VERSION), effects(network))]
+    pub async fn send(frame: Frame) -> u8 {
+        frame.0
+    }
+
+    macro_rules! codec {
+        ($vis:vis fn $name:ident() -> $ret:ty $body:block) => {
+            #[warrant(wire(version = PROTOCOL_VERSION))]
+            $vis fn $name() -> $ret $body
+        };
+    }
+
+    codec! {
+        pub fn header() -> u16 { PROTOCOL_VERSION }
+    }
+}
+
 #[test]
 fn annotated_items_behave_as_written() {
     assert_eq!(add(1, 2), 3);
@@ -149,6 +208,14 @@ fn annotated_items_behave_as_written() {
     assert_eq!(max_of([1, 9, 4]), 9);
     assert_eq!(paths::both(), 11);
     assert_eq!(from_macro(), 8);
+    let mut buf = Vec::new();
+    wire::Frame(4).encode(&mut buf);
+    assert_eq!(buf, [4]);
+    assert_eq!(wire::Frame(5).tag(), 5);
+    assert_eq!(wire::Encode::encode(&wire::Frame(1)), Vec::<u8>::new());
+    assert_eq!(wire::decode(&[6]).map(|frame| frame.0), Some(6));
+    assert_eq!(wire::header(), 3);
+    drop(wire::send(wire::Frame(7)));
     // No executor needed: the future is built, not run.
     drop(download());
 }

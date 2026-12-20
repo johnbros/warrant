@@ -1,0 +1,23 @@
+error: write the version constant as `wire(version = PATH)`, e.g. `wire(version = PROTOCOL_VERSION)`
+ --> tests/ui/wire_malformed.rs:5:11
+  |
+5 | #[warrant(wire)]
+  |           ^^^^
+
+error: `wire(...)` needs the version constant: `wire(version = PATH)`
+ --> tests/ui/wire_malformed.rs:8:11
+  |
+8 | #[warrant(wire())]
+  |           ^^^^
+
+error: `wire(...)` takes one key, `version`: `wire(version = PATH)`
+  --> tests/ui/wire_malformed.rs:11:16
+   |
+11 | #[warrant(wire(A))]
+   |                ^
+
+error: expected identifier
+  --> tests/ui/wire_malformed.rs:14:26
+   |
+14 | #[warrant(wire(version = 7))]
+   |                          ^

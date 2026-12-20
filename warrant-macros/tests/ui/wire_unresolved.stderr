@@ -1,0 +1,16 @@
+error[E0425]: cannot find value `PROTOCOL_VERSOIN` in this scope
+ --> tests/ui/wire_unresolved.rs:6:26
+  |
+6 | #[warrant(wire(version = PROTOCOL_VERSOIN))]
+  |                          ^^^^^^^^^^^^^^^^ not found in this scope
+  |
+note: similarly named constant `PROTOCOL_VERSION` defined here
+ --> tests/ui/wire_unresolved.rs:3:1
+  |
+3 | const PROTOCOL_VERSION: u16 = 3;
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: a constant with a similar name exists
+  |
+6 - #[warrant(wire(version = PROTOCOL_VERSOIN))]
+6 + #[warrant(wire(version = PROTOCOL_VERSION))]
+  |

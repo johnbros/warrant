@@ -8,11 +8,29 @@
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use warrant_core::Claims;
 
-/// Checks that the item is a function or method and carries no other claim.
-pub(crate) fn check(item: TokenStream) -> syn::Result<()> {
+/// The name of the item a `wire(version = PATH)` claim puts into the
+/// function's body (M4a): `const __WARRANT_WIRE: () = { let _ = PATH; };`,
+/// inside an anonymous constant ([`insert_wire`]).
+/// `warrant-lint` finds the root and its version constant through it, and
+/// leaves it out of fingerprints, as it is not in the source.
+pub(crate) const WIRE_ITEM: &str = "__WARRANT_WIRE";
+
+/// Checks that the item is a function or method and carries no other claim,
+/// and, for a wire claim (`wire`), that it has a body to put the
+/// [`WIRE_ITEM`] into.
+pub(crate) fn check(item: TokenStream, wire: bool) -> syn::Result<()> {
     let tokens = flatten(item);
     let (attrs, rest) = split_attrs(&tokens);
-    let errors = [is_fn(rest).err(), not_claimed(&attrs).err()];
+    let fn_error = is_fn(rest).err();
+    let body_error = (wire && fn_error.is_none())
+        .then(|| has_body(rest).err())
+        .flatten();
+    let errors = [
+        fn_error,
+        body_error,
+        not_claimed(&attrs).err(),
+        no_wire_item(rest).err(),
+    ];
     match errors.into_iter().flatten().reduce(|mut all, next| {
         all.combine(next);
         all
@@ -89,6 +107,107 @@ fn not_claimed(attrs: &[TokenStream]) -> syn::Result<()> {
     Ok(())
 }
 
+/// Rejects a function whose body already holds a [`WIRE_ITEM`]: an earlier
+/// `#[warrant]` on it had a wire claim. Such an attribute writes no marker
+/// when it has nothing else, so [`not_claimed`] can't see it.
+fn no_wire_item(rest: &[TokenTree]) -> syn::Result<()> {
+    let Some(TokenTree::Group(body)) = rest.last() else {
+        return Ok(());
+    };
+    if body.delimiter() != Delimiter::Brace {
+        return Ok(());
+    }
+    // In the body, or in a block at its top level (the anonymous
+    // constant [`insert_wire`] wraps it in).
+    let holds = |tokens: &[TokenTree]| {
+        tokens.windows(2).any(|pair| {
+            matches!(pair, [TokenTree::Ident(kw), TokenTree::Ident(name)]
+                if kw == "const" && name == WIRE_ITEM)
+        })
+    };
+    let tokens = flatten(body.stream());
+    let found = holds(&tokens)
+        || tokens.iter().any(|token| {
+            matches!(token, TokenTree::Group(group)
+                if group.delimiter() == Delimiter::Brace && holds(&flatten(group.stream())))
+        });
+    if found {
+        return Err(syn::Error::new(
+            Span::call_site(),
+            "this item already has a `#[warrant(...)]` claim; merge the two into one \
+             attribute, e.g. `#[warrant(pure, wire(version = PROTOCOL_VERSION))]`",
+        ));
+    }
+    Ok(())
+}
+
+/// Accepts a function with a body, the brace group its tokens end with. A
+/// function with none (a trait method's declaration, `fn f();`) has
+/// nowhere to put the [`WIRE_ITEM`], so it can't be a root.
+fn has_body(rest: &[TokenTree]) -> syn::Result<()> {
+    match rest.last() {
+        Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => Ok(()),
+        last => Err(syn::Error::new(
+            last.map_or_else(Span::call_site, TokenTree::span),
+            "a `wire(...)` claim goes on a function with a body, which writes or reads the \
+             encoding; this one has none",
+        )),
+    }
+}
+
+/// The function's tokens, `rest` (after its outer attributes), with
+/// `const _: () = { const __WARRANT_WIRE: () = { let _ = PATH; };
+/// __WARRANT_WIRE };` put first in its body, after the body's inner
+/// attributes (M4a). `rustc` then resolves and
+/// type-checks the path, so a typo is a compile error, and `warrant-lint`
+/// reads the path's resolution from the item. The caller has checked that
+/// the tokens end with a body ([`has_body`]).
+pub(crate) fn insert_wire(rest: TokenStream, path: &syn::Path) -> TokenStream {
+    let mut tokens = flatten(rest);
+    let Some(TokenTree::Group(body)) = tokens.pop() else {
+        unreachable!("checked: the function has a body");
+    };
+    let inner = flatten(body.stream());
+    let mut split = 0;
+    while let [
+        TokenTree::Punct(pound),
+        TokenTree::Punct(bang),
+        TokenTree::Group(group),
+        ..,
+    ] = &inner[split..]
+    {
+        if pound.as_char() != '#' || bang.as_char() != '!' {
+            break;
+        }
+        if group.delimiter() != Delimiter::Bracket {
+            break;
+        }
+        split += 3;
+    }
+    let name = proc_macro2::Ident::new(WIRE_ITEM, Span::call_site());
+    // Wrapped in an anonymous constant, which rustc counts as used, so the
+    // version constant is used too: one used only by claims would be
+    // `dead_code` otherwise.
+    let item = quote::quote! {
+        const _: () = {
+            const #name: () = {
+                let _ = #path;
+            };
+            #name
+        };
+    };
+    let stream: TokenStream = inner[..split]
+        .iter()
+        .cloned()
+        .chain(item)
+        .chain(inner[split..].iter().cloned())
+        .collect();
+    let mut new_body = proc_macro2::Group::new(Delimiter::Brace, stream);
+    new_body.set_span(body.span());
+    tokens.push(TokenTree::Group(new_body));
+    tokens.into_iter().collect()
+}
+
 /// Whether an attribute's contents are `doc = "<a Warrant marker>"`.
 fn is_marker(attr: TokenStream) -> bool {
     let tokens = flatten(attr);
@@ -149,7 +268,97 @@ mod tests {
     use quote::quote;
 
     fn accepts(item: TokenStream) -> bool {
-        check(item).is_ok()
+        check(item, false).is_ok()
+    }
+
+    #[test]
+    fn wire_claims_need_a_body() {
+        assert!(
+            check(
+                quote!(
+                    fn f() {}
+                ),
+                true
+            )
+            .is_ok()
+        );
+        assert!(
+            check(
+                quote!(
+                    fn f<const N: usize>() -> A<{ N }> {}
+                ),
+                true
+            )
+            .is_ok()
+        );
+        assert!(
+            check(
+                quote!(
+                    fn f();
+                ),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            check(
+                quote!(
+                    fn f<const N: usize>() -> A<{ N }>;
+                ),
+                true
+            )
+            .is_err()
+        );
+        // Only for a wire claim.
+        assert!(
+            check(
+                quote!(
+                    fn f();
+                ),
+                false
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_wire_item_goes_first_in_the_body() {
+        let path: syn::Path = syn::parse_quote!(crate::V);
+        let out = insert_wire(
+            quote!(
+                fn f() {
+                    #![allow(x)]
+                    1
+                }
+            ),
+            &path,
+        )
+        .to_string();
+        assert_eq!(
+            out,
+            quote!(
+                fn f() {
+                    #![allow(x)]
+                    const _: () = {
+                        const __WARRANT_WIRE: () = {
+                            let _ = crate::V;
+                        };
+                        __WARRANT_WIRE
+                    };
+                    1
+                }
+            )
+            .to_string()
+        );
+        // A second attribute sees it, whatever else it claims.
+        let claimed = insert_wire(
+            quote!(
+                fn f() {}
+            ),
+            &path,
+        );
+        assert!(check(claimed.clone(), false).is_err());
+        assert!(check(claimed, true).is_err());
     }
 
     #[test]

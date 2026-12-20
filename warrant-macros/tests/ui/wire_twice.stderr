@@ -1,0 +1,27 @@
+error: `wire(...)` is given more than once: a root names one version constant
+ --> tests/ui/wire_twice.rs:6:30
+  |
+6 | #[warrant(wire(version = A), wire(version = B))]
+  |                              ^^^^
+
+error: this item already has a `#[warrant(...)]` claim; merge the two into one attribute, e.g. `#[warrant(pure, wire(version = PROTOCOL_VERSION))]`
+  --> tests/ui/wire_twice.rs:11:1
+   |
+11 | #[warrant(wire(version = B))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `warrant` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: this item already has a `#[warrant(...)]` claim; merge the two into one attribute, e.g. `#[warrant(pure, wire(version = PROTOCOL_VERSION))]`
+  --> tests/ui/wire_twice.rs:15:1
+   |
+15 | #[warrant(pure)]
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `warrant` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: `version` is given more than once
+  --> tests/ui/wire_twice.rs:18:29
+   |
+18 | #[warrant(wire(version = A, version = B))]
+   |                             ^^^^^^^

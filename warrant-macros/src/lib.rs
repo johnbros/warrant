@@ -106,6 +106,20 @@ use quote::quote;
 ///   - `random`: draws from the OS's random source or a generator seeded
 ///     from it.
 ///
+/// - `wire(version = PATH)` (M4a, provisional): the function writes or
+///   reads an encoding whose bytes change only with the integer constant
+///   `PATH` (`PROTOCOL_VERSION`). Every function naming one constant is a
+///   root of its *wire group*; `cargo warrant wire` records the group's
+///   fingerprint, the digest of the code its roots reach, in a `.wire`
+///   file, and `cargo warrant check` fails when the fingerprint changes and
+///   the version does not. It combines with the claims above
+///   (`#[warrant(pure, wire(version = PROTOCOL_VERSION))]`); alone, it
+///   writes no marker, and the function is unclaimed at the effects level.
+///   The macro puts `const __WARRANT_WIRE: () = { let _ = PATH; };` first in
+///   the body, so `rustc` resolves the path where the function is; the path
+///   must name an item (not a generic parameter or `Self`), and the
+///   function needs a body.
+///
 /// `pure` cannot be combined with a non-empty `effects(...)`, nor
 /// `deterministic` with any effect but `may_panic`. The attribute goes on
 /// functions and methods only, at most once per item.
@@ -113,18 +127,29 @@ use quote::quote;
 pub fn warrant(args: TokenStream, item: TokenStream) -> TokenStream {
     let item = TokenStream2::from(item);
 
-    // The three checks are independent, so report every failure at once.
-    let mut errors: Vec<syn::Error> = item::check(item.clone()).err().into_iter().collect();
-    let claims = parse::claims(args.into());
+    // The checks are independent, so report every failure at once.
+    let parsed = parse::claims(args.into());
+    let wire = matches!(&parsed, Ok(parsed) if parsed.wire.is_some());
+    let mut errors: Vec<syn::Error> = item::check(item.clone(), wire).err().into_iter().collect();
 
-    match claims {
-        Ok(claims) if errors.is_empty() => {
-            let marker = claims.to_marker();
+    match parsed {
+        Ok(parsed) if errors.is_empty() => {
             let (attrs, rest) = split_attrs(item);
+            // A wire claim alone writes no marker (M4a).
+            let marker = parsed.claims.map(|claims| {
+                let marker = claims.to_marker();
+                quote! {
+                    #[doc = ""]
+                    #[doc = #marker]
+                }
+            });
+            let rest = match &parsed.wire {
+                Some(path) => item::insert_wire(rest, path),
+                None => rest,
+            };
             quote! {
                 #attrs
-                #[doc = ""]
-                #[doc = #marker]
+                #marker
                 #rest
             }
         }
