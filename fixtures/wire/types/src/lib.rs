@@ -1,5 +1,5 @@
-//! The protocol's and the save file's types, and the byte helpers both
-//! encoders in `codec` share.
+//! The protocol's, the save file's and the action log's types, and the
+//! byte helpers the encoders in `codec` share.
 
 use warrant_macros::warrant;
 
@@ -54,5 +54,55 @@ impl Sink for Vec<u8> {
     #[warrant(pure)]
     fn write(&mut self, bytes: &[u8]) {
         self.extend_from_slice(bytes);
+    }
+}
+
+/// An entry of the action log.
+pub struct Entry {
+    pub tick: u32,
+    pub action: u8,
+}
+
+/// A frame logged as an entry. `codec::encode_log` takes anything that
+/// converts to an [`Entry`], so this impl runs through std's blanket impl
+/// of `Into`.
+impl From<Frame> for Entry {
+    fn from(frame: Frame) -> Entry {
+        Entry {
+            tick: frame.id,
+            action: frame.tag,
+        }
+    }
+}
+
+/// An entry read back as a frame: `codec::decode_log` converts what it
+/// reads with `T::from`, a function named as a value.
+impl From<Entry> for Frame {
+    fn from(entry: Entry) -> Frame {
+        Frame {
+            tag: entry.action,
+            id: entry.tick,
+            len: 0,
+        }
+    }
+}
+
+/// Where the action log is written: it counts what it is given, through
+/// its own impl of `std::io::Write`, which `codec::encode_log` calls
+/// through its generic parameter.
+pub struct Log {
+    pub bytes: Vec<u8>,
+    pub written: usize,
+}
+
+impl std::io::Write for Log {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.bytes.extend_from_slice(buf);
+        self.written += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }

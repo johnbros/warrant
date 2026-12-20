@@ -9,10 +9,14 @@
 //!
 //! `bumps_on_a_copy` changes a temporary copy of the fixture, in a git
 //! repository, and runs `check`, `wire`, `wire --keep`, `diff` and `risk`
-//! on each change: the helper both groups share (`check` lists it under
+//! on each change: the helper two groups share (`check` lists it under
 //! each), a bump of one constant and `--keep` for the other, a constant
 //! lowered, a field reordered, a tag changed, and a comment, which moves
-//! nothing.
+//! nothing. Before those, the bodies of two impls of `std::io::Write` the
+//! action log's generic encoder reaches only through its generic parameter
+//! (#103): `types::Log`'s, which `codec` can see, and `relay::Conn`'s, in a
+//! crate that depends on `codec` and hands it to the encoder: `check` names
+//! each.
 //!
 //! Needs `cargo-dylint` and `dylint-link` on `PATH`, as `tests/shop.rs`
 //! does. Fingerprints are digests of source tokens and paths, so the
@@ -46,7 +50,8 @@ fn wire_files() {
     assert_eq!(
         (stdout(&output).as_str(), output.status.code()),
         (
-            "codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: added\n\
+            "codec.lib.wire: `codec::LOG_VERSION` = 1: added\n\
+             codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: added\n\
              codec.lib.wire: `codec::SAVE_VERSION` = 1: added\n",
             Some(0)
         ),
@@ -75,7 +80,8 @@ fn wire_files() {
     let output = warrant(&fixture, &["wire"]);
     assert_eq!(
         stdout(&output),
-        "codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: unchanged\n\
+        "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
+         codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: unchanged\n\
          codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n"
     );
 }
@@ -118,6 +124,56 @@ fn bumps_on_a_copy() {
     });
     assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
 
+    // A std trait's impl in `types`, which `codec::encode_log` reaches only
+    // through its generic parameter `W: std::io::Write` (#103): the impl is
+    // a member of the action log's group, so a change to its body moves
+    // that group, and no other.
+    let log_body = (
+        "        self.bytes.extend_from_slice(buf);\n        self.written",
+        "        self.bytes.extend(buf.iter().rev());\n        self.written",
+    );
+    edit(&types, |text| text.replace(log_body.0, log_body.1));
+    assert_eq!(
+        run(&["check"]),
+        (
+            format!(
+                "error: the code that encodes under `codec::LOG_VERSION` changed and it is still 1\n  \
+                 = note: changed: fn types::<Log as std::io::Write>::write\n  \
+                 = note: end added: core::<[_]>::iter\n  \
+                 = note: end added: core::iter::traits::collect::Extend::extend\n  \
+                 = note: end added: core::iter::traits::iterator::Iterator::rev\n{}\n\
+                 check failed: 1 error\n",
+                bump_help("codec::LOG_VERSION")
+            ),
+            Some(1)
+        )
+    );
+    edit(&types, |text| text.replace(log_body.1, log_body.0));
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    // `codec` can't see `relay`, which depends on it; `relay` records the
+    // impl it hands to `encode_log`, and the group follows that.
+    let relay = wire.join("relay/src/lib.rs");
+    let conn_body = (
+        "        self.sent.extend_from_slice(buf);\n",
+        "        self.sent.extend_from_slice(buf);\n        self.sent.push(0);\n",
+    );
+    edit(&relay, |text| text.replace(conn_body.0, conn_body.1));
+    assert_eq!(
+        run(&["check"]),
+        (
+            format!(
+                "error: the code that encodes under `codec::LOG_VERSION` changed and it is still 1\n  \
+                 = note: changed: fn relay::<Conn as std::io::Write>::write\n  \
+                 = note: end added: alloc::vec::Vec::push\n{}\n\
+                 check failed: 1 error\n",
+                bump_help("codec::LOG_VERSION")
+            ),
+            Some(1)
+        )
+    );
+    edit(&relay, |text| text.replace(conn_body.1, conn_body.0));
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+
     // The helper both groups share: each is listed, with what moved.
     edit(&types, |text| {
         text.replace("to_le_bytes()", "to_be_bytes()")
@@ -147,7 +203,8 @@ fn bumps_on_a_copy() {
         run(&["wire"]),
         (
             format!(
-                "codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: refused\n\
+                "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
+                 codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: refused\n\
                  codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n\n\
                  {protocol_moved}\n{save_moved}"
             ),
@@ -167,7 +224,8 @@ fn bumps_on_a_copy() {
         run(&["wire"]),
         (
             format!(
-                "codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: written, version 3 -> 4\n\
+                "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
+                 codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: written, version 3 -> 4\n\
                  codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n\n{save_moved}"
             ),
             Some(1)
@@ -177,7 +235,8 @@ fn bumps_on_a_copy() {
     assert_eq!(
         run(&["wire", "--keep", "codec::SAVE_VERSION"]),
         (
-            "codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: unchanged\n\
+            "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
+             codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: unchanged\n\
              codec.lib.wire: `codec::SAVE_VERSION` = 1: kept under 1: a person says the bytes \
              did not change (first recorded as fp 866afc0fa6b52fc9)\n"
                 .to_owned(),
@@ -205,21 +264,22 @@ wire codec.lib.wire
     assert_eq!((out.as_str(), code), (diff, Some(0)));
     let (_, code) = run_plain(&wire, &["diff", "--fail-on", "weakened", "HEAD"]);
     assert_eq!(code, Some(1));
-    // `risk`: the kept group is asserted.
+    // `risk`: the kept group is asserted; the action log's, with open
+    // ends, conditional.
     let (risk, code) = run_plain(&wire, &["risk"]);
     assert_eq!(code, Some(0));
     assert!(
         risk.contains(
-            "\nwire: 2 versions in 1 file: 1 proven, 1 asserted (kept); std is trusted by the \
-             pinned toolchain, and each dependency by its version\n"
+            "\nwire: 3 versions in 1 file: 1 proven, 1 conditional, 1 asserted (kept); std is \
+             trusted by the pinned toolchain, and each dependency by its version\n"
         ),
         "{risk}"
     );
     assert!(
-        risk.ends_with(
+        risk.contains(
             "\nwire, asserted: a person kept a changed fingerprint under the same version \
              (`cargo warrant wire --keep`), and nothing checked that the bytes did not change\n  \
-             codec (lib)\n    codec::SAVE_VERSION = 1\n      kept from fp 866afc0fa6b52fc9\n"
+             codec (lib)\n    codec::SAVE_VERSION = 1\n      kept from fp 866afc0fa6b52fc9\n\n"
         ),
         "{risk}"
     );
@@ -242,7 +302,8 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
         run(&["wire"]),
         (
             format!(
-                "codec.lib.wire: `codec::PROTOCOL_VERSION` = 2: refused\n\
+                "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
+                 codec.lib.wire: `codec::PROTOCOL_VERSION` = 2: refused\n\
                  codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n\n{lowered}"
             ),
             Some(1)
@@ -252,9 +313,10 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
         text.replace("PROTOCOL_VERSION: u16 = 2", "PROTOCOL_VERSION: u16 = 4")
     });
 
-    // A field reordered moves the type, in the group that reaches it only;
-    // a tag changed moves the constant; a retargeted `use` shows as one
-    // function removed and another added, in both groups.
+    // A field reordered moves the type, in the groups that reach it only
+    // (the action log's, through `types::Entry`'s `From<Frame>`); a tag
+    // changed moves the constant; a retargeted `use` shows as one function
+    // removed and another added, in both groups that call it.
     edit(&types, |text| {
         text.replace(
             "    pub id: u32,\n    pub len: u32,",
@@ -272,14 +334,17 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
         run(&["check"]),
         (
             format!(
-                "error: the code that encodes under `codec::PROTOCOL_VERSION` changed and it is \
+                "error: the code that encodes under `codec::LOG_VERSION` changed and it is \
+                 still 1\n  = note: changed: type types::Frame\n{}\n\
+                 error: the code that encodes under `codec::PROTOCOL_VERSION` changed and it is \
                  still 4\n  = note: changed: type types::Frame\n  \
                  = note: changed: const codec::TAG_FRAME\n  \
                  = note: added: fn types::be::put_u32\n  \
                  = note: removed: fn types::bytes::put_u32\n{}\n\
                  error: the code that encodes under `codec::SAVE_VERSION` changed and it is \
                  still 1\n  = note: added: fn types::be::put_u32\n  \
-                 = note: removed: fn types::bytes::put_u32\n{}\ncheck failed: 2 errors\n",
+                 = note: removed: fn types::bytes::put_u32\n{}\ncheck failed: 3 errors\n",
+                bump_help("codec::LOG_VERSION"),
                 bump_help("codec::PROTOCOL_VERSION"),
                 bump_help("codec::SAVE_VERSION")
             ),
@@ -292,7 +357,8 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
     assert!(
         String::from_utf8_lossy(&output.stderr).contains(
             "error: `--keep codec::NO_SUCH_VERSION` names no version constant a `wire(...)` \
-             claim names; they are: `codec::PROTOCOL_VERSION`, `codec::SAVE_VERSION`"
+             claim names; they are: `codec::LOG_VERSION`, `codec::PROTOCOL_VERSION`, \
+             `codec::SAVE_VERSION`"
         ),
         "{}",
         String::from_utf8_lossy(&output.stderr)
@@ -301,11 +367,13 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
     edit(&codec, |text| {
         text.replace("PROTOCOL_VERSION: u16 = 4", "PROTOCOL_VERSION: u16 = 5")
             .replace("SAVE_VERSION: u32 = 1", "SAVE_VERSION: u32 = 2")
+            .replace("LOG_VERSION: u8 = 1", "LOG_VERSION: u8 = 2")
     });
     assert_eq!(
         run(&["wire"]),
         (
-            "codec.lib.wire: `codec::PROTOCOL_VERSION` = 5: written, version 4 -> 5\n\
+            "codec.lib.wire: `codec::LOG_VERSION` = 2: written, version 1 -> 2\n\
+             codec.lib.wire: `codec::PROTOCOL_VERSION` = 5: written, version 4 -> 5\n\
              codec.lib.wire: `codec::SAVE_VERSION` = 2: written, version 1 -> 2\n"
                 .to_owned(),
             Some(0)
@@ -329,7 +397,7 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
     );
     let (risk, _) = run_plain(&wire, &["risk"]);
     assert!(
-        risk.contains("\nwire: 2 versions in 1 file: 1 proven, 1 conditional; "),
+        risk.contains("\nwire: 3 versions in 1 file: 1 proven, 2 conditional; "),
         "{risk}"
     );
     std::fs::remove_dir_all(&repo).unwrap();

@@ -1,9 +1,9 @@
-//! The protocol's and the save file's encoders and decoders, each with a
-//! `wire(version = ...)` claim naming the constant its bytes are versioned
-//! by.
+//! The protocol's, the save file's and the action log's encoders and
+//! decoders, each with a `wire(version = ...)` claim naming the constant its
+//! bytes are versioned by.
 
 use types::bytes::{get_u32, put_u32};
-use types::{Frame, Save, Sink};
+use types::{Entry, Frame, Save, Sink};
 use warrant_macros::warrant;
 
 /// The protocol's version: bump it whenever the bytes change.
@@ -11,6 +11,9 @@ pub const PROTOCOL_VERSION: u16 = 3;
 
 /// The save file's version.
 pub const SAVE_VERSION: u32 = 1;
+
+/// The action log's version.
+pub const LOG_VERSION: u8 = 1;
 
 /// The tag a frame starts with.
 const TAG_FRAME: u8 = 0xF0;
@@ -42,4 +45,30 @@ pub fn encode_save(save: &Save, sink: &mut dyn Sink) {
     le::put_u16(&mut body, save.score);
     sink.write(&body);
     sink.write(&adler2::adler32_slice(&body).to_le_bytes());
+}
+
+/// Generic over what it logs and where it writes it: its calls on `entry`
+/// and `out` resolve to no one function. The workspace's impls they can
+/// run are members: `types::Entry`'s `From<Frame>`, through std's blanket
+/// impl of `Into`, and the impls of `Write` of `types::Log` and of
+/// `relay::Conn`, which `relay` hands to it.
+#[warrant(wire(version = LOG_VERSION))]
+pub fn encode_log<E: Into<Entry>, W: std::io::Write>(entry: E, out: &mut W) -> std::io::Result<()> {
+    let entry = entry.into();
+    out.write_all(&entry.tick.to_le_bytes())?;
+    out.write_all(&[entry.action])
+}
+
+/// Logs a frame to the action log.
+pub fn log_frame(frame: Frame, log: &mut types::Log) -> std::io::Result<()> {
+    encode_log(frame, log)
+}
+
+/// Reads an entry back as whatever the caller converts it to: `T::from` is
+/// open, and reaches `types::Frame`'s `From<Entry>`.
+#[warrant(wire(version = LOG_VERSION))]
+pub fn decode_log<T: From<Entry>>(bytes: &[u8]) -> Option<T> {
+    let tick = get_u32(bytes, 0)?;
+    let action = *bytes.get(4)?;
+    Some(Entry { tick, action }).map(T::from)
 }

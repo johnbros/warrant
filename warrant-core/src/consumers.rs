@@ -268,6 +268,13 @@ impl Graph {
                 root.value
             ));
         }
+        for given in &unit.given {
+            lines.push(format!(
+                "given {} as {}",
+                name(&given.impl_fn),
+                given.trait_path
+            ));
+        }
         for follows in &unit.follows {
             let found = if follows.lints.is_empty() {
                 "keeps to its claims".to_owned()

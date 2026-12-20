@@ -21,16 +21,35 @@
 //! - *Calls*: the function or method called, and the impl method that runs
 //!   where instance resolution can say (as the effects check resolves it).
 //!   A trait method that resolves to no one function (`dyn Trait`, a
-//!   generic parameter) is an open end, and every impl of it in this crate
-//!   is reached; so is a call through a function value. A trait's
-//!   associated constant read through a type is resolved to the impl's the
-//!   same way.
+//!   generic parameter) is an open end; so is a call through a function
+//!   value. A trait's associated constant read through a type is resolved
+//!   to the impl's the same way. A function named as a value is resolved
+//!   as a call to it is (#103).
+//! - *Open ends reach impls*: at a trait of the workspace, every impl of
+//!   the method in this crate (the closure joins other crates' through
+//!   their `impl` records). At a trait outside it (std's `Write`, `From`,
+//!   `Iterator`; #103), every impl of the trait for a workspace type this
+//!   crate can see, its own and its workspace dependencies', whose trait
+//!   arguments may match (`From<Raw>` rules out `From<u8>`): the impl's
+//!   own method, or, where the trait's default body runs (std's code, not
+//!   seen), every method of the impl.
 //! - *Generic callees*: a call that passes a type of the workspace to
 //!   generic code reaches the trait impls the callee's bounds select for
 //!   it, followed through the bounds of the impls they select, all of their
 //!   methods (a generic callee is assumed to call any of them, as the
 //!   effects check assumes); and a conversion of one to `dyn Trait`
 //!   reaches its impl of the trait, which calls through the `dyn` may run.
+//!   Where the callee is outside the workspace (std's `Into::into`,
+//!   `io::copy`), a bound its arguments leave on a generic parameter of the
+//!   caller, or meet with a `dyn` value, runs code no one function names:
+//!   an open end at the trait, reaching the impls a trait method's open end
+//!   does, every method of each (#103); a function-trait bound so left is
+//!   a call through a function value. Where the callee is in the
+//!   workspace, its own body's open ends say that, and the impls of traits
+//!   outside the workspace the bounds select are *given* (facts v13): the
+//!   generic code they are handed to may be in a crate that can't see them,
+//!   so the closure follows them from an open end at the trait. A
+//!   conversion to `dyn` gives them too.
 //! - *Implicit dereferences* through `Deref` impls.
 //! - *Types of bodies*: every type of the workspace in a body's expressions
 //!   and patterns, so a type built or read without being named is reached.
@@ -57,7 +76,8 @@ use rustc_hir::def::{CtorOf, DefKind, Res};
 use rustc_hir::def_id::{CrateNum, DefId, LocalDefId};
 use rustc_hir::{Expr, ExprKind, HirId, Path, QPath};
 use rustc_lint::LateContext;
-use rustc_middle::traits::ImplSource;
+use rustc_middle::traits::{BuiltinImplSource, ImplSource};
+use rustc_middle::ty::fast_reject::DeepRejectCtxt;
 use rustc_middle::ty::print::with_no_visible_paths;
 use rustc_middle::ty::{self, GenericArgsRef, Ty, TyCtxt, TypeVisitableExt, Upcast};
 use rustc_span::{ExpnKind, MacroKind, Span};
@@ -92,6 +112,83 @@ pub struct Reach {
     /// The items `#[warrant(wire(...))]` inserted (M4a), which no
     /// fingerprint covers, found when first asked.
     wire_items: OnceCell<HashSet<LocalDefId>>,
+    /// For each trait outside the workspace an open end reached, its impls
+    /// for workspace types this crate can see, found when first asked.
+    impls: RefCell<HashMap<DefId, Vec<DefId>>>,
+    /// `(impl method, trait)`: the methods of impls of traits outside the
+    /// workspace, for workspace types, that a call hands to generic code of
+    /// the workspace or a conversion to `dyn` makes callable (#103).
+    given: RefCell<HashSet<(DefId, DefId)>>,
+    /// `(item, trait)`: the traits outside the workspace whose blanket
+    /// impls an item's open ends were followed into (see
+    /// [`Reach::forward`]).
+    forwarded: RefCell<HashSet<(LocalDefId, DefId)>>,
+}
+
+/// How [`Reach::select`] treats what it can't select an impl for.
+#[derive(Clone, Copy)]
+struct Selecting {
+    /// The callee is outside the workspace, so its code is not seen: a bound
+    /// left on a generic parameter of the caller, or met with a `dyn` value,
+    /// is an open end at its trait.
+    open: bool,
+    /// The selected impls of traits outside the workspace are given (see
+    /// [`Reach::given`]).
+    give: bool,
+}
+
+/// Whether `trait_id` is `FnPtr`, which only the compiler implements, and
+/// only for function pointers: what runs for a bound on it (comparing,
+/// hashing or printing the pointer) is no code of the workspace, nor are
+/// its supertraits' methods (`Clone`) for it. Other traits only the
+/// compiler implements (`Sized`, `Unsize`, `Destruct`) hold for types of
+/// the workspace, so they don't count.
+fn fn_ptr(tcx: TyCtxt<'_>, trait_id: DefId) -> bool {
+    tcx.is_lang_item(trait_id, rustc_attr_ir::LangItem::FnPtrTrait)
+}
+
+/// Whether `impl_id` is bounded on [`fn_ptr`], so that it applies to no
+/// type of the workspace (`impl<F: FnPtr> PartialEq for F`).
+fn builtin_only(tcx: TyCtxt<'_>, impl_id: DefId) -> bool {
+    let identity = ty::GenericArgs::identity_for_item(tcx, impl_id);
+    tcx.clauses_of(impl_id)
+        .instantiate(tcx, identity)
+        .clauses
+        .into_iter()
+        .any(|clause| {
+            clause
+                .skip_normalization()
+                .as_trait_clause()
+                .is_some_and(|predicate| fn_ptr(tcx, predicate.def_id()))
+        })
+}
+
+/// Whether `ty` mentions a generic parameter other than inside a closure,
+/// a coroutine or a function item, whose code is the caller's own body or
+/// a function it names.
+fn mentions_param(ty: Ty<'_>) -> bool {
+    let mut walk = ty.walk();
+    while let Some(arg) = walk.next() {
+        if let Some(ty) = arg.as_type() {
+            match ty.kind() {
+                ty::Param(_) => return true,
+                ty::Closure(..)
+                | ty::CoroutineClosure(..)
+                | ty::Coroutine(..)
+                | ty::CoroutineWitness(..)
+                | ty::FnDef(..) => walk.skip_current_subtree(),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// Whether `ty` mentions a `dyn` type.
+fn mentions_dyn(ty: Ty<'_>) -> bool {
+    ty.walk()
+        .filter_map(|arg| arg.as_type())
+        .any(|ty| matches!(ty.kind(), ty::Dynamic(..)))
 }
 
 /// The kind of item `def_id` is, if a fingerprint covers it.
@@ -284,31 +381,40 @@ impl Reach {
                 && tcx.def_kind(tcx.parent(def_id)) == DefKind::Trait
             {
                 let args = typeck.node_args(expr.hir_id);
-                self.trait_item(cx, owner, def_id, args, caller, span);
+                self.trait_item(cx, owner, def_id, args, caller, span, in_workspace);
             }
         }
         match call_of(cx, expr, caller) {
             Some(CallKind::Direct(call)) => {
-                self.reference(tcx, owner, call.def_id, span);
-                let (runs, args) = match self.resolve(cx, call.def_id, call.args, caller) {
-                    Resolved::Item(def_id, args) => {
-                        if def_id != call.def_id && (def_id.is_local() || in_workspace(def_id)) {
-                            self.reference(tcx, owner, def_id, span);
-                        }
-                        (def_id, args)
-                    }
-                    Resolved::Open => {
-                        self.open(tcx, owner, call.def_id);
-                        (call.def_id, call.args)
-                    }
-                    Resolved::Other => (call.def_id, call.args),
-                };
-                self.bounds(cx, owner, runs, args, caller, in_workspace);
+                self.call(
+                    cx,
+                    owner,
+                    call.def_id,
+                    call.args,
+                    caller,
+                    span,
+                    in_workspace,
+                );
             }
             Some(CallKind::Value(ty, _)) => {
                 self.add(owner, Target::Value(value_type(tcx, ty)));
             }
             None => {}
+        }
+        // A function named as a value (`map(T::from)`, `map(encode::<W>)`)
+        // runs where it is called, with these arguments: resolved as a call
+        // to it is. The callee of a call is the call's.
+        if let ExprKind::Path(ref qpath) = expr.kind
+            && let Res::Def(DefKind::Fn | DefKind::AssocFn, def_id) =
+                cx.qpath_res(qpath, expr.hir_id)
+            && !matches!(
+                tcx.parent_hir_node(expr.hir_id),
+                rustc_hir::Node::Expr(Expr { kind: ExprKind::Call(callee, _), .. })
+                    if callee.hir_id == expr.hir_id
+            )
+        {
+            let args = typeck.node_args(expr.hir_id);
+            self.call(cx, owner, def_id, args, caller, span, in_workspace);
         }
         self.coercion(cx, owner, expr, caller, in_workspace);
         for (source, method) in overloaded_derefs(cx, expr) {
@@ -319,6 +425,40 @@ impl Reach {
                 self.add(owner, Target::Def(def_id, EndKind::Expanded));
             }
         }
+    }
+
+    /// Notes a call from `owner` to `def_id` with `args` at `span`, in the
+    /// body of `caller`: the function, the impl method that runs or an open
+    /// end, and what the callee's bounds reach.
+    #[allow(clippy::too_many_arguments)]
+    fn call<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        owner: LocalDefId,
+        def_id: DefId,
+        args: GenericArgsRef<'tcx>,
+        caller: DefId,
+        span: Span,
+        in_workspace: &dyn Fn(DefId) -> bool,
+    ) {
+        let tcx = cx.tcx;
+        self.reference(tcx, owner, def_id, span);
+        let (runs, args, seen) = match self.resolve(cx, def_id, args, caller) {
+            Resolved::Item(runs, runs_args) => {
+                let ours = runs.is_local() || in_workspace(runs);
+                if runs != def_id && ours {
+                    self.reference(tcx, owner, runs, span);
+                }
+                (runs, runs_args, ours)
+            }
+            Resolved::Open => {
+                self.open(cx, owner, def_id, Some(args), caller, in_workspace);
+                // The open end says that unknown code runs here.
+                (def_id, args, true)
+            }
+            Resolved::Other => (def_id, args, def_id.is_local() || in_workspace(def_id)),
+        };
+        self.bounds(cx, owner, runs, args, caller, in_workspace, seen);
     }
 
     /// The function a call to `def_id` with `args` runs, in the body of
@@ -353,22 +493,185 @@ impl Reach {
         }
     }
 
-    /// Notes an open end at trait method (or constant) `def_id`, and the
-    /// impls of it in this crate, which the workspace knows can run.
-    fn open(&self, tcx: TyCtxt<'_>, owner: LocalDefId, def_id: DefId) {
+    /// Notes an open end at trait method (or constant) `def_id`, read with
+    /// `args` (its trait's arguments first) where known, and the impls the
+    /// workspace knows can run there. For a trait of the workspace, the
+    /// impls of it in this crate: the closure joins those of other crates
+    /// through their `impl` records. For a trait outside the workspace,
+    /// whose impls in other crates have no such records, those this crate
+    /// can see (see [`Reach::impls_of`]): the impl's own item, or, where
+    /// the trait's default body runs, every method of the impl, since that
+    /// body is not seen.
+    fn open<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        owner: LocalDefId,
+        def_id: DefId,
+        args: Option<GenericArgsRef<'tcx>>,
+        caller: DefId,
+        in_workspace: &dyn Fn(DefId) -> bool,
+    ) {
+        let tcx = cx.tcx;
         self.add(owner, Target::Def(def_id, EndKind::Open));
         let trait_id = tcx.parent(def_id);
-        if let Some(impls) = tcx.all_local_trait_impls(()).get(&trait_id) {
-            for impl_id in impls {
-                if let Some(&item) = tcx.impl_item_implementor_ids(*impl_id).get(&def_id) {
-                    self.add(owner, Target::Def(item, EndKind::Expanded));
+        if trait_id.is_local() || self.workspace_crate(trait_id, in_workspace) {
+            if let Some(impls) = tcx.all_local_trait_impls(()).get(&trait_id) {
+                for impl_id in impls {
+                    if let Some(&item) = tcx.impl_item_implementor_ids(*impl_id).get(&def_id) {
+                        self.add(owner, Target::Def(item, EndKind::Expanded));
+                    }
                 }
+            }
+            return;
+        }
+        let trait_args = args
+            .filter(|args| args.len() >= tcx.generics_of(trait_id).count())
+            .map(|args| ty::TraitRef::from_assoc(tcx, trait_id, args).args);
+        let method = matches!(tcx.def_kind(def_id), DefKind::AssocFn);
+        for impl_id in self.impls_of(tcx, trait_id, in_workspace) {
+            if trait_args.is_some_and(|args| !may_apply(tcx, impl_id, args)) {
+                continue;
+            }
+            match tcx.impl_item_implementor_ids(impl_id).get(&def_id) {
+                Some(&item) => self.add(owner, Target::Def(item, EndKind::Expanded)),
+                None if method => self.methods(tcx, owner, impl_id),
+                None => {}
+            }
+        }
+        self.forward(cx, owner, trait_id, trait_args, caller, in_workspace);
+    }
+
+    /// Notes an open end at trait `trait_ref`, a bound that code outside
+    /// the workspace was given with a type it does not know (#103), and
+    /// every method of each impl the workspace knows can run there. For a
+    /// trait of the workspace, an open end at each of its methods (see
+    /// [`Reach::open`]).
+    fn open_trait<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        owner: LocalDefId,
+        trait_ref: ty::TraitRef<'tcx>,
+        caller: DefId,
+        in_workspace: &dyn Fn(DefId) -> bool,
+    ) {
+        let tcx = cx.tcx;
+        let trait_id = trait_ref.def_id;
+        if trait_id.is_local() || self.workspace_crate(trait_id, in_workspace) {
+            for &item in tcx.associated_item_def_ids(trait_id) {
+                if tcx.def_kind(item) == DefKind::AssocFn {
+                    self.open(cx, owner, item, None, caller, in_workspace);
+                }
+            }
+            return;
+        }
+        self.add(owner, Target::Def(trait_id, EndKind::Open));
+        for impl_id in self.impls_of(tcx, trait_id, in_workspace) {
+            if may_apply(tcx, impl_id, trait_ref.args) {
+                self.methods(tcx, owner, impl_id);
+            }
+        }
+        self.forward(
+            cx,
+            owner,
+            trait_id,
+            Some(trait_ref.args),
+            caller,
+            in_workspace,
+        );
+    }
+
+    /// Follows the blanket impls of `trait_id`, a trait outside the
+    /// workspace, that may be what runs for it read with `args` (`Self`
+    /// first) where known: `impl<T, U: From<T>> Into<U> for T` runs `From`
+    /// impls of the workspace. Their bounds, on types not known here, are
+    /// open ends at their traits (see [`Reach::select`]). Once per item and
+    /// trait, which also ends a cycle of blanket impls.
+    fn forward<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        owner: LocalDefId,
+        trait_id: DefId,
+        args: Option<GenericArgsRef<'tcx>>,
+        caller: DefId,
+        in_workspace: &dyn Fn(DefId) -> bool,
+    ) {
+        let tcx = cx.tcx;
+        if !self.forwarded.borrow_mut().insert((owner, trait_id)) {
+            return;
+        }
+        for &impl_id in tcx.trait_impls_of(trait_id).blanket_impls() {
+            if args.is_some_and(|args| !may_apply(tcx, impl_id, args)) {
+                continue;
+            }
+            let Some(impl_ref) = tcx.impl_opt_trait_ref(impl_id) else {
+                continue;
+            };
+            // `impl<F: FnPtr> PartialEq for F` runs no code of the workspace.
+            if builtin_only(tcx, impl_id) {
+                continue;
+            }
+            // The impl's parameters the trait's arguments give (`U` is
+            // `Wide` for `Into<Wide>`); the others stay unknown.
+            let mut given: Vec<ty::GenericArg<'tcx>> =
+                ty::GenericArgs::identity_for_item(tcx, impl_id).to_vec();
+            if let Some(args) = args {
+                let impl_args = impl_ref.instantiate_identity().skip_norm_wip().args;
+                for (impl_arg, arg) in impl_args.iter().zip(args.iter()) {
+                    if let Some(ty) = impl_arg.as_type()
+                        && let ty::Param(param) = ty.kind()
+                        && let Some(slot) = given.get_mut(param.index as usize)
+                    {
+                        *slot = arg;
+                    }
+                }
+            }
+            let clauses = tcx
+                .clauses_of(impl_id)
+                .instantiate(tcx, tcx.mk_args(&given))
+                .clauses
+                .into_iter()
+                .map(|clause| clause.skip_normalization())
+                .collect();
+            let how = Selecting {
+                open: true,
+                give: false,
+            };
+            self.select(cx, owner, clauses, caller, in_workspace, how);
+        }
+    }
+
+    /// Notes every method of `impl_id` as reached.
+    fn methods(&self, tcx: TyCtxt<'_>, owner: LocalDefId, impl_id: DefId) {
+        for &item in tcx.associated_item_def_ids(impl_id) {
+            if tcx.def_kind(item) == DefKind::AssocFn {
+                self.add(owner, Target::Def(item, EndKind::Expanded));
             }
         }
     }
 
+    /// The impls of `trait_id`, a trait outside the workspace, for types of
+    /// the workspace that this crate can see: its own, and those of the
+    /// workspace crates it depends on. Looked up once per trait.
+    fn impls_of(
+        &self,
+        tcx: TyCtxt<'_>,
+        trait_id: DefId,
+        in_workspace: &dyn Fn(DefId) -> bool,
+    ) -> Vec<DefId> {
+        if let Some(impls) = self.impls.borrow().get(&trait_id) {
+            return impls.clone();
+        }
+        let impls: Vec<DefId> = tcx
+            .all_impls(trait_id)
+            .filter(|impl_id| impl_id.is_local() || self.workspace_crate(*impl_id, in_workspace))
+            .collect();
+        self.impls.borrow_mut().insert(trait_id, impls.clone());
+        impls
+    }
+
     /// Notes the impl item a trait's associated item `def_id` read with
     /// `args` (its trait's arguments first) is, or an open end.
+    #[allow(clippy::too_many_arguments)]
     fn trait_item<'tcx>(
         &self,
         cx: &LateContext<'tcx>,
@@ -377,6 +680,7 @@ impl Reach {
         args: GenericArgsRef<'tcx>,
         caller: DefId,
         span: Span,
+        in_workspace: &dyn Fn(DefId) -> bool,
     ) {
         let tcx = cx.tcx;
         let trait_id = tcx.parent(def_id);
@@ -400,15 +704,22 @@ impl Reach {
                     self.reference(tcx, owner, item, span);
                 }
             }
-            None => self.open(tcx, owner, def_id),
+            None => self.open(cx, owner, def_id, Some(args), caller, in_workspace),
         }
     }
 
     /// Notes the trait impls of workspace types that the bounds of
     /// `def_id`, called with `args`, select, followed through the bounds of
     /// the impls they select: a generic callee may call any of their
-    /// methods. Nothing is looked up unless `args` hold a type of the
-    /// workspace.
+    /// methods. `seen` says whether the callee's code is seen (it is in the
+    /// workspace, or the call is already an open end): where it is not, a
+    /// bound left on a generic parameter of the caller, or met with a `dyn`
+    /// value, is an open end at its trait. Where the callee is in the
+    /// workspace, the impls of traits outside it are given (see
+    /// [`Reach::given`]). Nothing is looked up unless `args` hold a type of
+    /// the workspace, or, for a callee not seen, a generic parameter or a
+    /// `dyn` type.
+    #[allow(clippy::too_many_arguments)]
     fn bounds<'tcx>(
         &self,
         cx: &LateContext<'tcx>,
@@ -417,14 +728,17 @@ impl Reach {
         args: GenericArgsRef<'tcx>,
         caller: DefId,
         in_workspace: &dyn Fn(DefId) -> bool,
+        seen: bool,
     ) {
         let tcx = cx.tcx;
-        let given = args
-            .iter()
-            .flat_map(|arg| arg.walk())
-            .filter_map(|arg| arg.as_type())
-            .any(|ty| self.holds_ours(ty, in_workspace));
-        if !given || args.len() != tcx.generics_of(def_id).count() {
+        let types = || {
+            args.iter()
+                .flat_map(|arg| arg.walk())
+                .filter_map(|arg| arg.as_type())
+        };
+        let ours = types().any(|ty| self.holds_ours(ty, in_workspace));
+        let unknown = !seen && types().any(|ty| mentions_param(ty) || mentions_dyn(ty));
+        if !(ours || unknown) || args.len() != tcx.generics_of(def_id).count() {
             return;
         }
         let clauses = tcx
@@ -434,7 +748,9 @@ impl Reach {
             .into_iter()
             .map(|clause| clause.skip_normalization())
             .collect();
-        self.select(cx, owner, clauses, caller, in_workspace);
+        let give = def_id.is_local() || in_workspace(def_id);
+        let how = Selecting { open: !seen, give };
+        self.select(cx, owner, clauses, caller, in_workspace, how);
     }
 
     /// Whether `ty` is a type of the workspace.
@@ -475,12 +791,20 @@ impl Reach {
             return;
         };
         let clause: ty::Clause<'tcx> = ty::Binder::dummy(trait_ref).upcast(tcx);
-        self.select(cx, owner, vec![clause], caller, in_workspace);
+        let how = Selecting {
+            open: false,
+            give: true,
+        };
+        self.select(cx, owner, vec![clause], caller, in_workspace, how);
     }
 
     /// Notes the impls of workspace types `clauses` select, and those the
     /// bounds of the impls they select in turn select, with their
-    /// supertraits: all of their methods.
+    /// supertraits: all of their methods. With `how.open`, a bound on a
+    /// generic parameter of the caller, or met by a `dyn` type, is an open
+    /// end (see [`Reach::open_trait`]); a function-trait bound so met, a
+    /// call through a function value. With `how.give`, the impls of traits
+    /// outside the workspace selected are given.
     fn select<'tcx>(
         &self,
         cx: &LateContext<'tcx>,
@@ -488,6 +812,7 @@ impl Reach {
         clauses: Vec<ty::Clause<'tcx>>,
         caller: DefId,
         in_workspace: &dyn Fn(DefId) -> bool,
+        how: Selecting,
     ) {
         /// How many impls deep to follow bounds, as the effects check does.
         const DEPTH: usize = 8;
@@ -498,14 +823,23 @@ impl Reach {
             clauses.into_iter().map(|clause| (clause, 0)).collect();
         let mut seen: Vec<ty::TraitRef<'tcx>> = Vec::new();
         while let Some((clause, depth)) = work.pop() {
+            // `F: FnPtr` runs no code of the workspace, nor does its
+            // supertrait `Clone` for it.
+            if clause
+                .as_trait_clause()
+                .is_some_and(|predicate| fn_ptr(tcx, predicate.def_id()))
+            {
+                continue;
+            }
             for clause in ty::elaborate::elaborate(tcx, [clause]) {
                 let Some(predicate) = clause.as_trait_clause() else {
                     continue;
                 };
                 let predicate = tcx.instantiate_bound_regions_with_erased(predicate);
                 let trait_id = predicate.def_id();
+                let fn_trait = tcx.is_fn_trait(trait_id);
                 if predicate.polarity != ty::ClausePolarity::Positive
-                    || tcx.is_fn_trait(trait_id)
+                    || (fn_trait && !how.open)
                     || tcx.trait_is_auto(trait_id)
                     || predicate.trait_ref.has_escaping_bound_vars()
                 {
@@ -518,7 +852,6 @@ impl Reach {
                     continue;
                 };
                 if trait_ref.references_error()
-                    || trait_ref.has_param()
                     || trait_ref.has_escaping_bound_vars()
                     || trait_ref.has_opaque_types()
                     || seen.contains(&trait_ref)
@@ -526,15 +859,44 @@ impl Reach {
                     continue;
                 }
                 seen.push(trait_ref);
-                let Ok(ImplSource::UserDefined(data)) =
-                    tcx.codegen_select_candidate(typing_env.as_query_input(trait_ref))
-                else {
+                // What runs for a bound on a generic parameter of the caller,
+                // or for a `dyn` value, is not known here.
+                let unknown = |object: bool| {
+                    if fn_trait {
+                        let self_ty = trait_ref.self_ty();
+                        if !matches!(
+                            self_ty.peel_refs().kind(),
+                            ty::Closure(..) | ty::CoroutineClosure(..) | ty::FnDef(..)
+                        ) {
+                            self.add(owner, Target::Value(value_type(tcx, self_ty)));
+                        }
+                    } else if object || has_methods(tcx, trait_id) {
+                        self.open_trait(cx, owner, trait_ref, caller, in_workspace);
+                    }
+                };
+                if trait_ref.has_param() {
+                    if how.open && trait_ref.args.types().any(mentions_param) {
+                        unknown(false);
+                    }
                     continue;
+                }
+                let data = match tcx.codegen_select_candidate(typing_env.as_query_input(trait_ref))
+                {
+                    Ok(ImplSource::UserDefined(data)) if !fn_trait => data,
+                    Ok(ImplSource::Builtin(BuiltinImplSource::Object(_), _)) if how.open => {
+                        unknown(true);
+                        continue;
+                    }
+                    _ => continue,
                 };
                 if ours(data.impl_def_id) {
+                    let given = how.give && !ours(trait_id);
                     for &item in tcx.associated_item_def_ids(data.impl_def_id) {
                         if tcx.def_kind(item) == DefKind::AssocFn {
                             self.add(owner, Target::Def(item, EndKind::Expanded));
+                            if given {
+                                self.given.borrow_mut().insert((item, trait_id));
+                            }
                         }
                     }
                 }
@@ -551,6 +913,28 @@ impl Reach {
         }
     }
 
+    /// The `given` records (facts v13, #103): each impl method of a trait
+    /// outside the workspace the crate hands to generic code, with the
+    /// trait by its crate and path.
+    pub fn given(&self, tcx: TyCtxt<'_>) -> Vec<warrant_core::facts::Given> {
+        let mut names: HashMap<DefId, (String, String)> = HashMap::new();
+        self.given
+            .take()
+            .into_iter()
+            .map(|(impl_fn, trait_id)| {
+                let (crate_name, trait_path) = names
+                    .entry(trait_id)
+                    .or_insert_with(|| end_name(tcx, trait_id))
+                    .clone();
+                warrant_core::facts::Given {
+                    impl_fn: crate::facts::hash(tcx, impl_fn),
+                    crate_name,
+                    trait_path,
+                }
+            })
+            .collect()
+    }
+
     /// Whether `def_id` is in a crate of the workspace other than this one,
     /// cached per crate.
     fn workspace_crate(&self, def_id: DefId, in_workspace: &dyn Fn(DefId) -> bool) -> bool {
@@ -560,6 +944,41 @@ impl Reach {
             .entry(def_id.krate)
             .or_insert_with(|| in_workspace(def_id))
     }
+}
+
+/// Whether trait `trait_id` has a method of its own (`Sized`, `Copy` and
+/// other markers have none: a bound on them runs no code, though a
+/// supertrait's, which [`ty::elaborate`] lists too, may).
+fn has_methods(tcx: TyCtxt<'_>, trait_id: DefId) -> bool {
+    tcx.associated_item_def_ids(trait_id)
+        .iter()
+        .any(|&item| tcx.def_kind(item) == DefKind::AssocFn)
+}
+
+/// Whether impl `impl_id` may be the one that runs for a trait read with
+/// `args` (`Self` first), where what `Self` is may not be known: a generic
+/// parameter (any impl), a `dyn` type, or a type holding a generic
+/// parameter (`Vec<T>`, whose impl calls `T`'s), which are not compared.
+/// The other arguments must be able to match the impl's (`From<Raw>` rules
+/// out an impl of `From<u8>`), parameters on either side matching
+/// anything.
+fn may_apply<'tcx>(tcx: TyCtxt<'tcx>, impl_id: DefId, args: GenericArgsRef<'tcx>) -> bool {
+    let Some(impl_ref) = tcx.impl_opt_trait_ref(impl_id) else {
+        return false;
+    };
+    let impl_args = impl_ref.instantiate_identity().skip_norm_wip().args;
+    if impl_args.len() != args.len() || args.is_empty() {
+        return true;
+    }
+    let self_ty = args.type_at(0);
+    let any_self = matches!(self_ty.kind(), ty::Param(_));
+    let from = if any_self || !(mentions_param(self_ty) || mentions_dyn(self_ty)) {
+        0
+    } else {
+        1
+    };
+    DeepRejectCtxt::relate_infer_infer(tcx)
+        .args_may_unify(tcx.mk_args(&args[from..]), tcx.mk_args(&impl_args[from..]))
 }
 
 /// A function value's type, as an open end names it: a function pointer's,

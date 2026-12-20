@@ -1,4 +1,40 @@
 # warrant wire v1: crate `codec` (lib). Written by cargo-warrant; do not edit.
+version codec::LOG_VERSION = 1, fp f4b6b489fd9a0d07
+  roots: codec::decode_log, codec::encode_log
+  fn codec::decode_log 9ffb8468ed4e8663
+  fn codec::encode_log a566e5d0e162473e
+  fn relay::<Conn as std::io::Write>::flush 2a001418e4b1801a
+  fn relay::<Conn as std::io::Write>::write e7361d659d041b30
+  fn types::<Entry as std::convert::From<Frame>>::from c0fe6ff696487001
+  fn types::<Frame as std::convert::From<Entry>>::from 8979711ce04fe5d5
+  fn types::<Log as std::io::Write>::flush 2a001418e4b1801a
+  fn types::<Log as std::io::Write>::write 45a759c3c2dc8a7f
+  fn types::bytes::get_u32 63589b4d4310a39b
+  type relay::Conn 04b7a455c5694bc6
+  type types::Entry 38605417a5510f77
+  type types::Frame abe2cba902b63bf6
+  type types::Log a1ec8e959e06382c
+  end alloc::vec::Vec
+  end alloc::vec::Vec::extend_from_slice
+  end core::<[_]>::get
+  end core::<[_]>::len
+  end core::<u32>::from_le_bytes
+  end core::<u32>::to_le_bytes
+  end core::<usize>::checked_add
+  end core::convert::From::from
+  end core::convert::Into::into
+  end core::convert::TryInto::try_into
+  end core::io::error::Result
+  end core::io::write::Write::write_all
+  end core::option::Option
+  end core::option::Option::map
+  end core::result::Result
+  end core::result::Result::ok
+  open core::convert::From: dynamic dispatch, or a generic parameter whose type is not known
+  open core::convert::From::from: dynamic dispatch, or a generic parameter whose type is not known
+  open core::convert::Into::into: dynamic dispatch, or a generic parameter whose type is not known
+  open core::io::write::Write::write_all: dynamic dispatch, or a generic parameter whose type is not known
+
 version codec::PROTOCOL_VERSION = 3, fp d75dece091ba7ee7
   roots: codec::decode_frame, codec::encode_frame
   fn codec::decode_frame fea19c7f284b2841

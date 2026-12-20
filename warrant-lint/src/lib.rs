@@ -808,6 +808,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             &follows,
             fingerprints,
             wire_roots,
+            self.reach.given(cx.tcx),
             self.workspace(),
             |impl_fn| {
                 self.governing(cx, impl_fn)

@@ -42,8 +42,10 @@
 //! [`Scope`] is the unit (M3c's crate scope): an item of another crate,
 //! workspace members included, is an end. [`Joined`] is Milestone 4's
 //! workspace scope (M4a): every unit's records joined by hash, so a member
-//! may be an item of any workspace crate, and an open end at a workspace
-//! trait method reaches the impls of it in every unit.
+//! may be an item of any workspace crate, an open end at a workspace
+//! trait method reaches the impls of it in every unit, and an open end at
+//! a trait outside the workspace reaches the impls of it that any unit
+//! hands to generic code (`given` records, #103).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -1156,7 +1158,10 @@ impl WideClosure {
 /// an end into a crate whose unit is joined stands for that edge, so it is
 /// not an end. An open end at a trait method of a joined crate reaches
 /// every impl of it the units' `impl` records name, whichever unit it is
-/// in.
+/// in. An open end at a trait outside the workspace, or at one of its
+/// methods, reaches every impl method of it the units' `given` records
+/// name (#103): the impls the workspace hands to generic code, which a
+/// unit's own records reach only where its crate can see them.
 #[derive(Clone, Debug, Default)]
 pub struct Joined<'a> {
     /// Each item, with its unit's crate.
@@ -1170,6 +1175,9 @@ pub struct Joined<'a> {
     /// Each item by crate and path, to find the trait method an open end
     /// names.
     by_path: BTreeMap<(&'a str, &'a str), DefHash>,
+    /// Each trait outside the workspace, by crate and path, to the impl
+    /// methods of it the units hand to generic code.
+    given: BTreeMap<(&'a str, &'a str), BTreeSet<DefHash>>,
     /// The crates whose units are joined.
     crates: BTreeSet<&'a str>,
 }
@@ -1204,8 +1212,30 @@ impl<'a> Joined<'a> {
                     .or_default()
                     .insert(relation.impl_fn);
             }
+            for given in &unit.given {
+                joined
+                    .given
+                    .entry((given.crate_name.as_str(), given.trait_path.as_str()))
+                    .or_default()
+                    .insert(given.impl_fn);
+            }
         }
         joined
+    }
+
+    /// The impl methods the units hand to generic code (`given` records)
+    /// that an open end at `(krate, path)`, a trait outside the workspace
+    /// or one of its methods, may run.
+    fn given(&self, krate: &'a str, path: &'a str) -> impl Iterator<Item = DefHash> + '_ {
+        let of_trait = path
+            .rsplit_once("::")
+            .and_then(|(trait_path, _)| self.given.get(&(krate, trait_path)));
+        self.given
+            .get(&(krate, path))
+            .into_iter()
+            .chain(of_trait)
+            .flatten()
+            .copied()
     }
 
     /// The crate and item of `hash`, if a joined unit has it.
@@ -1247,10 +1277,13 @@ impl<'a> Joined<'a> {
                 work.extend(next.iter().copied());
             }
             for end in self.ends.get(&hash).into_iter().flatten() {
-                if end.kind == EndKind::Open
-                    && let Some(trait_fn) = self.named(&end.crate_name, &end.path)
-                {
+                if end.kind != EndKind::Open {
+                    continue;
+                }
+                if let Some(trait_fn) = self.named(&end.crate_name, &end.path) {
                     work.extend(self.impls.get(&trait_fn).into_iter().flatten().copied());
+                } else if !self.crates.contains(end.crate_name.as_str()) {
+                    work.extend(self.given(&end.crate_name, &end.path));
                 }
             }
         }
@@ -1912,6 +1945,92 @@ mod tests {
         // Roots that reach each other count once, in any order.
         let both = joined.closure(&[h(11), h(1), h(1)], &excluded, &origins);
         assert_eq!(both, closure);
+    }
+
+    /// An open end at a trait outside the workspace (#103) reaches the
+    /// impls of it the units hand to generic code (`given` records), from
+    /// an open end at one of its methods or at the trait itself, and only
+    /// those of that trait.
+    #[test]
+    fn joined_closure_follows_given_impls() {
+        let types = Facts {
+            crate_name: "types".to_owned(),
+            kind: "lib".to_owned(),
+            items: vec![
+                item(
+                    10,
+                    "<Log as std::io::Write>::write",
+                    Kind::Fn,
+                    "fn write() {}",
+                ),
+                item(
+                    11,
+                    "<Log as std::io::Write>::flush",
+                    Kind::Fn,
+                    "fn flush() {}",
+                ),
+                item(
+                    12,
+                    "<Id as std::clone::Clone>::clone",
+                    Kind::Fn,
+                    "fn clone() {}",
+                ),
+            ],
+            given: vec![
+                crate::facts::Given {
+                    impl_fn: h(10),
+                    crate_name: "core".to_owned(),
+                    trait_path: "core::io::write::Write".to_owned(),
+                },
+                crate::facts::Given {
+                    impl_fn: h(11),
+                    crate_name: "core".to_owned(),
+                    trait_path: "core::io::write::Write".to_owned(),
+                },
+                crate::facts::Given {
+                    impl_fn: h(12),
+                    crate_name: "core".to_owned(),
+                    trait_path: "core::clone::Clone".to_owned(),
+                },
+            ],
+            ..Facts::default()
+        };
+        let codec = |open: &str| Facts {
+            crate_name: "codec".to_owned(),
+            kind: "lib".to_owned(),
+            items: vec![item(1, "encode", Kind::Fn, "fn encode() {}")],
+            ends: vec![end(1, "core", open, EndKind::Open)],
+            ..Facts::default()
+        };
+        let origins = Origins::default();
+        let excluded = BTreeSet::new();
+        for open in [
+            "core::io::write::Write::write_all",
+            "core::io::write::Write",
+        ] {
+            let units = vec![types.clone(), codec(open)];
+            let closure = Joined::new(&units).closure(&[h(1)], &excluded, &origins);
+            let members: Vec<&str> = closure
+                .members
+                .iter()
+                .map(|member| member.path.as_str())
+                .collect();
+            assert_eq!(
+                members,
+                [
+                    "encode",
+                    "<Log as std::io::Write>::flush",
+                    "<Log as std::io::Write>::write",
+                ],
+                "{open}"
+            );
+            assert!(closure.text().contains(&format!("open core {open}\n")));
+        }
+        // A written end at the trait method follows nothing.
+        let mut units = vec![types.clone(), codec("core::io::write::Write::write_all")];
+        units[1].ends[0].kind = EndKind::Written;
+        let closure = Joined::new(&units).closure(&[h(1)], &excluded, &origins);
+        assert_eq!(closure.members.len(), 1);
     }
 
     /// The same records in any order give the same fingerprint: nothing

@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v12: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v13: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -130,6 +130,16 @@
 //!   claims snapshot would print), and its value as rustc evaluates it, in
 //!   decimal. `cargo warrant wire` and `check` group the roots by constant
 //!   across the workspace (`crate::wire`).
+//! - `given <impl> <crate> <trait>` (v13, #103) for each method of an impl
+//!   of a trait outside the workspace (std's `Write`, `From`), for a type
+//!   of the workspace, that the unit hands to generic code: the impl is
+//!   selected by the bounds of a call into a function of the workspace,
+//!   its own or another crate's, or by a conversion to `dyn Trait`. The
+//!   trait is named by its crate and its path as rustc prints it without
+//!   re-exports (`core::io::write::Write`). The generic code may be in a
+//!   crate that does not depend on the impl's, and so can't see it: the
+//!   workspace scope's closure follows these from an open end at the
+//!   trait (`crate::fingerprint::Joined`).
 //! - `snapshot <line>`, once per line of the unit's rendered claims
 //!   snapshot, in order; none when the unit has no snapshot file.
 //!
@@ -161,8 +171,10 @@ use crate::{Claims, Marks};
 /// through generic code out of `call` into `reached`, and adds `fp` (M3c).
 /// `10` adds `site`, for `cargo warrant prove` (M3c). `11` adds `flux`, the
 /// Flux attributes `prove` reads (#102). `12` adds `wire`, the roots of wire
-/// claims and their version constants (M4a).
-pub const FACTS_VERSION: u32 = 12;
+/// claims and their version constants (M4a). `13` adds `given`, the impls of
+/// traits outside the workspace a unit hands to generic code (#103), and
+/// the open ends and impls generic code outside the workspace reaches.
+pub const FACTS_VERSION: u32 = 13;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -403,6 +415,19 @@ pub struct WireRoot {
     pub value: String,
 }
 
+/// A method of an impl of a trait outside the workspace, for a type of the
+/// workspace, that the unit hands to generic code (v13, #103).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Given {
+    /// The impl method, in this unit or another workspace crate's.
+    pub impl_fn: DefHash,
+    /// The trait's crate.
+    pub crate_name: String,
+    /// The trait's path as rustc prints it, with no re-exports
+    /// (`core::io::write::Write`).
+    pub trait_path: String,
+}
+
 /// What the lint knows about one compiled unit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -447,6 +472,9 @@ pub struct Facts {
     pub flux: Vec<FluxRecord>,
     /// The unit's wire roots and their version constants (v12).
     pub wire: Vec<WireRoot>,
+    /// The impls of traits outside the workspace the unit hands to generic
+    /// code (v13).
+    pub given: Vec<Given>,
     /// The unit's rendered claims snapshot, `None` if it has none (its file
     /// would be removed).
     pub snapshot: Option<String>,
@@ -670,6 +698,15 @@ impl Facts {
                 root.root, root.constant, root.crate_name, root.path, root.value
             )
         });
+        let mut given = self.given.clone();
+        given.sort();
+        given.dedup();
+        let given = given.into_iter().map(|given| {
+            format!(
+                "given\t{}\t{}\t{}",
+                given.impl_fn, given.crate_name, given.trait_path
+            )
+        });
         for record in records
             .into_iter()
             .chain(vouched)
@@ -681,6 +718,7 @@ impl Facts {
             .chain(sites)
             .chain(flux)
             .chain(wire)
+            .chain(given)
         {
             text.push_str(&record);
             text.push('\n');
@@ -831,6 +869,15 @@ impl Facts {
                         value: value.to_owned(),
                     })
                 }
+                ["given", impl_fn, crate_name, trait_path]
+                    if !crate_name.is_empty() && !trait_path.is_empty() =>
+                {
+                    facts.given.push(Given {
+                        impl_fn: hash(impl_fn)?,
+                        crate_name: crate_name.to_owned(),
+                        trait_path: trait_path.to_owned(),
+                    })
+                }
                 ["end", from, crate_name, path, kind]
                     if !crate_name.is_empty() && !path.is_empty() =>
                 {
@@ -898,7 +945,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v12: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v13: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -1124,6 +1171,18 @@ mod tests {
                     value: "-1".to_owned(),
                 },
             ],
+            given: vec![
+                Given {
+                    impl_fn: h(5),
+                    crate_name: "core".to_owned(),
+                    trait_path: "core::iter::traits::iterator::Iterator".to_owned(),
+                },
+                Given {
+                    impl_fn: h(4),
+                    crate_name: "core".to_owned(),
+                    trait_path: "core::clone::Clone".to_owned(),
+                },
+            ],
             snapshot: Some(
                 "# header\norders::Notifier::notify = effects(network)  # trait\n".into(),
             ),
@@ -1135,7 +1194,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v12: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v13: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -1163,6 +1222,8 @@ mod tests {
              flux\t00000000000000000000000000000002\t1\tmod pricing\topts(check_overflow = \"none\")\n\
              wire\t00000000000000000000000000000001\t0000000000000000000000000000000b\tids\tsave::VERSION\t-1\n\
              wire\t00000000000000000000000000000002\t0000000000000000000000000000000a\tstore\tPROTOCOL_VERSION\t7\n\
+             given\t00000000000000000000000000000004\tcore\tcore::clone::Clone\n\
+             given\t00000000000000000000000000000005\tcore\tcore::iter::traits::iterator::Iterator\n\
              snapshot\t# header\n\
              snapshot\torders::Notifier::notify = effects(network)  # trait\n"
         );
@@ -1185,6 +1246,9 @@ mod tests {
         let mut wire = sample().wire;
         wire.sort();
         assert_eq!(read.wire, wire);
+        let mut given = sample().given;
+        given.sort();
+        assert_eq!(read.given, given);
         let mut sites = sample().sites;
         sites.sort();
         assert_eq!(read.sites, sites);
@@ -1243,7 +1307,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v12: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v13: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -1289,7 +1353,7 @@ mod tests {
             Facts::parse("# warrant facts v9: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(9))
         );
-        let header = "# warrant facts v12: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v13: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -1337,6 +1401,9 @@ mod tests {
             "wire\t00000000000000000000000000000001\t00000000000000000000000000000002\tc\tV\t-0",
             "wire\t00000000000000000000000000000001\t00000000000000000000000000000002\tc\tV\tx",
             "wire\t00000000000000000000000000000001\t00000000000000000000000000000002\t\tV\t1",
+            "given\t00000000000000000000000000000001\tcore",
+            "given\t00000000000000000000000000000001\t\tcore::clone::Clone",
+            "given\tx\tcore\tcore::clone::Clone",
             "other",
         ] {
             assert_eq!(
@@ -1347,7 +1414,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v12"
+            "line 1: the facts are format v1, and this reader reads v13"
         );
     }
 }

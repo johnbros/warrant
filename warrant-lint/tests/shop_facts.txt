@@ -393,7 +393,7 @@ sim (lib)
   item fn <Pos as std::cmp::PartialOrd>::partial_cmp f45a2ed1a56f1b01, fp d648ff04b4acf0f0
   item fn <Pos as std::default::Default>::default 7301e1b9edbb62e8, fp 319d24f537367673
   item fn <Pos as std::fmt::Debug>::fmt 371d67cb50ad7070, fp 689a5206e36e4e90
-  item fn <Pos as std::hash::Hash>::hash d51e6cce8a1082ee, fp 23ef3be9018f21d2
+  item fn <Pos as std::hash::Hash>::hash d51e6cce8a1082ee, fp c5bf732839498405
   item fn <Score as std::fmt::Display>::fmt c8aaa0ce4fc27498, fp 75b5c2c26074557d
   item fn <Score as std::hash::Hash>::hash bbdce972f505d362, fp 06bf056bd702d90c
   item fn Rule::apply 9aff2aa45bbde2b9, fp b577868e514d6ab9
@@ -445,6 +445,7 @@ sim (lib)
   end <Pos as std::fmt::Debug>::fmt -> core::fmt::Result (core), expanded
   end <Pos as std::fmt::Debug>::fmt -> core::fmt::macros::Debug (core), written
   end <Pos as std::hash::Hash>::hash -> core::hash::Hash::hash (core), expanded
+  end <Pos as std::hash::Hash>::hash -> core::hash::Hasher (core), open
   end <Pos as std::hash::Hash>::hash -> core::hash::macros::Hash (core), written
   end <Score as std::fmt::Display>::fmt -> core::fmt::Arguments (core), expanded
   end <Score as std::fmt::Display>::fmt -> core::fmt::Arguments::new (core), expanded

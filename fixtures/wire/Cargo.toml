@@ -1,6 +1,6 @@
-# A two-crate workspace with a hand-written codec, for the version-bump
-# check (M4a): `warrant-lint/tests/wire.rs` runs `cargo warrant wire` and
-# `check` on it, and on temporary copies it changes.
+# A workspace with a hand-written codec over two crates, for the
+# version-bump check (M4a): `warrant-lint/tests/wire.rs` runs `cargo warrant
+# wire` and `check` on it, and on temporary copies it changes.
 #
 # `types` holds the protocol's and the save file's types and the byte
 # helpers both encoders share; `codec` holds the encoders and decoders, each
@@ -8,11 +8,14 @@
 # save encoder writes through `dyn types::Sink` (an open end), checksums
 # with `adler2`, a registry package (covered by its version), and writes a
 # field with `le`, a path dependency outside the workspace in `vendor/` (an
-# open end: no version identifies its code).
+# open end: no version identifies its code). The action log's encoder and
+# decoder are generic over a std trait (#103): the impls they can run are
+# members, `types`'s, and `relay`'s, a crate that depends on `codec` and
+# hands its writer to the encoder.
 
 [workspace]
 resolver = "3"
-members = ["types", "codec"]
+members = ["types", "codec", "relay"]
 exclude = ["vendor"]
 
 [workspace.package]
@@ -22,6 +25,7 @@ publish = false
 
 [workspace.dependencies]
 types = { path = "types" }
+codec = { path = "codec" }
 le = { path = "vendor/le" }
 adler2 = "=2.0.1"
 warrant-macros = { path = "../../warrant-macros" }
