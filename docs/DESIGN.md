@@ -45,7 +45,7 @@ Not every claim can be proven, so every claim records its warrant:
 - **Monitored:** checked at runtime in production.
 - **Asserted:** declared and trusted, with nothing backing it yet (unwarranted).
 
-For the effects level, *Milestone 3* below gives each claim item one of these, adds *conditional* (proven apart from what callers pass) and *silenced* (the check found something and the build passed anyway), leaves *tested* and *monitored* unbuilt, and reserves *proven by* an external verifier. For value claims at a trust boundary, *Milestone 4* below uses *tested* for a claim whose bounds a generated test probes at deserialization, and keeps *monitored* reserved.
+For the effects level, *Milestone 3* below gives each claim item one of these, adds *conditional* (proven apart from what callers pass) and *silenced* (the check found something and the build passed anyway), leaves *tested* and *monitored* unbuilt, and reserves *proven by* an external verifier. *Milestone 4* below uses *tested* for a codec's round-trip and canonical-form claims, which a test backs by running Warrant's check over the encoder and the decoder, and keeps *monitored* reserved.
 
 ## Trust boundaries
 - Use one contract language internally and at the API edge.
@@ -87,7 +87,7 @@ Related tools to study: Flux, Prusti, Creusot, Kani, Verus (Rust verification); 
 1. **Effects within one crate.** Declare effects; propagate them through the call graph; error when code reaches an effect it does not declare (so `pure` code reaches none), when `idempotent` code calls something that is not safe to retry, and when `deterministic` code calls something that is not `deterministic`.
 2. **Contract diff.** Compare contracts between two git revisions; report voided warrants and the consumers affected, by level.
 3. **Warrant metadata.** Record proven/tested/monitored/asserted per claim; report the unwarranted-claims risk map.
-4. **Edges.** Carry claims across serialization boundaries; check runtime validators at trust boundaries (*Milestone 4: edges* below: value claims of declared wire types, carried by the JSON Schema schemars writes, probed at deserialization, and diffed by direction).
+4. **Edges.** Carry claims across serialization boundaries, for any codec (*Milestone 4: edges* below): a change to what a codec writes or reads needs a version bump, proven by a fingerprint of the code that encodes and decodes (*Fingerprints*); round trip and canonical form as claims backed by tests; value claims of serde types, with their runtime validators checked at trust boundaries, in a later slice.
 5. **Propagation.** Let agents open consumer PRs automatically when a warrant is voided.
 
 ## Milestone 1 as built so far
@@ -652,7 +652,7 @@ Milestone 2 is closed: `cargo warrant diff`, its `--consumers` and `cargo warran
   - *Coverage* (an instrumented run showing a test reached the function) is not deterministic across toolchains and builds, and proves even less; rejected.
 
   What tests could back at the effects level is small. Every effects bound and every property that is checked is proven by the lint, and a test can't show the absence of an effect better than the lint does. Of the items that are not proven, a silenced one already has a finding against it, a `table` or configuration entry describes code a test of this project calls without seeing (a test can't show `sqlx::query` never touches the network), and a conditional one holds for checked callers already and a test of one caller says nothing about the unchecked others. What is left is the leaf assertions, `assert(idempotent)` and `assert(deterministic)`: 2 of the shop's 109 items. A test that calls `set_price` twice and compares the table is real evidence for them, but the attribute would show only that it calls `set_price`. **Recommendation: "tested" matters little at the effects level; do not build it in M3.** *Settled* (#62, 2026-12-19): the recommendation stands. Risk maps from real use bore it out: nearly every item proven, the rest configuration entries and conditional items, and no `assert(...)` item for a `tested` level to back. Keep the level reserved, and design the attribute (the first option, with the second's helpers if a use asks) together with the value and protocol levels, where tests are a main source of warrant (*Contract levels*: "proven or tested") and the lint proves little.
-- **"Monitored" is out of scope.** A monitored claim is checked at runtime, in production: its warrant is a fact about running systems and the data they see, which a deterministic tool reading source can't establish or reproduce, and which a committed snapshot can't record without becoming state that changes with traffic. Where runtime checks come from in this design is Milestone 4: validators generated at trust boundaries, where a proven claim becomes a checked one (*Trust boundaries*). Monitoring belongs with them, and the level stays reserved until then.
+- **"Monitored" is out of scope.** A monitored claim is checked at runtime, in production: its warrant is a fact about running systems and the data they see, which a deterministic tool reading source can't establish or reproduce, and which a committed snapshot can't record without becoming state that changes with traffic. Where runtime checks come from in this design is Milestone 4's later slice for serde types: validators checked at trust boundaries, where a proven claim becomes a checked one (*Trust boundaries*). Monitoring belongs with them, and the level stays reserved until then.
 - **Proven by a verifier: Flux, designed, not built** (M3c, with #47). #47 froze the precondition special cases and pointed `may_panic` at an existing verifier (Flux, Kani, Prusti): a call charged `may_panic` only for a precondition could be discharged by the verifier's proof. Such an item is proven, so not on the risk map, but its proof rests on the verifier as well as on the lint, so the header's trusted base would name the tool when any item uses it, and the line would carry a mark naming it, so that the diff shows a proof starting or ceasing to rest on it. #47's open questions were studied on 2026-12-19, by running Warrant and the candidates on five over-reported shapes:
   - *Which verifier: Flux.*
     - Its `no_panic` is a call-graph effect analysis like `may_panic`, and its refinement types discharge the value preconditions #47 sends elsewhere. On one crate it verified every function Warrant charged.
@@ -660,9 +660,9 @@ Milestone 2 is closed: `cargo warrant diff`, its `--consumers` and `cargo warran
     - Prusti assumes that std calls it has no spec for can't panic (`None.unwrap()` verifies), so it is unsound for this.
     - Verus needs code inside `verus!{}`. Creusot was not tried.
   - *How its result reaches the lint: a committed proofs file*, `warrant/<crate>.<lib|bin>.proofs`.
-    - Written by a `cargo warrant prove` that runs Flux with `no-panic` and strict overflow checks. One line per function: `path = verified[, requires]  # fp <fingerprint>`. The header names the Flux commit, its settings and the pointer width.
+    - Written by a `cargo warrant prove` that runs Flux with `no-panic` and strict overflow checks. One line per function: `path = verified[, requires]  # fp <fingerprint>`, the function's fingerprint (*Fingerprints*, below). The header names the Flux commit, its settings and the pointer width.
     - Flux's attributes compile to nothing under any other driver, so the lint can't read them. A Warrant-side `proven(flux)` claim would be one more assertion, so it was rejected.
-    - The lint honours an entry only while its fingerprint (the function's source and its local callees') matches.
+    - The lint honours an entry only while the function's fingerprint matches. The fingerprint is defined once, in *Fingerprints* below, and Milestone 4's version check shares it. It is the digest of the function's own tokens and of everything it reaches in its crate: its callees, and the types, constants and macros they use. Items of other workspace crates are ends there, covered by their own claims and proofs entries.
     - **Only `prove` needs Flux** (settled 2026-12-20, from the first user's constraints). Builds and `cargo warrant check` read the committed proofs files and never run Flux, so a project can check on machines where Flux doesn't run (Windows) and prove on Linux.
     - An entry whose fingerprint no longer matches makes the proofs file stale, and `check` fails on it, as it does on a stale snapshot. It never passes quietly.
     - `cargo warrant prove --check`, run where Flux is installed, reruns Flux and fails on a difference. That catches what fingerprints can't: a callee's spec that changed, or a new Flux that no longer verifies something.
@@ -696,110 +696,295 @@ Milestone 2 is closed: `cargo warrant diff`, its `--consumers` and `cargo warran
 - **M3b: settle "tested"** (done: #62 settled it as recommended, so M3b built nothing). A `question` issue with the options above and the recommendation; the outcome recorded here. If it is the recommendation, M3b builds nothing and closes. If it is yes: the attribute in `warrant-macros`, the lint's check in `--tests` builds, the tests file and its freshness in `check`, the `tested` level in `risk` and `diff` (asserted to tested is strengthened), with UI fixtures and a shop test.
 - **M3c: proofs from Flux**, with #47, designed above, triggered on 2026-12-20:
   - `warrant-core`: the proofs file, the `by(..)` mark (snapshot v9), and the `diff` and `risk` rules;
-  - the lint: a `[warrant_lint] verifier` key, fingerprints in facts, discharging charges in a proven body, the `requires` rule at calls, and fixtures with hand-written proofs files;
+  - the fingerprint, as *Fingerprints* defines it, in the crate scope: the lexer, the item digest, SHA-256 and the closure in `warrant-core::fingerprint`; the lint's item text, reach and ends in facts v8 (`item`, `uses`, `end`). Tested by digest fixtures in `warrant-core` for the spike's cases (F1, F7), and by a lint test that each change F1 lists moves a proofs entry's fingerprint or does not;
+  - the lint: a `[warrant_lint] verifier` key, discharging charges in a proven body, the `requires` rule at calls, and fixtures with hand-written proofs files;
   - `cargo-warrant`: `prove` and `prove --check`, and `check` failing on stale proofs files without Flux, with tests that replay recorded Flux output, so CI needs no Flux.
 
   Depends on M3a.
 - **Later, optional: `risk --consumers`** (reliance, unclaimed callers of conditional items, what rests on each entry), from facts and, for the last two, new records. Depends on M3a and M2b's run.
 
+## Fingerprints (design)
+
+Two records that Warrant commits are honoured only while the code they describe is unchanged: a proofs entry (M3c, *Proven by a verifier*, in *Milestone 3*) and an encoding's version (M4a, *Milestone 4*). Both ask the same question: has anything that could change what this code does changed since the record was written? This section defines one answer, the **fingerprint**, which both use; M3c builds it and M4a widens its scope. It was designed with M4's rework (2026-12-20), from a spike whose evidence (F1 to F7) closes the section. All of it is **provisional**.
+
+The fingerprint errs towards changing. A change that alters nothing (a local variable renamed) moves it, and the cost is a re-proof or a `--keep` (M4a). A change that alters behaviour must never leave it as it was: unknown is not safe.
+
+- **An item's digest is its own source text, as tokens.**
+  - *Items*: functions and methods, structs, enums, unions, type aliases and associated types, consts and statics, and `macro_rules!` macros. Closures and `async` blocks are part of the function that contains them.
+  - *Text*: the item's span on the pinned nightly (`hir_span_with_body`), extended backwards over the outer attributes in front of it by scanning tokens. On this nightly an item's span leaves out its attributes, and parsed attributes such as `#[repr(u8)]` have no span to ask for (F2). The backward scan gives the same text whether or not a later rustc's span includes them.
+  - *Tokens*: from a lexer in `warrant-core` that follows Rust's lexical grammar: nested block comments, raw strings, char literals told from lifetimes. It does not use `rustc_lexer`, so the digest never depends on the toolchain, and `cargo-warrant` and the tests compute it on stable.
+  - *Dropped*: whitespace; comments, doc comments included; `#[doc = ...]`; the `#[warrant(...)]` attribute; lint-level attributes (`allow`, `warn`, `deny`, `forbid`, `expect`); a comma just before `]` or `}`, or before `)` in a group with another top-level comma (rustfmt adds these when it splits a line, and `(T,)`, a one-tuple, keeps its comma).
+  - *Kept*: every other token as written, identifiers and literals included, and every other attribute (`#[repr]`, `#[cfg]`, derives, `#[serde(...)]`, `#[flux::...]`, `#[inline]`). So renaming a local moves the digest (F1). Telling a rename from a change of meaning is analysis this design does not do.
+  - *Digest*: SHA-256 of the tokens, one per line, written as 16 hex digits (64 bits). That is ample to detect changes, and the fingerprint is not a security boundary. `warrant-core` implements it and stays dependency-free.
+  - *Generated items*: an item a macro generates has the text of the invocation (`impl_codec!(Frame, 3)`, or the `#[derive(Encode)]` attribute), and the macro is reached (below). Code that `include!` brings in from a generated file (prost-build's output in `OUT_DIR`) is read as text from where rustc read it.
+  - *Rejected: rustc's own hashes.* An item's HIR `opt_hash` covers spans, so a comment added in one function changed it for every item of the file (F3). It changed for every item between two nightlies, and so did the `DefPathHash` (F4). The facts use `DefPathHash`, which is fine because facts are never committed.
+  - *Rejected: a structural walk of HIR or MIR.* Desugarings (`for`, `?`, `format_args!`, derives) change between nightlies: std's `derive(Debug)` output changed within six weeks (F5). A walk also sees only the crate being compiled.
+  - *Rejected: rustc's pretty-printed form* (`-Zunpretty`), whose output is not stable.
+- **Reach: what an item refers to.** For every item, the lint records:
+  - the functions it calls, resolved as the effects check resolves them: instance resolution to the impl, the impls reached through generic code, and the local helpers it follows (#66);
+  - every item a path in it names: types, consts, statics, aliases, functions used as values, and the enum of a variant;
+  - the types of its expressions, patterns and fields, as far as they are ADTs. A type the code builds or reads without naming it (`let frame = decode(bytes)?`) is still reached;
+  - the local `macro_rules!` macros whose expansion produced any of its code.
+
+  A `use` is not an item. What counts is where a name resolves. Changing `use le::put_u32` to `use be::put_u32` changes the reach, and so the fingerprint, though no token of the function changed (F1).
+  - *Ends*: what is reached outside the fingerprint's scope (below).
+    - An end written in the item's own tokens, or in a local macro, is recorded by crate and printed path (`core::num::<impl u32>::to_le_bytes`), and hashed. A `use` that points a name at another item of a dependency (`LittleEndian` changed to `BigEndian`) is a change.
+    - An end produced by a macro defined outside the scope, or by a desugaring, is listed but not hashed. Examples are std's derives, `format_args!` and `?`. Those expansions belong to std, and they changed between nightlies (F5).
+  - *Open ends*: calls the lint can't resolve to one function, through `dyn Trait`, a function pointer, or a generic parameter whose type is unknown where it is called.
+    - Each is recorded with its trait method, and every workspace impl of that method is reached, since those are the impls the workspace knows can run.
+    - The end stays open, because code outside the workspace can add impls.
+- **A root's fingerprint** is the digest of a canonical text: the sorted lines below, one per line, over the root and every item reached from it within the scope, transitively.
+  - `item <crate> <path> <kind> <digest>` for each member;
+  - `end <crate> <path>` for each written end;
+  - `open <path>` for each open end;
+  - `package <name> <version> <source>` for each package outside the workspace that a member reaches, through a written end or through one of the package's macros. The version and source come from `cargo metadata`: a registry version, or a git revision.
+    - A path dependency outside the workspace has nothing that identifies its code, so it is an open end.
+    - std, core and alloc have no package line. They change with the toolchain, which the project pins, and their documented byte encodings (`to_le_bytes`, `to_bits`) are part of the trusted base, as the built-in claims table is.
+  - *Scope.* M3c's scope is the crate.
+    - The lint computes the fingerprint while it checks, to honour a proofs entry.
+    - An item of another workspace crate is an end there: its own claims and proofs entry cover it, since the check is modular.
+  - M4a's scope is the workspace. An encoding is not modular: a helper in another crate that writes a byte is part of the bytes.
+    - So `cargo-warrant` joins every unit's facts, as `check` joins `exceeds` and `vouched` records.
+    - The lint can't do this itself. In a dependent crate it sees another crate's types in full (fields, their types with aliases resolved, discriminants), but another crate's functions only as their signature (F6).
+  - *Paths* are the snapshot's paths (`<wire::Dir as Clone>::clone`), whose stability committed files already rely on.
+- **Where it lives.**
+  - *Facts v8*:
+    - `item <hash> <path> <kind> <digest>` for every item of the unit;
+    - `uses <hash> <hash>` for each reference that is not already a `call` edge (types, consts, statics, macros, functions used as values);
+    - `end <hash> <crate> <path> <written|expanded|open>`.
+  - `cargo warrant facts` prints them.
+  - *Never in the claims snapshot.* A fingerprint changes with every edit of a member, and the snapshot records claims.
+  - *Committed only where a record is honoured*:
+    - in a proofs entry (`# fp <hex>`, M3c);
+    - in a wire file, with each member's own digest (M4a), so a reviewer sees which member moved.
+- **What it does not see**, each one reported and never assumed safe:
+  - a dependency's code beyond its version (a registry version and a git revision are immutable; a path dependency is an open end);
+  - std, beyond the pinned toolchain. It is part of the trusted base, which the risk map's header names when a proof or a wire claim rests on it;
+  - open ends;
+  - the build's configuration. `cfg` and features select the code that is fingerprinted, as they select what the snapshot records;
+  - behaviour that is not code, such as a table the program reads from a file at run time.
+- **Toolchain bumps.** The digest never involves rustc. Reach does, through name and instance resolution, which follow the language. Between nightly-2026-10-01 and nightly-2026-11-15 every digest, every member set and every hashed end stayed the same (F4). Only ends from std's derive expansions changed, which is why those are not hashed (F5).
+  - What can still move: std reorganising a path that a member names (the printed path of a written end). That moves only the fingerprints of the members that name it, and the bump's pull request shows the `end` lines change.
+  - The lint's own code still has to be ported at each bump (the spike's driver needed one rename between the two nightlies), but what it outputs does not change.
+
+**Evidence** (the spike, 2026-12-20). The spike was a throwaway rustc driver outside the repository, built on the pinned nightly-2026-10-01 (rustc 1.101.0-nightly) and again on nightly-2026-11-15 (rustc 1.102.0-nightly). It ran over 18 variants of one hand-written, little-endian codec: a frame enum, a struct, a `#[repr(u8)]` enum, a type alias, tag consts, a local `macro_rules!`, `le` and `be` helper modules picked by a `use`, and a `dyn` sink. For each item it computed the token digest above, the reach, and rustc's own hashes, and for each function the digest over its closure.
+
+- F1 [tested] *Changes that left every digest and closure unchanged*: whitespace; a one-line enum split over lines with the trailing comma rustfmt adds (once trailing commas were dropped; before, the comma moved the enum's digest); line and block comments; doc comments; `#[doc]` and `#[allow]` attributes; an unrelated function changed or added. *Changes that moved the closure of `encode_frame` or `decode_frame`*: field order; variant order; a discriminant; a const's value; an alias's type; a derive added; `#[inline]` added to a helper; a local renamed (in `decode_frame` only); the body of the local macro the encoder invokes; and a `use` pointed from `le::put_u32` to `be::put_u32`, which changed no member's tokens, only a member's path. The three derived `Clone` impls had the same digest, their text being the derive's `Clone`.
+- F2 [tested] On the pinned nightly, `hir_span_with_body` of a struct or function starts after its outer attributes (`pub struct Join`), and `Attribute::span()` panics on a parsed attribute (`can't get the span of an arbitrary parsed attribute: Parsed(Repr { .. })`). Scanning tokens backwards from the item's start found `#[derive(...)]` and `#[repr(u8)]`.
+- F3 [tested] rustc's `opt_hash` of each item's HIR owner changed for all 16 items written in the file (derived impls aside) when a comment was added inside one function, or a doc comment on another, and in every other variant.
+- F4 [tested] Across the two nightlies, all 452 item digests over the 18 files were identical. So were the 54 type structures read from rustc (fields with printed types, discriminants), every item's written ends, and the member sets of all 290 closures. rustc's `opt_hash` and the `DefPathHash` differed for all 452 items. The driver needed one change to build on the newer nightly: `rustc_driver::run_compiler` became `compiler_entrypoint`.
+- F5 [tested] The ends from macro expansions differed between the two nightlies in 18 of the 290 closures, all of them the derived `<Frame as Debug>::fmt`: std's `derive(Debug)` called a different `Formatter` helper for a one-field tuple variant.
+- F6 [tested] In a crate that depends on another, the driver read the other crate's struct fields with their types from metadata (`y: u32` for a field declared `y: Id`, the alias resolved). For the other crate's function, `def_span` gave only the signature (`pub fn put_u16(buf: &mut Vec<u8>, v: u16)`), and its body is not in metadata.
+- F7 [tested] The lexer on its own: `(u32,)` and `(u32)` digest differently; `f(a, b,)` and `f(a, b)` alike; `//` inside a string is kept; `"a  b"` and `"a b"` differ; raw strings with `#` and nested block comments; `'x'` is read as a char, `'a` as a lifetime. SHA-256 matched the standard `abc` test vector.
+
 ## Milestone 4: edges (design)
 
-Milestone 3's slices are built or settled: M3a is built (#61), M3b settled by #62 and built nothing, and M3c is designed and waits on Flux (#47). Milestone 4 carries claims across serialization boundaries and checks them where data from outside enters (*Trust boundaries*, above). This section is the design, written before any of it is built, from a study whose evidence closes the section, and kept as the spec as Milestones 2 and 3 are. All of it is **provisional**: each decision says why and what it rejects, and the plan at the end cuts it into slices that each ship and test on their own. The edges in view are the ones Rust workspaces using Warrant have: a client and a server exchanging serde-encoded messages over the network, save and config files written and read back, and simulations whose inputs must decode the same on every machine.
+Milestone 3's slices are built, settled or under way: M3a is built (#61), M3b was settled by #62 and built nothing, and M3c (proofs from Flux, #47) was triggered on 2026-12-20 and is built next. Milestone 4 carries claims across serialization boundaries (*Trust boundaries*, above). This section is the design, written before any of it is built, and kept as the spec as Milestones 2 and 3 are. All of it is **provisional**: each decision says why and what it rejects, and the plan at the end cuts it into slices that each ship and test on their own.
 
-- **What crosses first: the value claims of the data, with the shape they sit on, and whether deserialization checks each one.**
-  - *Why the data.* What goes wrong at these edges is data: a value outside what the code expects (*Example: resource contracts*: 54 bytes declaring a billion players), and a change to a message or file type that the other side, an old save or an old client, no longer reads. Warrant sees neither today: the snapshot lists functions, and a type's wire form is in no artifact at all. Shape travels with the value claims because a bound can only be compared on the field it bounds, and because nothing else in these workspaces records the wire shape either (OpenAPI keeps it, but these edges have no OpenAPI document).
-  - *Why not effects first.* Effects already have claims, proofs, a snapshot and a diff. What an edge adds is the link from a message to the code that handles it, which serde dispatch does not give (a `match` on a message enum has no function per variant), and which services defined by a trait already have: a claim on a service trait's method binds every impl (*Trait impls*). Carrying a handler's `idempotent` to its clients is later (*Later*, in the plan).
-  - *Why not provenance first.* "Validated vs raw" tracked through the code is flow analysis, which the design keeps out (#82; *Proven by a verifier*). Rust's own answer is provenance by type, a value that can only exist validated (`garde::Valid<T>`, a newtype whose only constructors check): the compiler proves it inside, and the edge is where the type is built. That is what this design checks first: whether building the type from outside data checks its claims. Provenance beyond that waits.
-  - *No new claim syntax.* The value claims are written where the ecosystem already writes them, in the validator's attributes (`#[garde(range(min = 1, max = 8))]`, validator's `#[validate(...)]`) or the schema generator's (`#[schemars(range(...))]`), and read from the schema the generator writes. `#[warrant(...)]` gains nothing: a second spelling of a bound would drift from the one the runtime check reads.
-- **The carrier is JSON Schema, as schemars writes it.** schemars reads serde's attributes (renames, defaults, tagging, `try_from`), garde's, validator's and its own, and writes JSON Schema 2020-12 with `minimum`, `maximum`, `minLength`, `maxLength` and `minItems` (E1, in *Evidence* below). Pairing with it, rather than reading attributes in the lint, is the point: serde's attribute semantics are large, and reading them again would be a second serde to keep in step. JSON Schema is also what other languages validate with, and the dialect OpenAPI 3.1 uses for its schemas.
-  - *Rejected: utoipa as the carrier.* utoipa ignores garde's attributes; a bound reaches its OpenAPI only through its own `#[schema(minimum, maximum)]` (E6), a second spelling. An OpenAPI document can take the schema files later.
-  - *Rejected: the lint reads the attributes.* It can see derive helper attributes (E11), but only in the crate that defines the type; each crate's grammar (garde, validator, nutype, schemars) would need a reader of its own; and the attributes say what a validator would check, not whether anything runs it (E2: a garde-annotated type with a plain derive accepts any value).
-  - *Rejected for now: serde-reflection.* It records serde's data model exactly, field order and variant index included, which positional formats need (*Positional formats*, below), but carries no value claims. An open question.
-- **An edge is a type the project declares, with a direction; the trust boundary is its `Deserialize` impl.**
-  - *Declared in the edge test.* The project names each root type (a message enum, a save file's struct) and its direction in a test in the crate that owns it (*The helper*, below), where a renamed type fails to compile instead of leaving a stale key. The files the test writes are the reviewed list of where outside data enters: one pair per edge, added, removed or changed in the diff as a crate's claims file is.
-  - *Directions.* `input`: this program reads what others produce (a server's requests, a config file). `output`: others read what this program produces (a server's replies). `both`: the same type is produced and read across versions (a save file read back by later versions, a message type shared by a client and a server that are deployed apart). The direction decides variance (*The diff*, below), as a trait method declaration's two roles do in *Milestone 2*.
-  - *The boundary is the type's `Deserialize` impl.* Every format reaches the type through it (`serde_json`, `bincode`, `postcard` and `toml` all call `T::deserialize`), so a check there is modular: no call sites, no flow, nothing per format. A value of the type that came from outside went through it; a value built in code did not, which is why the claim is "checked at deserialization" and not "holds for every value" (*Output edges*, below).
-  - *Rejected: every `Deserialize` impl.* Most types derive it for convenience (caches, test data), and the boundary is a decision that data is untrusted, which is the project's. *Rejected: an attribute on the type.* It needs the macro on types and a `warrant-macros` dependency in crates of wire types, which often have none; the test needs neither, and is where the probes run anyway. *Rejected as a check: tracking from I/O effects.* Functions with `network` or `fs` mark where bytes enter, but decoding is usually a separate `pure` function, and joining the two is flow analysis. Kept as a later *suggestion*: the lint already sees the `Deserialize` impls that a function with claims reaches through a `T: Deserialize` bound (rule 4 of *Trait impls*; E12, with the two gaps in *The lint*, below), so the facts could list the types deserialized there, for a reviewer to declare or not.
-- **Validators: checked, not generated.** The runtime check comes from the crates built for it: garde or validator behind serde's `try_from` (a raw type carries the attributes, and its `TryFrom` calls `validate`), nutype, or a hand-written "parse, don't validate" newtype whose `TryFrom` checks. Warrant checks that crossing the boundary runs a check that matches the schema, by **probing**. From the schema it builds an instance every keyword accepts, then, one location and one keyword at a time, a value just outside the bound and one on it, and asks the type's own `Deserialize` (through `serde_json::from_value`) whether it accepts each. Rejected outside and accepted on the bound: *probed*. Accepted outside: the schema states a check that deserialization does not make. Rejected on the bound: deserialization checks a bound the schema does not state, so producers that follow the schema are refused. A spike's four cases came out as expected (E14).
-  - *Why probing.* It works the same for every validator, hand-written ones included, so no crate gets a reader of its own. It observes what deserialization does rather than what attributes declare, and the two differ in both directions (E2, E4, E5). And it is deterministic: the instances come from the schema alone, in a fixed order.
-  - *What it does not prove.* A probe tests the bound, not every value beyond it (a validator that refused only `9` would pass `maximum 8`); hence *tested*, not *proven* (below). Keywords without a bound to step over (`pattern`, `format`, a custom check) are not probed. A base instance the type rejects (a cross-field check) leaves the locations under it not probed until the test supplies an example the type accepts. Probes go through JSON. The checks in `Deserialize` and `TryFrom` run on serde's data model whatever the format, so the result holds for binary formats too, except where a format decodes differently (untagged enums need a self-describing format).
-  - *A mismatch fails the test*, since it is a false statement in a published contract. A project that keeps one (a bound checked later, by hand) names the location in the test (`.unchecked("ClientMsg::Move.dir")`), and the file records what the probe found: the edge's `allow`.
-  - *Rejected: generating validators.* A stable attribute macro above `#[derive(Deserialize)]` can emit a shadow struct and `#[serde(try_from = ...)]` with the checks (E10). But it would rebuild garde and nutype inside `warrant-macros`, copy every serde attribute and generic onto a second type, and still have to agree with the schema generator. So the milestone's line changes from "generate runtime validators" to "check runtime validators" (*Milestones*). *Rejected: checking a validator crate's attributes against a claim declared in Warrant*: two spellings of one bound, and a reader per crate.
-- **"A proven claim becomes a checked claim": checked at deserialization is a reason, not a level.** "Checked at runtime" mixes two questions: how the claim is *held* (a runtime check refuses data that breaks it, at the boundary) and how Warrant *knows* (the probe). The warrant level answers the second, as everywhere else. A value claim of an `input` or `both` edge is:
-  - *tested* when probed at its bounds. This is the first use of the level #62 kept reserved "for the value and protocol levels, where tests are a main source of warrant". The test is generated from the schema, and its result is a committed file a run writes, as the snapshot is.
-  - *asserted* when not probed: a keyword with no bound to step over, a location under a rejected base instance, and every value claim of an `output` edge, which is the producer's word about what it sends (*Output edges*).
-  - *silenced* when a mismatch is kept with `.unchecked(...)`: the check found it false, and the gate passed.
-  - *Order*: proven, conditional, tested, asserted, silenced. Tested sits below conditional: conditional is a proof with a stated gap, a probe is a sample.
-  - *Why not a new level, "checked at runtime".* `checked` already means checked by the lint (`idempotent: checked -> asserted` in `diff`). A level for how a claim is held would need its place in every order, count and rule of `diff` and `risk` while saying nothing about the evidence, and a runtime check Warrant has not probed is no better backed than a declaration. *Why not a reason under proven.* A proven claim can't fail at run time; this one holds by refusing input, and Warrant knows it from samples. *Monitored* stays reserved and out of scope: *Milestone 3* expected runtime checks to arrive with these validators, but a validator refuses data, it does not observe production.
-- **The artifacts: two files per edge, in `<snapshot>/edges/`.** The edge test writes them through a helper and compares them in place, like `cargo-warrant/tests/shop_risk.txt`: on a difference it writes the new files and fails, for the change to be reviewed and committed.
-  - *`<name>.schema.json`*: the schema as the generator wrote it, keys sorted, two-space indented, standard keywords only, so a validator in any language reads it as it is. It is the export: what a consumer elsewhere pins or validates with.
-  - *`<name>.edge`*: Warrant's line form, the reviewed artifact and the only one `diff` reads, so `warrant-core` keeps line formats only and parses no JSON. For `wire::ClientMsg`, an `input` edge, once probes exist (M4b):
+**Reworked 2026-12-20.** The first design (86a0de6) assumed serde: claims were read from schemars and garde attributes, and validators were probed through `Deserialize`. The first real user has no serde at all. Rust runs on both ends, and every boundary it has is a hand-written, little-endian, fixed-width codec: TCP messages between a client and a server, save files, and an action log. The codec is canonical: equal values encode to equal bytes, and a determinism check hashes those bytes.
+
+Its asks, most valuable first:
+
+1. A change visible on the wire or in a save without a version bump. Today the rule that any change to the encoding bumps the version constant is a comment, and the project relies on authors remembering.
+2. Round-trip and canonical form as claims, for each message, state and action type: `decode(encode(x)) == x`, and one encoding per value. Today they are tested by hand.
+3. A decoded value used before it is checked: an out-of-range id, or a duplicate id, reaching logic that never made it.
+4. A resend after a reconnect applying twice: the message carries a sequence number, but nothing proves a handler is safe to retry.
+5. Old file versions, which a header already handles.
+
+So Milestone 4 starts with codec versioning, codec-agnostic: hand-written codecs, serde, prost and others alike. The serde design becomes a later slice for projects that use serde, condensed at the end of this section with its evidence (E1 to E15).
+
+- **What crosses first: the encoding's version, not the data's values.**
+  - *Why the version.* Ask 1 is the most valuable, and Warrant can prove it, unlike the others. The bytes a codec writes or accepts are a function of its code: the functions that write and read them, and the types, constants and helpers those functions use. Whether that code changed is a fact about source, which the fingerprint answers (*Fingerprints*, above). The claim is the project's existing rule, stated where the code is: these bytes change only with this number.
+  - *Why codec-agnostic.* The fingerprint covers code, not a format, so no format needs a reader of its own:
+    - a hand-written codec is its functions and types;
+    - a serde codec is the function calling the format crate, the type's text with its `#[serde(...)]` attributes, and the versions of serde, its derive and the format crate;
+    - positional formats (bincode, postcard) are covered too, since reordering fields changes the type's text;
+    - prost's generated code is read as text.
+  - *Which level.* *Stability* in *Contract levels*: an evolution promise, "asserted, then diffed between versions", here proven by a fingerprint.
+  - *Why not the data first.* Value claims (ask 3) need claims on decoded values and a check that the code makes them. For a hand-written codec, that check is flow analysis, which the design keeps out (#82), or types that hold the check (*What waits*, below).
+  - *Rejected: a written schema of the encoding* (a byte layout in a description language, checked against the code). It is a second spelling of the codec, and checking that the two agree needs a round trip (M4b) anyway.
+  - *Rejected: golden bytes as the version check.* A corpus of encoded values compared with committed bytes sees only the values in the corpus; a change to a variant the corpus lacks passes. Golden bytes are kept as evidence, for a fingerprint changed and kept under the same version (M4c).
+- **The claim: `wire(version = PATH)` on each codec function.** `#[warrant(wire(version = PROTOCOL_VERSION))]` goes on the functions that write or read the encoding, such as `encode_frame` and `decode_frame`, or the methods of `impl Encode for Frame`. These are the *roots*. It combines with effects claims (`#[warrant(pure, deterministic, wire(version = PROTOCOL_VERSION))]`).
+  - *Grouping by constant.* Every root naming the same constant forms one *wire group*, with one fingerprint over all its roots. A protocol's messages, a save file and an action log each have their own constant, and so their own group.
+    - Encode and decode are a pair because they are roots of one group: a change to either side moves the group's fingerprint.
+    - A helper reached from two groups (a `put_u32` shared by the protocol and the save file) is a member of both, so changing it needs both versions bumped, which is right.
+    - A root names one version; `wire(...)` twice is an error.
+  - *The version constant* is a path to a `const` item of a primitive integer type, in any crate. The lint reads its value with rustc's const evaluator (`const_eval_poly`, as `eval.rs` evaluates `const` items).
+    - The constant is not a member of the group, even when the encoder writes it into a header: bumping it is the point.
+    - Any other constant the roots reach is a member: a tag value changed is a change.
+  - *How the lint finds the constant.* The macro does not parse the item, and a doc-attribute marker can't name an item for rustc to resolve. So the macro puts a constant item into the function's body (the last brace group of its tokens), `const __WARRANT_WIRE: () = { let _ = PROTOCOL_VERSION; };`.
+    - rustc then resolves the path and type-checks it, so a typo is a compile error, and the lint takes the path's resolution from that item's body.
+    - The inserted item is not in the source, so it is not in the fingerprint, and the lint leaves it out of reach.
+    - A `#[warrant]` whose only claims are wire claims writes no marker, and the function stays unclaimed at the effects level. It is checked as a function with no `#[warrant]`, under any default that covers it. Wire claims change neither the `Claims` grammar, the marker nor the claims snapshot. The macro parses them itself, since a path is Rust tokens rather than claim text, and `warrant-core` holds the wire file's format.
+    - The path must name an item, since an item inside a body can't see the function's generics or `Self`. A function with no body can't be a root.
+  - *Claim errors* the lint finds are a new lint, `warrant_wire` (deny): a version that is not a constant of an integer type, or a root with no body.
+  - *Rejected: on a type.* A type alone doesn't encode: the same type can have two codecs, and a derived codec's bytes also depend on the crates that derive and drive it. The roots decide what is covered.
+  - *Rejected: on a module.* Attribute macros on modules in separate files are unstable, and a module mixes codecs with other code.
+  - *Rejected: a version per root.* The project's rule is one number per protocol, and a pair needs one group.
+- **The record: the wire file, `<snapshot>/<crate>.<lib|bin>.wire`**, one per crate that defines a version constant used by a claim (or, from M4b, holds an encoder with a round-trip or canonical claim), with one block per constant. For a crate `wire` (member digests from the spike's codec, *Fingerprints*; the second crate and the package added to show their lines):
 
     ```text
-    # warrant edge v1: `wire::ClientMsg` (input), from `wire.ClientMsg.schema.json`. Written by warrant-edges; do not edit.
-    ClientMsg = one of: Join, Leave, Move
-    ClientMsg::Join = object: name, players, scores; optional: note
-    ClientMsg::Join.name = string, minLength 1, maxLength 32  # probed
-    ClientMsg::Join.note = string or null
-    ClientMsg::Join.players = integer uint8, minimum 1, maximum 8  # probed
-    ClientMsg::Join.scores = array, minItems 1  # probed
-    ClientMsg::Join.scores[] = integer int32, minimum 0, maximum 100  # probed
-    ClientMsg::Leave = unit
-    ClientMsg::Move = object: dir
-    ClientMsg::Move.dir = integer uint8, maximum 3  # unchecked: accepts 4
+    # warrant wire v1: crate `wire` (lib). Written by cargo-warrant; do not edit.
+    version wire::PROTOCOL_VERSION = 7, fp 426f95157b008742
+      roots: wire::decode_frame, wire::encode_frame
+      fn <wire::Dir as Clone>::clone a600f67186b85b41
+      fn wire::decode_frame 3f1d0c79f8891707
+      fn wire::encode_frame 7ea474de35932e30
+      fn wire::get_u32 182ec8f75b366b5b
+      fn wire::le::put_u32 0a0eb511b329db7e
+      macro wire::put 21624d3ff29c327c
+      type ids::PlayerId 864254011a00a606
+      type wire::Dir 7768983dfb55f574
+      type wire::Frame 0324c2505498e7af
+      type wire::Join 863033560c8e606d
+      const wire::TAG_JOIN 4b7a3d2e29b989f0
+      const wire::TAG_MOVE 7b674fa1d223b6db
+      end alloc::vec::Vec::<T, A>::push
+      end core::f32::<impl f32>::to_le_bytes
+      end core::num::<impl u32>::from_le_bytes
+      package byteorder 1.5.0 registry
+      open dyn wire::Sink::write: dynamic dispatch
     ```
 
-  - *Lines.* One per location, keyed by its path *on the wire* from the root: serialized names, after serde's renames; `::Variant` for an enum's variants, by tag (schemars names it for externally, internally and adjacently tagged enums; untagged ones are numbered, E13); `[]` for elements and `{}` for map values. `$ref`s are followed, so renaming a Rust type that is not on the wire changes no line, and a type used in two places has lines in both; a recursive type stops at `ref Name` where it recurs. Shape is in words, value keywords as JSON Schema spells them, so nothing is translated. A bare integer's own range is shape and dropped (schemars writes `minimum 0, maximum 255` for a `u8`, E4), as are annotations (`title`, `description`, `examples`). A keyword the flattening does not know is kept verbatim, as `other {"keyword": value}`, so the diff can compare it only by hand.
-  - *Claim items.* A line with a value keyword is one claim item, its keywords sharing one warrant, as an effects bound is one item (*Milestone 3*): one outcome per location reads better than one per keyword. A location whose keywords fare differently (a length probed, a `pattern` not) takes the weakest, and its mark says which (`# probed: minLength, maxLength; not probed: pattern`). Lines without a value keyword carry shape only and are not items.
-  - *Names.* The test names each edge (`"wire::ClientMsg"`), and its files are named after it (`wire.ClientMsg.edge`), not after `std::any::type_name`, whose output std says may change between compiler versions.
-  - *The claims snapshot is unchanged.* The edge files are a format of their own, versioned on their first line; no `.claims` format bump, so no existing file changes.
-- **The helper: a new stable crate, `warrant-edges`, used as a dev-dependency.** It takes each schema as anything that serializes (`schemars::schema_for!(T)`), so it works with whichever schemars the project uses (0.8 and 1.x both serialize their schemas), and the type as a parameter for the probes (`T: DeserializeOwned`):
+  - *Lines.*
+    - The header names the format version.
+    - Each block starts with the constant, its value and the group's fingerprint, then lists its roots.
+    - Then come the members, each with its kind and own digest, in the order `fn`, `macro`, `type`, `const`, `static`, each sorted by path (members of other workspace crates are named by their crate, `ids::PlayerId`). The written ends follow, by path, then the packages, then the open ends with why each is open.
+    - A block may end in `# kept from fp <hex>` (below).
+    - The file holds what the fingerprint is computed from, so `check` can name what moved, and a reviewer reads the change as lines.
+  - *Written by `cargo warrant wire`*, not by the lint, because a group's members cross crates. The lint writes per unit and sees other crates' functions only as signatures (F6), so `cargo-warrant` computes the groups from every unit's facts, as `check` joins records. The same split as M3c's proofs files: the lint writes facts, a `cargo warrant` command writes the committed file, and `check` confirms it.
+  - *Not in the `.claims` file*, which the lint writes per unit, byte for byte, and which records claims, not a digest that changes with every edit. So there is no snapshot format bump, and no existing file changes.
+- **`cargo warrant wire [--keep <CONST>]...`** runs `cargo dylint` as `check` does, reads the facts, computes every group, and writes the wire files. Against the file it is about to replace:
+  - *The same version, the same fingerprint*: nothing changes.
+  - *A higher version*: written, with the members as they are now.
+  - *The same version and another fingerprint*: refused for that group, with the members that moved, at exit 1. It says to bump the constant, or, if the bytes really are the same (a refactor, a rename), to run again with `--keep wire::PROTOCOL_VERSION`.
+    - `--keep` writes the new fingerprint under the same version and marks the block `# kept from fp <hex>`, naming the fingerprint the version was first recorded with. That mark stays until the version is bumped.
+    - A kept block is an assertion: a person said the encoding did not change, and nothing checked it.
+  - *A lower version*: refused. A number that old peers or old files may already hold would be reused for another encoding. If a bump was undone, the fix is to restore the file from git.
+  - *A group with no block*: written. *A block with no group*: removed, with a note.
+- **`check`** does the same computation and compares it with the wire files as they were before the run, as its freshness does for snapshots (*As built: M2c*).
+  - *Equal*: fresh.
+  - *The same version and another fingerprint*: **error**, ``the code that encodes under `wire::PROTOCOL_VERSION` changed and it is still 7``. It lists what moved (below), with the help: bump the constant and run `cargo warrant wire`, or, if the bytes are the same, `cargo warrant wire --keep wire::PROTOCOL_VERSION`, then commit.
+  - *Another version, a group with no block, a block with no group*: stale, with the command to run, as for a stale snapshot.
+  - *A version lower than the file's*: an error.
+  - `check --since` (#59) also selects every workspace member that holds a root or defines a version constant, and so what it depends on, which includes every crate a group reaches.
+- **`diff`** compares the wire files of two revisions under their own heading (`wire wire.lib.wire`), after the crate files, with *Milestone 2*'s classes and exit status, and Markdown alike. Blocks are matched by constant.
+  - *Another fingerprint, the same version, the head block kept*: **warrant weakened**, ``fingerprint changed under version 7, kept: a person says the bytes did not change``, with the members that moved. `--fail-on weakened` fails on it, which is what a gate should use where agents write the code.
+  - *Another fingerprint, the same version, not kept*: **voided**, ``changed without a version bump``. `wire` and `check` don't let this through, so it means a file written by hand or by an older tool.
+  - *A higher version*: **coverage**, ``version 7 -> 8``, with what moved; the protocol doing its job. With no fingerprint change it is still coverage, with a note: ``version 7 -> 8 with no change the fingerprint sees: the change may be in what it can't see (open ends, std), or the bump is not needed``.
+  - *A lower version*: **voided**.
+  - *An open end added*: warrant weakened. *Removed*: strengthened.
+  - *A group added*: coverage. *Removed*: warrant weakened, since the code may still be there with nothing guarding its encoding.
+- **What a reviewer sees.** Under a changed block, `check` and `diff` list:
+  - the members whose own digest moved (`fn wire::encode_frame`, `type wire::Join`);
+  - the members added or removed, which is how a retargeted `use` shows: `fn wire::le::put_u32` removed and `fn wire::be::put_u32` added;
+  - the ends, packages and open ends added or removed.
 
-    ```rust
-    #[test]
-    fn warrant_edges() {
-        warrant_edges::Edges::in_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../warrant/edges"))
-            .input::<ClientMsg>("wire::ClientMsg", schema_for!(ClientMsg))
-            .output::<ServerMsg>("wire::ServerMsg", schema_for!(ServerMsg))
-            .both::<SaveFile>("wire::SaveFile", schema_for!(SaveFile))
-            .check();
-    }
-    ```
+  The fingerprint says *that* the bytes may have changed. The members say *where* to look, and the source diff of those items says how.
+- **What the fingerprint can't see**, each one reported:
+  - *A dependency's code*: covered by its version (`package byteorder 1.5.0 registry`). A `cargo update` that moves a package a group reaches moves the fingerprint, so it needs a bump or `--keep`. A path dependency outside the workspace is an open end.
+  - *std*, such as `to_le_bytes` on a float (its IEEE 754 bit pattern in little-endian order, which std documents; NaN payloads pass through `to_bits` unchanged). std is part of the trusted base, by the pinned toolchain, and named in the risk map's header. An encoding that goes through formatting (`format!`, `Display`) relies on output std does not promise to keep; it shows as written ends, and is not checked.
+  - *Dynamic dispatch*, function pointers, and generic code whose type is unknown where it is called: open ends. The workspace impls are reached, and the group is *conditional* in the risk map, ``apart from dynamic dispatch through `dyn wire::Sink::write` ``.
+  - *Configuration*: features and `cfg` select the code; the file reflects the configuration `check` runs with.
+- **In the risk map**, each group is one claim item, "this encoding changes only with this version":
+  - *proven* with a fresh fingerprint and no open ends;
+  - *conditional* with open ends, listed as they are;
+  - *asserted* when kept, with the fingerprint it was kept from.
 
-  Its dependencies are serde and serde_json. The flattening from schema to lines is a pure function in it, which `cargo-warrant` calls too (*`check`*, below); `warrant-core` keeps the `.edge` line format, its reader and the diff, dependency-free. *Rejected: `cargo-warrant` generating the schemas* by building a throwaway binary against the project's crates. It would have to match the project's schemars exactly (nutype implements `::schemars::JsonSchema` by name and does not build beside schemars 1, E5), and running a project's code belongs in its tests. *Rejected: a README recipe instead of a crate*: probing is a few hundred lines, not a recipe.
-- **The diff compares edges by direction.** `cargo warrant diff` compares each `.edge` file at either revision, after the crate files, under its own heading (`edge wire.ClientMsg (input)`), with *Milestone 2*'s classes and exit status, and `--format markdown` the same way. Lines are matched by path. A location's constraints are compared keyword by keyword with a closed table saying which way each one narrows what is accepted or sent. These narrow, and their reverses widen: a larger `minimum` or `exclusiveMinimum`; a smaller `maximum` or `exclusiveMaximum`; a larger `minLength` or `minItems`; a smaller `maxLength` or `maxItems`; a `multipleOf` or `uniqueItems` added; a type, enum value or variant removed; a property made required, or a required one added; `additionalProperties: false` added (serde's `deny_unknown_fields`, E13).
-  - *`input`*: narrowing is **voided** (producers that send what was accepted are refused). Widening is strengthened, its change line naming what the receiving code now gets (`accepts more: maximum 8 -> 16`), since nothing in Warrant lets code rely on a value claim inside the program yet (value claims inside the program are Flux's, *Proven by a verifier*).
-  - *`output`*: widening is **voided** (consumers may receive what they could not before); narrowing is strengthened.
-  - *`both`*: any change to what is accepted or sent is voided, either way.
-  - *Not comparable*: a `pattern` or `format` changed, a `default` changed on an `input` or `both` edge (a producer that leaves the field out gets another value), anything under `other` changed. Voided in every direction, "compare by hand": unknown is not safe.
-  - *Properties* are compared by name. An optional property added to or removed from an open object is coverage, on one stated assumption: producers don't send fields they don't know, and consumers ignore fields they don't know (serde's default). On a closed object (`additionalProperties: false`), adding one widens and removing one narrows.
-  - *Warrants*, by *One rule for the diff and the risk map*: probed to not probed is warrant weakened; to unchecked, voided (the check found it false and the gate passed, like a new `allow`); the reverses are strengthened.
-  - *Files.* An edge added is coverage; one removed is voided (its consumers lose the contract); when its direction changes, the stricter direction's rule applies to every change in that diff.
-  - *Positional formats.* This variance is JSON Schema's, for self-describing formats (JSON, TOML, RON, MessagePack with field names). bincode and postcard read fields by position: a field added anywhere breaks old readers, and so does a reorder, which the edge file can't show, since schemars writes `properties` sorted by name unless its `preserve_order` feature is on (E8). Until the open question is settled, such an edge is declared `both`, where every change voids, and a reorder alone is not seen; the README says so.
-  - *Rejected: pairing with json-schema-diff* (the crate). It reports nothing for a change inside a `oneOf` branch, which is how schemars writes every Rust enum, nor for `minItems`, and it classifies one direction only (E9). A diff that misses a message enum's changes would say something false.
-- **`check` and `risk`.**
-  - *`check`* can't rerun the probes: they are the project's tests, and the edge test failing in `cargo test` is their freshness. What it confirms without building: each `.edge` has its `.schema.json` and the reverse, and each `.edge` is what the flattening gives for its schema, so a hand edit of either file is an error, as a stale snapshot is.
-  - *`risk`* reads the edge files of the same revision. The header gains a line, `edges: 3 files, 12 claim items: 7 tested, 4 asserted, 1 silenced` (`edges: none` without edge files, so the header keeps its shape), and the trusted base gains the schema generator's reading of the types, as the schema files record it. Edge items are listed in the sections of their levels, weakest first, each under its edge file, with a new section, *tested: probed at its bounds*, after *conditional*: the map keeps listing every item that is not proven.
-- **Consumers on the other side.**
-  - *In the same workspace*, client and server crates share the wire crate's type; the edge is `both` if they are deployed apart, `input` or `output` if only one side reads. Who deserializes it is already in the facts: a function with claims that reaches the type's `Deserialize` through a bound has a `vouched` record or a `call` edge (E12). Listing them under a changed edge in `diff --consumers` is later.
-  - *In another repository*, the consumer pins the producer's two files in its own `<snapshot>/edges/`, like a lockfile (#8's first option), and `diff` works on them unchanged. A Rust consumer with its own edge for the same data checks `producer's output ⊆ consumer's input` (and the reverse for requests), location by location, with the same keyword table: M4c.
-  - *In another language*, the `.schema.json` is standard JSON Schema 2020-12. The consumer validates with its own validator and generates types if it likes; Warrant does not run there. This answers the open question on language boundaries for data; for behaviour (effects) it waits.
-- **The lint in Milestone 4 checks nothing new in the first slices.** The check at the boundary is behaviour, which probing observes better than reading code. What the lint already does at edges matters, though: a `Deserialize` impl is code, and a `pure` or `deterministic` decode function is checked against the impls it reaches through `T: Deserialize` (rule 4), across crates by `check`'s join (E12: a hand-written `Deserialize` that reads the clock, reached through `serde_json::from_str` from a `pure, deterministic` function in another crate, is reported). The study found two gaps in that (E12), since closed: a `"serde::*"` table entry did not cover serde's traits in a crate that does not depend on `serde` directly (since serde 1.0.220 they are defined in `serde_core`, and the lint named them there), so rule 4 compared nothing, silently, which #87 fixed by keying an item by a re-exported name the table uses (*Other names*, under *Keys*); and rule 4 did not follow `DeserializeOwned` (`serde_json::from_value`), whose blanket impl's bound is higher-ranked, which #88 fixed (*Higher-ranked bounds*, rule 4). `warrant-lint/tests/consumers.rs`'s `check_through_a_facade` reproduces E12's shape with standalone crates. Later, the lint can add what only it sees: the deserialization sites of declared edge types (the boundary map, and the suggestion above), and whether an edge type's fields are private to its module (*Output edges*).
-  - *A value claim consistent with its field's type* needs no check of Warrant's: a garde bound that does not fit the field's type does not compile (E15), and schemars writes what the attribute says.
-- **Output edges.** The value claims of an `output` edge are the producer's promise about what it sends, and probing `Deserialize` says nothing about that, so they are *asserted* until something backs them. A type whose values can only be built through a check (fields private to its module, every constructor checking, as nutype generates) holds its claims for every value, sent or received; whether the lint can establish that, field privacy being visible to it and constructors less so, is an open question.
-- **Granularity.** An edge is declared per root type; claim items are per location of its wire form (a field, an element, a variant's field, a newtype). Not per function parameter: a bound on a parameter inside the program is a refinement, Flux's. Endpoints come with effects across edges (*Later*).
-- **Out of scope for Milestone 4.** Provenance through the code (flow analysis); the protocol level; generating validators; monitoring; cost (the size of a decoded collection is a `maxItems` the probes cover, the work it causes is a cost claim). Positional formats beyond the stopgap above, until their question is settled.
-- **Open, to settle in issues:** positional formats (schemars with `preserve_order`, or serde-reflection); effects across an edge (what carries a handler's `idempotent` to its clients, for trait-defined services and for message enums dispatched by `match`); output edges and type invariants; where pinned copies live and how they are refreshed (#8); the two lint gaps above; whether `warrant-edges` is a crate of this repository; suggesting edge types from the facts.
+  The header gains a line, `wire: 2 versions in 1 file: 1 proven, 1 conditional; std is trusted by the pinned toolchain, and each dependency by its version` (`wire: none` without wire files, so the header keeps its shape). `risk` reads the wire files of the same revision.
+- **M4b: round trip and canonical form, as claims backed by tests.** `#[warrant(roundtrip(decode_frame), canonical(decode_frame))]` goes on the encoder and names its decoder; the lint resolves the path through an inserted item, as for `wire`.
+  - *Round trip*: `decode(encode(x)) == x` for every value `x`.
+  - *Canonical form*: one encoding per value, `encode(decode(b)) == b` for every `b` that `decode` accepts.
 
-**Plan.** Three slices, each shippable and tested on its own, and two for later:
+  The two differ.
+  - *Round trip* fails when the decoder loses or misreads something the encoder wrote. It is checked over values.
+  - *Canonical form* fails when the decoder accepts bytes the encoder never writes: a bool byte other than 0 or 1 read as `true`, padding bits ignored, a tag beyond the last variant mapped to a variant, trailing bytes after a complete value. It matters exactly where a program hashes or compares bytes it received: two peers holding equal values can hold unequal bytes, and a determinism check that hashes bytes then reports a desync that isn't one. It is checked over byte strings, which need to look like encodings to be accepted, so they are made by mutating encodings.
+  - *What is checkable.* Warrant can prove neither: both are properties of every value or every byte string, and Kani checks such properties only up to a bound (*Which verifier*, in *Milestone 3*). Both are *tested*, the level #62 kept reserved for the levels "where tests are a main source of warrant". The order of levels becomes: proven, conditional, tested, asserted, silenced. A test is a sample, below a proof with a stated gap.
+  - *How a claim is tied to evidence: a helper crate, `warrant-testing`* (stable, no dependencies, used as a dev-dependency), whose checks the lint links to the claims. It ships the property, and the project's own generator supplies the values:
+    - `warrant_testing::roundtrip(&x, |x| encode(x), |b| decode(b))` encodes, decodes, compares, and re-encodes to compare bytes. Comparing bytes also works where `T` has no `Eq`, or holds a NaN;
+    - `warrant_testing::canonical(&bytes, decode, encode)` passes when `decode` refuses the bytes, or when re-encoding what it accepts gives them back;
+    - `warrant_testing::mutations(&bytes)` lists, in a fixed order, the byte strings to try: each bit flipped, each truncation, one byte appended.
+    - Each check takes one value and returns a `Result`, so it runs inside `proptest!`, a quickcheck property, an arbitrary-driven fuzz target, or a loop over a hand-written list. Those tools keep their generation and shrinking, and Warrant writes no fuzzer.
+    - The closures adapt the project's signatures. A decoder that returns the rest of its input states its trailing-bytes policy in the closure, which is where canonical form decides it.
+  - *The link.* In a test target, a call to `warrant_testing::roundtrip` whose encode closure reaches `encode_frame` and whose decode closure reaches `decode_frame` is evidence for `roundtrip(decode_frame)` on `encode_frame`. Reaching includes direct calls, function items passed in, and local helpers (#66). The lint writes it to the test unit's facts as `tested <test> roundtrip <encoder> <decoder>`.
+    - `cargo warrant wire` adds the evidence to the wire file of the encoder's crate. This needs `check` and `wire` to run the lint on test targets, which M4b adds.
+    - The evidence lines are ``roundtrip wire::encode_frame -> wire::decode_frame: tested by `wire::tests::frames` `` and ``canonical wire::encode_frame -> wire::decode_frame: not tested``.
+    - Whether the test passed is `cargo test`'s answer, as #62 said. Warrant records only that a test target runs Warrant's check over both functions.
+  - *Rejected: the lint confirming only that a test calls both functions.* That shows nothing about which property the test checks.
+  - *Rejected: the project's own proptest with no helper.* Nothing links it to a claim.
+  - *Rejected: a fuzzer of Warrant's.* proptest, arbitrary and quickcheck already generate and shrink values.
+  - *Rejected for now: Kani harnesses as evidence.* Kani gives bounded proofs, which are *tested*-level evidence (*Which verifier*); a later evidence source.
+  - *In `diff`*: a claim added is coverage; a claim removed, or tested to not tested, is warrant weakened; the reverse is strengthened. *In `risk`*: each claim is an item, *tested* or *asserted*, with a section *tested: a test runs Warrant's check over both functions* after *conditional*.
+- **What waits, and why.**
+  - *Decoded values used before they are checked* (ask 3). Tracking a value from a decoder to its first check is flow analysis, which #82 rules out. Rust's own answer is a type that holds the check: a newtype whose fields are private and whose only constructors validate (`PlayerId::new(raw) -> Option<PlayerId>`), returned by the decoder. Whether the lint can recognise such types, and hold a decoder to building them only through their checks, is #91, reworded for codecs. Round trip and canonical form already catch a decoder that accepts what the encoder never writes, which covers part of it.
+  - *A resend applying twice* (ask 4). This is an effects claim across an edge (#90). A handler can already claim `idempotent` and be checked. What is missing is the link from a message to its handler (a `match` on a message enum has no function per variant) and a claim that the sequence-number check dedups. It waits on #90.
+  - *Value claims of serde types* (the first design's M4a to M4c): a later slice, *Later: value claims of serde types* below, for projects that use serde.
+  - *Consumers in other languages*: only a written schema of an encoding would serve them. If one is ever published, a round trip against it (M4b's checks with a decoder generated from the schema) is how it would be tied to the code. Until then, out of scope.
+  - *Old file versions* (ask 5) stay with the project's header logic. The version check covers what the current code writes and reads. Reading older versions is code the same fingerprint covers when it sits in a root's reach.
+- **The lint in Milestone 4**: wire claims as roots, their constants, reach records for every item (M3c), `tested` records in test units (M4b), and `warrant_wire`. It checks nothing new about effects.
+- **Out of scope for Milestone 4**: provenance through the code (flow analysis); the protocol level (message order, handshakes); generating codecs; monitoring; cost (the work a decoded length causes).
+- **Open, to settle in issues**:
+  - whether a kept fingerprint is warrant weakened or voided;
+  - dependency versions in the fingerprint (every `cargo update` of a codec's dependency needs a bump or `--keep`);
+  - hashing the printed paths of std items a codec names;
+  - rustfmt rewrites the fingerprint does not absorb (commas after match-arm blocks, braces added or removed around an arm's body);
+  - running the lint on test targets in `check` (M4b);
+  - `warrant-testing` as a crate of this repository;
+  - golden bytes (M4c).
 
-- **M4a: edge files and their diff.** Builds: `warrant-edges` (the builder, the flattening, writing and comparing the two files; no probes, so every value claim is marked `not probed`); in `warrant-core`, the `.edge` format and reader (`EdgeFile::parse`) and the diff of edges by direction (the keyword table, a section per edge in `Report`, text and Markdown); in `cargo-warrant`, `diff` reading `<dir>/edges/` at both revisions and `check` comparing each pair. Tested: the flattening on schemars output (structs, every enum representation, newtypes, `Option`, maps, recursion, renames, `deny_unknown_fields`, `default`) in `warrant-edges`, with schemars a dev-dependency; `warrant-core` fixtures pairing two `.edge` texts with the expected report, for every keyword in each direction, properties on open and closed objects, an edge added, removed and changing direction, and `other` keywords; `cargo-warrant/tests/edges.rs`, which commits two versions to a temporary repository and checks `diff`'s output and exit status, and `check` on a hand-edited `.edge`; a fixture workspace `fixtures/wire/` (a message enum, a save file, garde behind `try_from`) whose edge test writes its committed files. Depends on nothing new; touches neither the lint nor the claims snapshot.
-- **M4b: probes, and edges in the risk map.** Builds: the probes in `warrant-edges` (a base instance per variant, the bound steps, `.example(...)`, `.unchecked(...)`, the marks); the warrant rule in `diff`; `risk`'s edges line, trusted base and *tested* section. Tested: the spike's cases as fixtures (garde with a plain derive, garde behind `try_from`, a hand-written `TryFrom`, a bound only in `#[schemars]`), a rejected base instance with and without an example, a `pattern`; `fixtures/wire`'s files gain their marks; `risk` on it, compared with an expected file; `cargo-warrant/tests/shop_risk.txt` gains `edges: none`. Depends on M4a.
-- **M4c: consumers elsewhere.** Builds: pinned copies (a header line saying where they came from), `cargo warrant edges compare <theirs> <ours>` for `output ⊆ input`, and README notes for validating the schema files in other languages. Tested on pairs of `.edge` texts and in a temporary repository. Depends on M4a; best after M4b.
-- **Later, optional: the lint at edges.** Deserialization sites of edge types in the facts, `diff --consumers` for edges, the suggestion list, field privacy for output edges. Depends on M2b's facts, and an issue each.
-- **Later: effects across an edge.** An issue first; nothing here depends on it.
+**Plan.** Three slices, each shippable and tested on its own, and later ones:
 
-**Evidence** (the study, 2026-12-20). The spikes were throwaway projects outside the repository, with schemars 1.2.3, garde 0.23.0, validator 0.21.0, nutype 0.8.1 (with schemars 0.8.22), utoipa 6.0.0, json-schema-diff 0.1.8, serde 1.0.230 and serde_json 1.0.157 from crates.io, stable rustc 1.100.1, and the lint at its pinned nightly, nightly-2026-10-01.
+- **M3c first** (*Milestone 3*'s plan) builds the fingerprint: the lexer, the item digest and SHA-256 in `warrant-core::fingerprint`, with the closure as a pure function over records; the lint's item text, reach and ends, written as facts v8 (`item`, `uses`, `end`); the crate scope; and `# fp` in proofs files. Wire claims build on it, and a fingerprint defined twice would drift.
+- **M4a: the version-bump check.** Builds:
+  - `wire(version = ...)` in `warrant-macros`, with the inserted constant;
+  - in the lint, wire roots and their constants' values in facts (`wire <root> <constant> <value>`), and `warrant_wire`;
+  - in `warrant-core`, the workspace scope (the closure over every unit's records, packages from `cargo metadata`), the `.wire` format and reader, its diff, and the group items in `risk`;
+  - in `cargo-warrant`, `cargo warrant wire [--keep]`, `check`'s comparison and `diff` reading the files at both revisions.
+
+  Tested:
+  - in `warrant-macros` by trybuild (a path that doesn't resolve, two versions, no body);
+  - in the lint by UI fixtures (`wire_*`: a non-integer constant, a root with only wire claims checked as unclaimed);
+  - in `warrant-core` by record and file fixtures (each change class; members of two crates; an open end; packages);
+  - by a fixture workspace, `fixtures/wire/`, with a hand-written codec over two crates, a helper shared by two groups, a `dyn` sink, and a path dependency outside the workspace standing in for a registry package. Its committed wire files are checked byte for byte. Temporary copies change a field order, a tag, a `use`, and a helper in the other crate, and `check`, `wire`, `wire --keep` and `diff` must report each one;
+  - by `shop_risk.txt` gaining `wire: none`.
+
+  Depends on M3c's fingerprint.
+- **M4b: round trip and canonical form, tested.** Builds:
+  - `warrant-testing` (`roundtrip`, `canonical`, `mutations`);
+  - `roundtrip(..)` and `canonical(..)` in the macro;
+  - in the lint, facts for test units with `tested` records;
+  - `check` and `wire` running the lint on test targets;
+  - the evidence lines, and the *tested* level in `risk` and `diff`.
+
+  Tested:
+  - in `warrant-testing` by codecs with known faults: a lossy field, a bool byte other than 0 or 1 accepted, trailing bytes accepted, a NaN;
+  - in the lint by fixtures linking calls through closures, function items and helpers, and a call that reaches only one side;
+  - in `fixtures/wire`, whose tests use proptest and a hand-written list, and whose wire files gain their evidence lines.
+
+  Depends on M4a.
+- **M4c: golden bytes for kept fingerprints.**
+  - `warrant_testing::golden(name, values, encode)` compares the encodings of a project's values with a committed hex file and rewrites it on a difference, for review.
+  - Its evidence line backs a kept block: a kept change whose golden file did not change in the same diff is reported as coverage, ``kept; golden bytes unchanged: `frames.hex` ``, rather than warrant weakened.
+
+  Depends on M4b.
+- **Later: value claims of serde types** (below), if a project using serde asks for them.
+- **Later: checked newtypes for decoded values** (#91), **effects across an edge** (#90). An issue each first.
+
+**Later: value claims of serde types** (the first design's M4a to M4c, condensed). For projects whose edge types use serde, value claims can cross the edge as JSON Schema, and their runtime check can be probed. The design, kept for that slice:
+
+- *What crosses*: value claims on the fields of declared wire types (ranges, lengths, item counts), with the shape they sit on, written where the ecosystem writes them (garde's, validator's or schemars's attributes), never as a second spelling in `#[warrant(...)]`.
+- *The carrier*: JSON Schema 2020-12 as schemars writes it, since schemars reads serde's, garde's and validator's attributes (E1, E13).
+  - Rejected: utoipa, which ignores garde (E6).
+  - Rejected: the lint reading the attributes (E11), since that needs a reader per crate and says nothing about whether a check runs (E2).
+  - Rejected: json-schema-diff, which misses changes inside `oneOf` (E9).
+- *An edge*: a root type the project declares in a test, with a direction (`input`, `output`, `both`); the trust boundary is its `Deserialize` impl, which every format calls.
+- *Validators are checked, not generated*: a helper probes `Deserialize` with values just outside and on each bound (E14), since what attributes declare and what deserialization does differ both ways (E2 to E5, E7). Probed bounds are *tested*, unprobed ones *asserted*, kept mismatches *silenced*. Generating validators was rejected (E10). A bound that does not fit its field's type does not compile, so needs no check of Warrant's (E15).
+- *Artifacts*: `<snapshot>/edges/<name>.schema.json` (the export, for other languages) and `<name>.edge` (Warrant's line form, one line per location on the wire, the only file `diff` reads).
+- *Diff by direction*: narrowing an `input` voids, widening an `output` voids, any change to a `both` edge voids; `pattern`, `format` and unknown keywords are compared by hand.
+- *Positional formats* (#89): the schema diff can't see field order (schemars sorts properties, E8). A version group (M4a) covers them in any case, since a reorder changes the type's text.
+- *The lint at edges*: two gaps the study found (E12) are fixed: serde's traits named through `serde_core` (#87, *Other names* under *Keys*), and rule 4 not following `DeserializeOwned` (#88, *Higher-ranked bounds*). Deserialization sites as suggested edges (#94) and pinned copies in other repositories (#92) were later parts.
+
+**Evidence for the serde slice** (the study, 2026-12-20). The spikes were throwaway projects outside the repository, with schemars 1.2.3, garde 0.23.0, validator 0.21.0, nutype 0.8.1 (with schemars 0.8.22), utoipa 6.0.0, json-schema-diff 0.1.8, serde 1.0.230 and serde_json 1.0.157 from crates.io, stable rustc 1.100.1, and the lint at its pinned nightly, nightly-2026-10-01.
 
 - E1 [tested] schemars 1.2.3 writes garde's `range`, `length` and `inner(range(...))` as `minimum`/`maximum`, `minLength`/`maxLength` and `minItems` with the element's bounds; validator's `range` and `length` the same; and its own `#[schemars(range(...))]`.
 - E2 [tested] A type with garde attributes and a plain `#[derive(Deserialize)]` accepts `players: 99` under `#[garde(range(max = 8))]`, while its schema says `maximum: 8`: garde runs only when `validate()` is called.
@@ -831,7 +1016,7 @@ This is recorded as experience, not as a decision. What it suggests for Warrant,
 - What exactly counts as part of a contract, and at what granularity (function, module, endpoint)?
 - How do you get agents to state behavioral claims explicitly instead of leaving them implicit?
 - How do you adopt this on existing code without annotating everything up front? (Infer a draft, have humans or agents confirm, assert first, prove later?)
-- How do contracts cross language boundaries (Rust core ↔ Swift UI ↔ TypeScript client)? For data, *Milestone 4* proposes standard JSON Schema files beside the snapshot; for behaviour, still open.
+- How do contracts cross language boundaries (Rust core ↔ Swift UI ↔ TypeScript client)? For data, *Milestone 4*'s later serde slice proposes standard JSON Schema files beside the snapshot, and a written schema of a hand-written encoding would need a round trip against the code to be trusted; for behaviour, still open.
 - Which levels deserve dedicated syntax, and which belong in generic attributes?
 
 ## For agents working on this repo
