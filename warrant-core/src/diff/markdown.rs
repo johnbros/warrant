@@ -393,6 +393,21 @@ fn what_markdown(what: &What) -> String {
                 text(count)
             )
         }
+        What::Wire { constant, old, new } => {
+            let side = |(version, fp): &(String, crate::fingerprint::Digest)| {
+                code(&format!("{version}, fp {fp}"))
+            };
+            match (old, new) {
+                (Some(old), Some(new)) => {
+                    format!("version {}: {} → {}", code(constant), side(old), side(new))
+                }
+                (None, Some(new)) => format!("added: version {} = {}", code(constant), side(new)),
+                (Some(old), None) => {
+                    format!("removed: version {} = {}", code(constant), side(old))
+                }
+                (None, None) => unreachable!("a block is on at least one side"),
+            }
+        }
         What::Config {
             section,
             key,

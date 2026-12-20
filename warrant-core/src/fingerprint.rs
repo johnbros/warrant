@@ -39,9 +39,11 @@
 //!   derives, `format_args!`, `?`) is listed in the [`Closure`], not
 //!   hashed: those expansions belong to std and change between nightlies.
 //!
-//! The scope here is the unit (M3c's crate scope): an item of another crate,
-//! workspace members included, is an end. Milestone 4's workspace scope joins
-//! every unit's records instead.
+//! [`Scope`] is the unit (M3c's crate scope): an item of another crate,
+//! workspace members included, is an end. [`Joined`] is Milestone 4's
+//! workspace scope (M4a): every unit's records joined by hash, so a member
+//! may be an item of any workspace crate, and an open end at a workspace
+//! trait method reaches the impls of it in every unit.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -1075,6 +1077,232 @@ impl<'a> Scope<'a> {
     }
 }
 
+/// A member of a [`WideClosure`]: an item of a workspace crate.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Member {
+    /// Its crate.
+    pub crate_name: String,
+    /// Its path in its crate, as its `item` record has it.
+    pub path: String,
+    /// What it is.
+    pub kind: Kind,
+    /// Its own digest.
+    pub digest: Digest,
+}
+
+/// The fingerprint of a set of roots in the workspace scope (M4a), and what
+/// it is computed from: [`Closure`]'s parts, with each member's crate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WideClosure {
+    /// The roots and every item of the workspace they reach.
+    pub members: BTreeSet<Member>,
+    /// The written ends: `(crate, path)`.
+    pub ends: BTreeSet<(String, String)>,
+    /// The ends macros from outside the workspace or desugarings produced,
+    /// listed and not hashed: `(crate, path)`.
+    pub expanded: BTreeSet<(String, String)>,
+    /// The open ends: `(crate, path)`.
+    pub open: BTreeSet<(String, String)>,
+    /// The packages outside the workspace the ends are in.
+    pub packages: BTreeSet<Package>,
+    /// The crates outside the workspace and the toolchain with no package:
+    /// open.
+    pub unidentified: BTreeSet<String>,
+    /// The digest of [`WideClosure::text`].
+    pub fingerprint: Digest,
+}
+
+impl WideClosure {
+    /// The canonical text the fingerprint is the digest of, as
+    /// [`Closure::text`] writes it, each member with its own crate.
+    pub fn text(&self) -> String {
+        let mut lines: Vec<String> = Vec::new();
+        for member in &self.members {
+            lines.push(format!(
+                "item {} {} {} {}",
+                member.crate_name, member.path, member.kind, member.digest
+            ));
+        }
+        for (krate, path) in &self.ends {
+            lines.push(format!("end {krate} {path}"));
+        }
+        for (krate, path) in &self.open {
+            lines.push(format!("open {krate} {path}"));
+        }
+        for package in &self.packages {
+            lines.push(format!(
+                "package {} {} {}",
+                package.name, package.version, package.source
+            ));
+        }
+        for krate in &self.unidentified {
+            lines.push(format!("open {krate}"));
+        }
+        lines.sort();
+        lines.dedup();
+        let mut text = String::new();
+        for line in lines {
+            text.push_str(&line);
+            text.push('\n');
+        }
+        text
+    }
+}
+
+/// Every unit's records joined by hash: the workspace scope (M4a,
+/// `docs/DESIGN.md`, *Fingerprints*). A unit's facts name items of other
+/// workspace crates by hash in their `call` and `uses` edges, and as ends
+/// by crate and path; here an edge reaches the item in its own unit, and
+/// an end into a crate whose unit is joined stands for that edge, so it is
+/// not an end. An open end at a trait method of a joined crate reaches
+/// every impl of it the units' `impl` records name, whichever unit it is
+/// in.
+#[derive(Clone, Debug, Default)]
+pub struct Joined<'a> {
+    /// Each item, with its unit's crate.
+    items: BTreeMap<DefHash, (&'a str, &'a Item)>,
+    /// `call` and `uses` edges, by the item they are from.
+    edges: BTreeMap<DefHash, BTreeSet<DefHash>>,
+    /// Each item's ends.
+    ends: BTreeMap<DefHash, Vec<&'a End>>,
+    /// Each trait method of the workspace to the impl methods of it.
+    impls: BTreeMap<DefHash, BTreeSet<DefHash>>,
+    /// Each item by crate and path, to find the trait method an open end
+    /// names.
+    by_path: BTreeMap<(&'a str, &'a str), DefHash>,
+    /// The crates whose units are joined.
+    crates: BTreeSet<&'a str>,
+}
+
+impl<'a> Joined<'a> {
+    /// Joins `units`. An item two units share a hash for (a proc-macro
+    /// crate checked and built) is taken from the first.
+    pub fn new(units: &'a [Facts]) -> Joined<'a> {
+        let mut joined = Joined::default();
+        for unit in units {
+            joined.crates.insert(unit.crate_name.as_str());
+            for item in &unit.items {
+                joined
+                    .items
+                    .entry(item.hash)
+                    .or_insert((unit.crate_name.as_str(), item));
+                joined
+                    .by_path
+                    .entry((unit.crate_name.as_str(), item.path.as_str()))
+                    .or_insert(item.hash);
+            }
+            for &(from, to) in unit.calls.iter().chain(&unit.uses) {
+                joined.edges.entry(from).or_default().insert(to);
+            }
+            for end in &unit.ends {
+                joined.ends.entry(end.from).or_default().push(end);
+            }
+            for relation in &unit.impls {
+                joined
+                    .impls
+                    .entry(relation.trait_fn)
+                    .or_default()
+                    .insert(relation.impl_fn);
+            }
+        }
+        joined
+    }
+
+    /// The crate and item of `hash`, if a joined unit has it.
+    pub fn item(&self, hash: DefHash) -> Option<(&'a str, &'a Item)> {
+        self.items.get(&hash).copied()
+    }
+
+    /// Whether the unit of crate `name` is joined.
+    pub fn has_crate(&self, name: &str) -> bool {
+        self.crates.contains(name)
+    }
+
+    /// The item an end at `(krate, path)` names, if its crate's unit is
+    /// joined and has it: an end's path starts with its crate, an item's in
+    /// its own unit does not.
+    fn named(&self, krate: &str, path: &str) -> Option<DefHash> {
+        let path = path.strip_prefix(krate)?.strip_prefix("::")?;
+        self.by_path.get(&(krate, path)).copied()
+    }
+
+    /// The fingerprint of `roots` and every item of the workspace they
+    /// reach, never through or including an item of `excluded` (a wire
+    /// group's version constant, which is not a member: bumping it is the
+    /// point), with `origins` saying what the crates of its ends are.
+    /// Roots that are no joined unit's items are left out.
+    pub fn closure(
+        &self,
+        roots: &[DefHash],
+        excluded: &BTreeSet<DefHash>,
+        origins: &Origins,
+    ) -> WideClosure {
+        let mut seen: BTreeSet<DefHash> = BTreeSet::new();
+        let mut work: Vec<DefHash> = roots.to_vec();
+        while let Some(hash) = work.pop() {
+            if excluded.contains(&hash) || !self.items.contains_key(&hash) || !seen.insert(hash) {
+                continue;
+            }
+            if let Some(next) = self.edges.get(&hash) {
+                work.extend(next.iter().copied());
+            }
+            for end in self.ends.get(&hash).into_iter().flatten() {
+                if end.kind == EndKind::Open
+                    && let Some(trait_fn) = self.named(&end.crate_name, &end.path)
+                {
+                    work.extend(self.impls.get(&trait_fn).into_iter().flatten().copied());
+                }
+            }
+        }
+        let mut closure = WideClosure {
+            members: BTreeSet::new(),
+            ends: BTreeSet::new(),
+            expanded: BTreeSet::new(),
+            open: BTreeSet::new(),
+            packages: BTreeSet::new(),
+            unidentified: BTreeSet::new(),
+            fingerprint: Digest(0),
+        };
+        for hash in &seen {
+            let (krate, item) = self.items[hash];
+            closure.members.insert(Member {
+                crate_name: krate.to_owned(),
+                path: item.path.clone(),
+                kind: item.kind,
+                digest: item.digest,
+            });
+            for end in self.ends.get(hash).into_iter().flatten() {
+                let end_crate = end.crate_name.as_str();
+                // An end into a joined crate is the edge beside it.
+                if end.kind != EndKind::Open && self.crates.contains(end_crate) {
+                    continue;
+                }
+                let key = (end.crate_name.clone(), end.path.clone());
+                match end.kind {
+                    EndKind::Written => closure.ends.insert(key),
+                    EndKind::Expanded => closure.expanded.insert(key),
+                    EndKind::Open => closure.open.insert(key),
+                };
+                if end_crate == NO_CRATE
+                    || TOOLCHAIN_CRATES.contains(&end_crate)
+                    || self.crates.contains(end_crate)
+                    || origins.workspace.contains(end_crate)
+                {
+                    continue;
+                }
+                match origins.packages.get(end_crate) {
+                    Some(packages) => closure.packages.extend(packages.iter().cloned()),
+                    None => {
+                        closure.unidentified.insert(end_crate.to_owned());
+                    }
+                }
+            }
+        }
+        closure.fingerprint = Digest::of(&closure.text());
+        closure
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1554,6 +1782,136 @@ mod tests {
             open.text("codec")
                 .contains("open codec codec::Sink::write\n")
         );
+    }
+
+    /// Two units of a workspace (M4a): `types`, with a type, a helper and
+    /// an impl of its trait `Sink`, and `codec`, whose `encode` names them
+    /// by hash and as ends, writes through `dyn Sink`, and names the
+    /// version constant `VERSION`.
+    fn workspace() -> Vec<Facts> {
+        let types = Facts {
+            crate_name: "types".to_owned(),
+            kind: "lib".to_owned(),
+            items: vec![
+                item(10, "Join", Kind::Type, "pub struct Join { pub id: u32 }"),
+                item(11, "put_u32", Kind::Fn, "pub fn put_u32(v: u32) {}"),
+                item(
+                    12,
+                    "Sink::write",
+                    Kind::Fn,
+                    "fn write(&mut self, b: &[u8]);",
+                ),
+                item(13, "<Vec<u8> as Sink>::write", Kind::Fn, "fn write() {}"),
+                item(14, "unrelated", Kind::Fn, "fn unrelated() {}"),
+            ],
+            ends: vec![end(
+                11,
+                "core",
+                "core::num::<impl u32>::to_le_bytes",
+                EndKind::Written,
+            )],
+            impls: vec![crate::facts::ImplOf {
+                impl_fn: h(13),
+                trait_fn: h(12),
+                inherits: false,
+            }],
+            ..Facts::default()
+        };
+        let codec = Facts {
+            crate_name: "codec".to_owned(),
+            kind: "lib".to_owned(),
+            items: vec![
+                item(1, "encode", Kind::Fn, "fn encode() {}"),
+                item(2, "VERSION", Kind::Const, "pub const VERSION: u16 = 3;"),
+                item(3, "TAG", Kind::Const, "const TAG: u8 = 1;"),
+            ],
+            calls: vec![(h(1), h(11))],
+            uses: vec![(h(1), h(10)), (h(1), h(2)), (h(1), h(3))],
+            ends: vec![
+                end(1, "types", "types::put_u32", EndKind::Written),
+                end(1, "types", "types::Join", EndKind::Written),
+                end(1, "types", "types::Sink::write", EndKind::Open),
+                end(1, "adler2", "adler2::adler32_slice", EndKind::Written),
+                end(1, "le", "le::put", EndKind::Written),
+                end(
+                    1,
+                    "alloc",
+                    "alloc::vec::Vec::<T, A>::push",
+                    EndKind::Expanded,
+                ),
+            ],
+            ..Facts::default()
+        };
+        vec![types, codec]
+    }
+
+    #[test]
+    fn joined_closure() {
+        let units = workspace();
+        let joined = Joined::new(&units);
+        let mut origins = Origins::default();
+        origins
+            .workspace
+            .extend(["types".to_owned(), "codec".to_owned()]);
+        origins.packages.insert(
+            "adler2".to_owned(),
+            BTreeSet::from([Package {
+                name: "adler2".to_owned(),
+                version: "2.0.1".to_owned(),
+                source: "registry".to_owned(),
+            }]),
+        );
+        let excluded = BTreeSet::from([h(2)]);
+        let closure = joined.closure(&[h(1)], &excluded, &origins);
+        let digest = |n: usize, i: usize| units[n].items[i].digest;
+        // Members of both crates; the impl of the open end's trait method
+        // in the other unit; not the version constant, nor the unrelated
+        // item; ends into a joined crate are its items, not ends.
+        assert_eq!(
+            closure.text(),
+            format!(
+                "end adler2 adler2::adler32_slice\n\
+                 end core core::num::<impl u32>::to_le_bytes\n\
+                 end le le::put\n\
+                 item codec TAG const {}\n\
+                 item codec encode fn {}\n\
+                 item types <Vec<u8> as Sink>::write fn {}\n\
+                 item types Join type {}\n\
+                 item types put_u32 fn {}\n\
+                 open le\n\
+                 open types types::Sink::write\n\
+                 package adler2 2.0.1 registry\n",
+                digest(1, 2),
+                digest(1, 0),
+                digest(0, 3),
+                digest(0, 0),
+                digest(0, 1),
+            )
+        );
+        assert_eq!(closure.fingerprint, Digest::of(&closure.text()));
+        assert_eq!(closure.expanded.len(), 1);
+
+        // A helper in the other crate changed moves it; the constant's
+        // value, or an item nothing reaches, does not.
+        let mut changed = workspace();
+        changed[0].items[1].digest = item_digest("pub fn put_u32(v: u32) { x(); }");
+        let moved = Joined::new(&changed).closure(&[h(1)], &excluded, &origins);
+        assert_ne!(moved.fingerprint, closure.fingerprint);
+        let mut changed = workspace();
+        changed[1].items[1].digest = item_digest("pub const VERSION: u16 = 4;");
+        changed[0].items[4].digest = item_digest("fn unrelated() { y(); }");
+        let same = Joined::new(&changed).closure(&[h(1)], &excluded, &origins);
+        assert_eq!(same.fingerprint, closure.fingerprint);
+
+        // Without `types`'s unit, its items are written ends again.
+        let alone = &units[1..];
+        let partial = Joined::new(alone).closure(&[h(1)], &excluded, &origins);
+        assert!(partial.text().contains("end types types::put_u32\n"));
+        assert!(!partial.text().contains("open types\n"));
+
+        // Roots that reach each other count once, in any order.
+        let both = joined.closure(&[h(11), h(1), h(1)], &excluded, &origins);
+        assert_eq!(both, closure);
     }
 
     /// The same records in any order give the same fingerprint: nothing

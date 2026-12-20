@@ -79,8 +79,8 @@ pub enum Selection {
 /// Why a member is checked, in the order they are looked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reason {
-    /// A file in its directory, or its snapshot file, changed since the
-    /// base.
+    /// A file in its directory, or its snapshot or wire file, changed
+    /// since the base.
     Changed,
     /// It has a snapshot file: it has claims.
     Snapshot,
@@ -175,11 +175,10 @@ pub fn select(workspace: &Workspace, changed: &[String]) -> Selection {
         }
         if let Some(file) = path.strip_prefix(&snapshot_prefix) {
             for member in members.values() {
-                if member
-                    .targets
-                    .iter()
-                    .any(|(name, kind)| file == format!("{name}.{kind}.claims"))
-                {
+                if member.targets.iter().any(|(name, kind)| {
+                    file == format!("{name}.{kind}.claims")
+                        || file == format!("{name}.{kind}.{}", crate::wire::WIRE_EXTENSION)
+                }) {
                     touched.insert(member.name.as_str());
                 }
             }
@@ -767,8 +766,13 @@ step = deterministic, pure  # default `sim`
         );
         // Nothing changed: `sim` is still checked, for its claims.
         assert_eq!(select_in(&game, &[]), members(&[("sim", Reason::Snapshot)]));
-        // A change to `client`, or to its snapshot file, brings it in.
-        for path in ["client/src/main.rs", "warrant/client.lib.claims"] {
+        // A change to `client`, or to its snapshot or wire file, brings it
+        // in.
+        for path in [
+            "client/src/main.rs",
+            "warrant/client.lib.claims",
+            "warrant/client.lib.wire",
+        ] {
             assert_eq!(
                 select_in(&game, &[path, "sim/src/lib.rs"]),
                 members(&[("client", Reason::Changed), ("sim", Reason::Changed)]),

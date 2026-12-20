@@ -10,6 +10,7 @@
 //! assumed: the snapshot files are what warrant-lint computes, from a run that passed (`cargo warrant check`)
 //! implicit panics: none charged (`implicit_panics` unset): `pure`, or an effects bound without `may_panic`, rules out explicit panics only
 //! pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked
+//! wire: none
 //!
 //! 3 claim items on 2 lines in 1 file: 1 proven, 2 not
 //!   silenced: 0
@@ -56,6 +57,7 @@ use std::fmt;
 use crate::diff::markdown::{code, text};
 use crate::diff::{Builtin, Settings, beyond, without_generic_args};
 use crate::proofs::{PROOFS_EXTENSION, ProofsFile, ProofsHeader, Verdict, Verifier};
+use crate::wire::{Block, Level as WireLevel, WIRE_EXTENSION, WireFile};
 use crate::{
     Claims, ImplicitPanics, PanicKind, PointerWidths, Property, ReadError, SnapshotFile,
     SnapshotLine,
@@ -358,6 +360,11 @@ pub struct Report {
     verifiers: Vec<(ProofsHeader, Vec<String>)>,
     /// The functions proofs files mark `trusted`: `(crate heading, path)`.
     trusted: Vec<(String, String)>,
+    /// The wire files' blocks (M4a), each with its file's crate heading,
+    /// by file, then constant.
+    wire: Vec<(String, Block)>,
+    /// How many wire files there are.
+    wire_files: usize,
 }
 
 /// One crate file's items.
@@ -412,7 +419,29 @@ pub fn risk(
     let files: BTreeMap<String, String> = files.into_iter().collect();
     let mut read = Vec::new();
     let mut proofs = Vec::new();
+    let mut wire = Vec::new();
+    let mut wire_files = 0;
     for (file, text) in files {
+        if file.ends_with(&format!(".{WIRE_EXTENSION}")) {
+            match WireFile::parse(&text) {
+                Ok(read) => {
+                    wire_files += 1;
+                    let heading = format!("{} ({})", read.crate_name, read.kind);
+                    wire.extend(
+                        read.blocks
+                            .into_iter()
+                            .map(|block| (heading.clone(), block)),
+                    );
+                }
+                Err(error) => {
+                    return Err(RiskError {
+                        file,
+                        error: error.into(),
+                    });
+                }
+            }
+            continue;
+        }
         if file.ends_with(&format!(".{PROOFS_EXTENSION}")) {
             match ProofsFile::parse(&text) {
                 Ok(read) => proofs.push(read),
@@ -564,6 +593,8 @@ pub fn risk(
         notes,
         verifiers,
         trusted,
+        wire,
+        wire_files,
     })
 }
 
@@ -655,6 +686,7 @@ impl Report {
                 .to_owned(),
             panics,
             self.widths_line(),
+            self.wire_line(),
         ]
         .into_iter()
         .chain(self.verifiers.iter().map(|(header, crates)| {
@@ -673,6 +705,64 @@ impl Report {
             )
         }))
         .collect()
+    }
+
+    /// The header's line on the wire files (M4a): how many versions they
+    /// record, at each level, and the trusted base their fingerprints rest
+    /// on; `wire: none` without wire files.
+    fn wire_line(&self) -> String {
+        if self.wire_files == 0 {
+            return "wire: none".to_owned();
+        }
+        let count = |level: WireLevel| {
+            self.wire
+                .iter()
+                .filter(|(_, block)| block.level() == level)
+                .count()
+        };
+        let mut levels = vec![format!("{} proven", count(WireLevel::Proven))];
+        for (level, word) in [
+            (WireLevel::Conditional, "conditional"),
+            (WireLevel::Asserted, "asserted (kept)"),
+        ] {
+            let n = count(level);
+            if n > 0 {
+                levels.push(format!("{n} {word}"));
+            }
+        }
+        format!(
+            "wire: {} in {}: {}; std is trusted by the pinned toolchain, and each dependency by \
+             its version",
+            plural(self.wire.len(), "version", "versions"),
+            plural(self.wire_files, "file", "files"),
+            levels.join(", ")
+        )
+    }
+
+    /// The wire blocks at `level`, grouped by crate heading, each as its
+    /// line and the lines under it: for a kept block, the fingerprint it
+    /// was kept from; for one with open ends, each open end.
+    fn listed_wire(&self, level: WireLevel) -> Vec<(&str, Vec<WireLine>)> {
+        let mut groups: Vec<(&str, Vec<WireLine>)> = Vec::new();
+        for (heading, block) in self.wire.iter().filter(|(_, b)| b.level() == level) {
+            let line = format!("{} = {}", block.constant, block.version);
+            let details = match level {
+                WireLevel::Asserted => vec![format!(
+                    "kept from fp {}",
+                    block.kept_from.expect("a kept block")
+                )],
+                _ => block
+                    .open
+                    .iter()
+                    .map(|open| format!("open end {open}"))
+                    .collect(),
+            };
+            match groups.last_mut() {
+                Some((last, list)) if *last == heading => list.push((line, details)),
+                _ => groups.push((heading, vec![(line, details)])),
+            }
+        }
+        groups
     }
 
     /// The header's line on `pointer_widths` (#72): the machines
@@ -865,6 +955,26 @@ impl Report {
                 }
             }
         }
+        for (level, title, means) in WIRE_SECTIONS {
+            let listed = self.listed_wire(level);
+            if listed.is_empty() {
+                continue;
+            }
+            out.push_str(&format!(
+                "\n### {}\n\n{}.\n\n",
+                text(&capitalized(title)),
+                text(&capitalized(means))
+            ));
+            for (heading, blocks) in listed {
+                out.push_str(&format!("- {}\n", code(heading)));
+                for (line, details) in blocks {
+                    out.push_str(&format!("  - {}\n", code(&line)));
+                    for detail in details {
+                        out.push_str(&format!("    - {}\n", text(&detail)));
+                    }
+                }
+            }
+        }
         out
     }
 }
@@ -949,9 +1059,46 @@ impl fmt::Display for Report {
                 }
             }
         }
+        for (level, title, means) in WIRE_SECTIONS {
+            let listed = self.listed_wire(level);
+            if listed.is_empty() {
+                continue;
+            }
+            writeln!(f)?;
+            writeln!(f, "{title}: {means}")?;
+            for (heading, blocks) in listed {
+                writeln!(f, "  {heading}")?;
+                for (line, details) in blocks {
+                    writeln!(f, "    {line}")?;
+                    for detail in details {
+                        writeln!(f, "      {detail}")?;
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }
+
+/// A wire block's line in the risk map, and the lines under it.
+type WireLine = (String, Vec<String>);
+
+/// The sections of the wire blocks that are not proven (M4a): level,
+/// title, meaning.
+const WIRE_SECTIONS: [(WireLevel, &str, &str); 2] = [
+    (
+        WireLevel::Asserted,
+        "wire, asserted",
+        "a person kept a changed fingerprint under the same version (`cargo warrant wire \
+         --keep`), and nothing checked that the bytes did not change",
+    ),
+    (
+        WireLevel::Conditional,
+        "wire, conditional",
+        "the encoding changes only with its version, apart from open ends the fingerprint \
+         can't see into",
+    ),
+];
 
 #[cfg(test)]
 mod tests {
@@ -1033,6 +1180,7 @@ trusted, not listed: warrant-lint, and its built-in claims table for the standar
 assumed: the snapshot files are what warrant-lint computes, from a run that passed (`cargo warrant check`)
 implicit panics: none charged (`implicit_panics` unset): `pure`, or an effects bound without `may_panic`, rules out explicit panics only
 pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked
+wire: none
 ";
 
     #[test]
@@ -1424,6 +1572,57 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
     /// the implicit panics the setting layers is silenced by
     /// configuration; with the setting off, it replaces nothing.
     #[test]
+    fn wire_groups() {
+        let header =
+            "# warrant wire v1: crate `codec` (lib). Written by cargo-warrant; do not edit.\n";
+        let fp = "0123456789abcdef";
+        let wire = format!(
+            "{header}version codec::PROTOCOL_VERSION = 3, fp {fp}\n  roots: codec::encode_frame\n  \
+             fn codec::encode_frame {fp}\n\n\
+             version codec::SAVE_VERSION = 1, fp {fp}\n  roots: codec::encode_save\n  \
+             fn codec::encode_save {fp}\n  open types::Sink::write: dynamic dispatch, or a \
+             generic parameter whose type is not known\n\n\
+             version codec::STATE_VERSION = 2, fp {fp}\n  roots: codec::encode_state\n  \
+             fn codec::encode_state {fp}\n  # kept from fp fedcba9876543210\n"
+        );
+        let files = [
+            file("store.lib", "a = pure\n"),
+            ("codec.lib.wire".to_owned(), wire),
+        ];
+        let report = report(&files, &settings(&[], &[]));
+        let text = report.to_string();
+        let (header, rest) = text.split_once("\n\n").unwrap();
+        assert_eq!(
+            header.lines().last(),
+            Some(
+                "wire: 3 versions in 1 file: 1 proven, 1 conditional, 1 asserted (kept); std is \
+                 trusted by the pinned toolchain, and each dependency by its version"
+            )
+        );
+        assert_eq!(report.items(), 1);
+        let sections = rest.split_once("\nwire, asserted").unwrap().1;
+        assert_eq!(
+            sections,
+            ": a person kept a changed fingerprint under the same version (`cargo warrant wire \
+             --keep`), and nothing checked that the bytes did not change\n  codec (lib)\n    \
+             codec::STATE_VERSION = 2\n      kept from fp fedcba9876543210\n\n\
+             wire, conditional: the encoding changes only with its version, apart from open \
+             ends the fingerprint can't see into\n  codec (lib)\n    codec::SAVE_VERSION = 1\n      \
+             open end types::Sink::write: dynamic dispatch, or a generic parameter whose type \
+             is not known\n"
+        );
+        let markdown = report.markdown();
+        assert!(
+            markdown.contains("> wire: 3 versions in 1 file"),
+            "{markdown}"
+        );
+        assert!(markdown.contains("### Wire, conditional\n"), "{markdown}");
+        let broken = [("codec.lib.wire".to_owned(), "nonsense\n".to_owned())];
+        let error = risk(broken.to_vec(), &settings(&[], &[]), &builtin()).unwrap_err();
+        assert_eq!(error.file, "codec.lib.wire");
+    }
+
+    #[test]
     fn implicit_panics_in_the_header() {
         let files = [file("store.lib", "a = pure\n")];
         let with = |value: Option<ImplicitPanics>| {
@@ -1453,7 +1652,8 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
 trusted, not listed: warrant-lint, and its built-in claims table for the standard library, with the implicit panics `implicit_panics` selects
 assumed: the snapshot files are what warrant-lint computes, from a run that passed (`cargo warrant check`)
 implicit panics charged as `may_panic`: `calls`, `bounds`, `division` (`implicit_panics = \"charge\"`): `pure`, or an effects bound without `may_panic`, rules those out too; not charged: `overflow`
-pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked"
+pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked
+wire: none"
         );
         assert_eq!(
             sections(&charge),
@@ -1664,6 +1864,7 @@ conditional: proven apart from what callers pass, or, under `by(flux, requires)`
 > assumed: the snapshot files are what warrant-lint computes, from a run that passed (`cargo warrant check`)
 > implicit panics: none charged (`implicit_panics` unset): `pure`, or an effects bound without `may_panic`, rules out explicit panics only
 > pointer widths: `deterministic` covers machines of the checked target's width (`pointer_widths` unset): an `as` cast whose result depends on the width is not checked
+> wire: none
 
 | reason | count |
 |---|---|

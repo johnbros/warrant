@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v11: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v12: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -123,6 +123,13 @@
 //!   [`crate::flux::attributes`] writes it, or `(unread: <where from>)`
 //!   when the item's attributes may come from a macro the lint can't see
 //!   into. `cargo warrant prove` reads them with [`crate::flux::Marks`].
+//! - `wire <root> <constant> <crate> <path> <value>` (v12, M4a) for each
+//!   function of the unit with a `wire(version = PATH)` claim (a *root*):
+//!   the version constant it names, by its hash, its crate and its path as
+//!   `cargo warrant wire` prints it (the crate's name, then the path the
+//!   claims snapshot would print), and its value as rustc evaluates it, in
+//!   decimal. `cargo warrant wire` and `check` group the roots by constant
+//!   across the workspace (`crate::wire`).
 //! - `snapshot <line>`, once per line of the unit's rendered claims
 //!   snapshot, in order; none when the unit has no snapshot file.
 //!
@@ -153,8 +160,9 @@ use crate::{Claims, Marks};
 /// from (M3c): `item`, `uses` and `end`. `9` moves the impls reached
 /// through generic code out of `call` into `reached`, and adds `fp` (M3c).
 /// `10` adds `site`, for `cargo warrant prove` (M3c). `11` adds `flux`, the
-/// Flux attributes `prove` reads (#102).
-pub const FACTS_VERSION: u32 = 11;
+/// Flux attributes `prove` reads (#102). `12` adds `wire`, the roots of wire
+/// claims and their version constants (M4a).
+pub const FACTS_VERSION: u32 = 12;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -378,6 +386,23 @@ pub struct FluxRecord {
     pub attribute: crate::flux::Attribute,
 }
 
+/// A function with a `wire(version = PATH)` claim and the constant it names
+/// (v12, M4a).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WireRoot {
+    /// The function, in this unit.
+    pub root: DefHash,
+    /// The version constant, in any crate.
+    pub constant: DefHash,
+    /// The constant's crate.
+    pub crate_name: String,
+    /// The constant's path in its crate, as the claims snapshot prints a
+    /// path (`PROTOCOL_VERSION`, `wire::VERSION`).
+    pub path: String,
+    /// Its value, in decimal, with a `-` if negative.
+    pub value: String,
+}
+
 /// What the lint knows about one compiled unit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -420,6 +445,8 @@ pub struct Facts {
     /// The Flux attributes on each function and the items around it, when
     /// the lint was given a verifier (v11).
     pub flux: Vec<FluxRecord>,
+    /// The unit's wire roots and their version constants (v12).
+    pub wire: Vec<WireRoot>,
     /// The unit's rendered claims snapshot, `None` if it has none (its file
     /// would be removed).
     pub snapshot: Option<String>,
@@ -634,6 +661,15 @@ impl Facts {
                 record.attribute.text
             )
         });
+        let mut wire = self.wire.clone();
+        wire.sort();
+        wire.dedup();
+        let wire = wire.into_iter().map(|root| {
+            format!(
+                "wire\t{}\t{}\t{}\t{}\t{}",
+                root.root, root.constant, root.crate_name, root.path, root.value
+            )
+        });
         for record in records
             .into_iter()
             .chain(vouched)
@@ -644,6 +680,7 @@ impl Facts {
             .chain(fingerprints)
             .chain(sites)
             .chain(flux)
+            .chain(wire)
         {
             text.push_str(&record);
             text.push('\n');
@@ -783,6 +820,17 @@ impl Facts {
                     })
                 }
                 ["uses", from, to] => facts.uses.push((hash(from)?, hash(to)?)),
+                ["wire", root, constant, crate_name, path, value]
+                    if !crate_name.is_empty() && !path.is_empty() && is_integer(value) =>
+                {
+                    facts.wire.push(WireRoot {
+                        root: hash(root)?,
+                        constant: hash(constant)?,
+                        crate_name: crate_name.to_owned(),
+                        path: path.to_owned(),
+                        value: value.to_owned(),
+                    })
+                }
                 ["end", from, crate_name, path, kind]
                     if !crate_name.is_empty() && !path.is_empty() =>
                 {
@@ -806,6 +854,16 @@ impl Facts {
         facts.snapshot = snapshot;
         Ok(facts)
     }
+}
+
+/// Whether `text` is an integer in decimal as a `wire` record writes it:
+/// digits with no leading zero, after a `-` for a negative one.
+pub(crate) fn is_integer(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'))
+        && text != "-0"
 }
 
 /// How a field holds claims that may be unknown.
@@ -840,7 +898,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v11: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v12: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -1050,6 +1108,22 @@ mod tests {
                     },
                 },
             ],
+            wire: vec![
+                WireRoot {
+                    root: h(2),
+                    constant: h(10),
+                    crate_name: "store".to_owned(),
+                    path: "PROTOCOL_VERSION".to_owned(),
+                    value: "7".to_owned(),
+                },
+                WireRoot {
+                    root: h(1),
+                    constant: h(11),
+                    crate_name: "ids".to_owned(),
+                    path: "save::VERSION".to_owned(),
+                    value: "-1".to_owned(),
+                },
+            ],
             snapshot: Some(
                 "# header\norders::Notifier::notify = effects(network)  # trait\n".into(),
             ),
@@ -1061,7 +1135,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v11: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v12: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -1087,6 +1161,8 @@ mod tests {
              site\t00000000000000000000000000000002\tstore/src/pricing.rs:4:1\tpricing-sales_tax\n\
              flux\t00000000000000000000000000000002\t0\tfn\ttrusted\n\
              flux\t00000000000000000000000000000002\t1\tmod pricing\topts(check_overflow = \"none\")\n\
+             wire\t00000000000000000000000000000001\t0000000000000000000000000000000b\tids\tsave::VERSION\t-1\n\
+             wire\t00000000000000000000000000000002\t0000000000000000000000000000000a\tstore\tPROTOCOL_VERSION\t7\n\
              snapshot\t# header\n\
              snapshot\torders::Notifier::notify = effects(network)  # trait\n"
         );
@@ -1106,6 +1182,9 @@ mod tests {
         assert_eq!(read.ends, sample().ends);
         assert_eq!(read.reached, vec![(h(1), h(5))]);
         assert_eq!(read.fingerprints, sample().fingerprints);
+        let mut wire = sample().wire;
+        wire.sort();
+        assert_eq!(read.wire, wire);
         let mut sites = sample().sites;
         sites.sort();
         assert_eq!(read.sites, sites);
@@ -1164,7 +1243,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v11: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v12: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -1210,7 +1289,7 @@ mod tests {
             Facts::parse("# warrant facts v9: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(9))
         );
-        let header = "# warrant facts v11: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v12: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -1254,6 +1333,10 @@ mod tests {
             "end\t00000000000000000000000000000001\tcore\tcore::mem::swap",
             "end\t00000000000000000000000000000001\t\tcore::mem::swap\twritten",
             "end\t00000000000000000000000000000001\tcore\tcore::mem::swap\thashed",
+            "wire\t00000000000000000000000000000001\t00000000000000000000000000000002\tc\tV\t07",
+            "wire\t00000000000000000000000000000001\t00000000000000000000000000000002\tc\tV\t-0",
+            "wire\t00000000000000000000000000000001\t00000000000000000000000000000002\tc\tV\tx",
+            "wire\t00000000000000000000000000000001\t00000000000000000000000000000002\t\tV\t1",
             "other",
         ] {
             assert_eq!(
@@ -1264,7 +1347,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v11"
+            "line 1: the facts are format v1, and this reader reads v12"
         );
     }
 }

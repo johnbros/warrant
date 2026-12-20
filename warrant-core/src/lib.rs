@@ -51,6 +51,7 @@ pub mod since;
 mod snapshot;
 mod table;
 pub mod widths;
+pub mod wire;
 
 use std::collections::BTreeSet;
 use std::fmt;

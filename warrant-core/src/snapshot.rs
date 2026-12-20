@@ -502,6 +502,18 @@ pub enum ReadErrorKind {
     /// A proofs file, read beside the snapshot files, that does not read
     /// (`crate::proofs`).
     Proofs(crate::proofs::ProofsErrorKind),
+    /// A wire file, read beside the snapshot files, that does not read
+    /// (`crate::wire`, M4a).
+    Wire(crate::wire::WireErrorKind),
+}
+
+impl From<crate::wire::WireError> for ReadError {
+    fn from(error: crate::wire::WireError) -> ReadError {
+        ReadError {
+            line: error.line,
+            kind: ReadErrorKind::Wire(error.kind),
+        }
+    }
 }
 
 impl From<crate::proofs::ProofsError> for ReadError {
@@ -559,6 +571,7 @@ impl fmt::Display for ReadError {
                 write!(f, "the `warn` mark is v8's, and the header says v{version}")
             }
             ReadErrorKind::Proofs(kind) => write!(f, "{kind}"),
+            ReadErrorKind::Wire(kind) => write!(f, "{kind}"),
             ReadErrorKind::ProofMarkBeforeV9(version) => {
                 write!(
                     f,

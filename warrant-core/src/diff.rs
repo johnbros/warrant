@@ -89,7 +89,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::fingerprint::Digest;
 use crate::proofs::{PROOFS_EXTENSION, ProofsFile};
+use crate::wire::{Block, WIRE_EXTENSION, WireFile};
 use crate::{
     Claims, Defaults, Effect, Marks, Property, ReadError, SnapshotFile, SnapshotLine, Table,
 };
@@ -358,6 +360,13 @@ pub(crate) enum What {
         default: Unset,
         count: String,
     },
+    /// A wire file's block (M4a), by its version constant: its version and
+    /// fingerprint on each side.
+    Wire {
+        constant: String,
+        old: Option<(String, Digest)>,
+        new: Option<(String, Digest)>,
+    },
     /// An entry of the project's `dylint.toml`, `"key" = "claims"` in
     /// `section`, added, removed or changed: its claims on each side.
     Config {
@@ -506,6 +515,28 @@ impl fmt::Display for What {
                     value(new)
                 )
             }
+            What::Wire { constant, old, new } => match (old, new) {
+                (Some((old_version, old_fp)), Some((new_version, new_fp))) => {
+                    let version = if old_version == new_version {
+                        old_version.clone()
+                    } else {
+                        format!("{old_version} -> {new_version}")
+                    };
+                    let fp = if old_fp == new_fp {
+                        old_fp.to_string()
+                    } else {
+                        format!("{old_fp} -> {new_fp}")
+                    };
+                    write!(f, "version {constant} = {version}, fp {fp}")
+                }
+                (None, Some((version, fp))) => {
+                    write!(f, "added: version {constant} = {version}, fp {fp}")
+                }
+                (Some((version, fp)), None) => {
+                    write!(f, "removed: version {constant} = {version}, fp {fp}")
+                }
+                (None, None) => unreachable!("a block is on at least one side"),
+            },
             What::Config {
                 section,
                 key,
@@ -533,6 +564,7 @@ const FUNCTION: u8 = 2;
 const SETTING: u8 = 3;
 const CLAIMS_ENTRY: u8 = 4;
 const DEFAULT_ENTRY: u8 = 5;
+const WIRE_BLOCK: u8 = 6;
 
 impl Report {
     /// Whether nothing changed.
@@ -641,8 +673,8 @@ pub fn diff_with_settings(
     head_settings: &Settings,
     builtin: &Builtin,
 ) -> Result<Report, DiffError> {
-    let (base, base_proofs) = read_all(base, Side::Base)?;
-    let (head, head_proofs) = read_all(head, Side::Head)?;
+    let (base, base_proofs, base_wire) = read_all(base, Side::Base)?;
+    let (head, head_proofs, head_wire) = read_all(head, Side::Head)?;
     let names: BTreeSet<&String> = base.keys().chain(head.keys()).collect();
     let mut files = Vec::new();
     let mut kept = Vec::new();
@@ -661,6 +693,8 @@ pub fn diff_with_settings(
             kept.push((format!("{} ({})", file.crate_name, file.kind), unchanged));
         }
     }
+    // The wire files, after the crate files (M4a).
+    files.extend(wire_files(&base_wire, &head_wire));
     let mut config: Vec<Entry> = implicit_panics_entry(&base, &head, base_settings, head_settings)
         .into_iter()
         .chain(pointer_widths_entry(
@@ -1124,9 +1158,14 @@ pub(crate) fn without_generic_args(path: &str) -> String {
     out
 }
 
-/// Reads one side's files: the claims snapshots, and the proofs files
-/// (`<crate>.<kind>.proofs`, M3c) given with them, by name.
-pub(crate) type Files = (BTreeMap<String, SnapshotFile>, BTreeMap<String, ProofsFile>);
+/// Reads one side's files: the claims snapshots, the proofs files
+/// (`<crate>.<kind>.proofs`, M3c) and the wire files (`<crate>.<kind>.wire`,
+/// M4a) given with them, by name.
+pub(crate) type Files = (
+    BTreeMap<String, SnapshotFile>,
+    BTreeMap<String, ProofsFile>,
+    BTreeMap<String, WireFile>,
+);
 
 pub(crate) fn read_all(
     files: impl IntoIterator<Item = (String, String)>,
@@ -1135,7 +1174,21 @@ pub(crate) fn read_all(
     let files: BTreeMap<String, String> = files.into_iter().collect();
     let mut snapshots = BTreeMap::new();
     let mut proofs = BTreeMap::new();
+    let mut wire = BTreeMap::new();
     for (file, text) in files {
+        if file.ends_with(&format!(".{WIRE_EXTENSION}")) {
+            match WireFile::parse(&text) {
+                Ok(read) => wire.insert(file, read),
+                Err(error) => {
+                    return Err(DiffError {
+                        side,
+                        file,
+                        error: error.into(),
+                    });
+                }
+            };
+            continue;
+        }
         if file.ends_with(&format!(".{PROOFS_EXTENSION}")) {
             match ProofsFile::parse(&text) {
                 Ok(read) => proofs.insert(file, read),
@@ -1154,7 +1207,152 @@ pub(crate) fn read_all(
             Err(error) => return Err(DiffError { side, file, error }),
         };
     }
-    Ok((snapshots, proofs))
+    Ok((snapshots, proofs, wire))
+}
+
+/// The wire files of the two sides compared (M4a, `docs/DESIGN.md`,
+/// *Milestone 4*), each under its own heading, `wire <file>`, blocks
+/// matched by constant:
+///
+/// - another fingerprint under the same version, the head block kept:
+///   warrant weakened; not kept: voided (`wire` and `check` don't let this
+///   through, so a file written by hand or by an older tool);
+/// - a higher version: coverage, with a note if the fingerprint did not
+///   move; a lower one: voided;
+/// - an open end added: warrant weakened; removed: strengthened;
+/// - a block added: coverage; removed: warrant weakened, since the code may
+///   still be there with nothing guarding its encoding.
+///
+/// What moved ([`crate::wire::moved`]) is listed under each changed block.
+fn wire_files(
+    base: &BTreeMap<String, WireFile>,
+    head: &BTreeMap<String, WireFile>,
+) -> Vec<FileReport> {
+    let names: BTreeSet<&String> = base.keys().chain(head.keys()).collect();
+    let mut reports = Vec::new();
+    for name in names {
+        let (old_file, new_file) = (base.get(name), head.get(name));
+        let constants: BTreeSet<&String> = old_file
+            .into_iter()
+            .chain(new_file)
+            .flat_map(|file| file.blocks.iter().map(|block| &block.constant))
+            .collect();
+        let mut entries = Vec::new();
+        for constant in constants {
+            let old = old_file.and_then(|file| file.block(constant));
+            let new = new_file.and_then(|file| file.block(constant));
+            if let Some(entry) = wire_entry(constant, old, new) {
+                entries.push(entry);
+            }
+        }
+        if entries.is_empty() {
+            continue;
+        }
+        sort_entries(&mut entries);
+        reports.push(FileReport {
+            name: name.clone(),
+            heading: format!("wire {name}"),
+            notes: Vec::new(),
+            entries,
+        });
+    }
+    reports
+}
+
+/// The entry for one constant's block, `None` if it did not change.
+fn wire_entry(constant: &str, old: Option<&Block>, new: Option<&Block>) -> Option<Entry> {
+    let pair = |block: &Block| (block.version.clone(), block.fingerprint);
+    let mut changes = Vec::new();
+    match (old, new) {
+        (None, None) => return None,
+        (None, Some(new)) => changes.push(Change::new(
+            Some(Class::Coverage),
+            format!(
+                "a version group added: {} roots, {} members",
+                new.roots.len(),
+                new.members.len()
+            ),
+        )),
+        (Some(_), None) => changes.push(Change::new(
+            Some(Class::Weakened),
+            "a version group removed: the code may still be there, with nothing guarding its encoding"
+                .to_owned(),
+        )),
+        (Some(old), Some(new)) => {
+            if old == new {
+                return None;
+            }
+            let same_fp = old.fingerprint == new.fingerprint;
+            match crate::wire::compare_versions(&new.version, &old.version) {
+                std::cmp::Ordering::Greater if same_fp => changes.push(Change::new(
+                    Some(Class::Coverage),
+                    format!(
+                        "version {} -> {} with no change the fingerprint sees: the change may be in what it can't see (open ends, std), or the bump is not needed",
+                        old.version, new.version
+                    ),
+                )),
+                std::cmp::Ordering::Greater => changes.push(Change::new(
+                    Some(Class::Coverage),
+                    format!("version {} -> {}", old.version, new.version),
+                )),
+                std::cmp::Ordering::Less => changes.push(Change::new(
+                    Some(Class::Voided),
+                    format!(
+                        "version {} -> {}: lowered, so a number old peers or old files may hold is reused",
+                        old.version, new.version
+                    ),
+                )),
+                std::cmp::Ordering::Equal if same_fp => {}
+                std::cmp::Ordering::Equal if new.kept_from.is_some() => {
+                    changes.push(Change::new(
+                        Some(Class::Weakened),
+                        format!(
+                            "fingerprint changed under version {}, kept: a person says the bytes did not change",
+                            new.version
+                        ),
+                    ))
+                }
+                std::cmp::Ordering::Equal => changes.push(Change::new(
+                    Some(Class::Voided),
+                    format!("fingerprint changed without a version bump (still {})", new.version),
+                )),
+            }
+            for line in crate::wire::moved(old, new) {
+                let class = if line.starts_with("open end added: ") {
+                    Some(Class::Weakened)
+                } else if line.starts_with("open end removed: ") {
+                    Some(Class::Strengthened)
+                } else {
+                    None
+                };
+                changes.push(Change::new(class, line));
+            }
+            if changes.iter().all(|change| change.class.is_none()) {
+                // Only lines no class covers (a mark or a root's name):
+                // listed as coverage.
+                changes.insert(
+                    0,
+                    Change::new(Some(Class::Coverage), "the block changed".to_owned()),
+                );
+            }
+        }
+    }
+    let class = changes
+        .iter()
+        .filter_map(|change| change.class)
+        .min()
+        .unwrap_or(Class::Coverage);
+    Some(Entry {
+        class,
+        key: (WIRE_BLOCK, constant.to_owned()),
+        what: What::Wire {
+            constant: constant.to_owned(),
+            old: old.map(pair),
+            new: new.map(pair),
+        },
+        changes,
+        consumers: None,
+    })
 }
 
 /// The proofs file beside the claims snapshot `name`.
@@ -2090,6 +2288,115 @@ store (lib)
         assert_eq!(report.count(Class::Weakened), 2);
         assert_eq!(report.count(Class::Strengthened), 1);
         assert_eq!(report.count(Class::Coverage), 1);
+    }
+
+    /// A wire file for `codec (lib)` with `blocks` after its header.
+    fn wire(blocks: &str) -> (String, String) {
+        (
+            "codec.lib.wire".to_owned(),
+            format!(
+                "# warrant wire v1: crate `codec` (lib). Written by cargo-warrant; do not \
+                 edit.\n{blocks}"
+            ),
+        )
+    }
+
+    /// Each class of a wire block's change (M4a), under the file's heading
+    /// after the crate files.
+    #[test]
+    fn wire_blocks() {
+        let block = |constant: &str, version: u32, fp: &str, extra: &str| {
+            format!(
+                "version codec::{constant} = {version}, fp {fp}\n  roots: codec::encode\n  \
+                 fn codec::encode 1111111111111111\n{extra}"
+            )
+        };
+        let (a, b) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb");
+        let base = wire(&format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            block("BUMPED", 7, a, ""),
+            block("KEPT", 7, a, ""),
+            block("LOWERED", 7, a, ""),
+            block("NEEDLESS", 7, a, ""),
+            block("REMOVED", 1, a, ""),
+            block(
+                "VOIDED",
+                7,
+                a,
+                "  open codec::Sink::write: dynamic dispatch\n"
+            ),
+        ));
+        let head = wire(&format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            block("ADDED", 1, a, ""),
+            block(
+                "BUMPED",
+                8,
+                b,
+                "  fn codec::put 2222222222222222\n  open codec::Sink::write: dynamic dispatch\n"
+            ),
+            block("KEPT", 7, b, "  # kept from fp aaaaaaaaaaaaaaaa\n"),
+            block("LOWERED", 6, a, ""),
+            block("NEEDLESS", 8, a, ""),
+            block("VOIDED", 7, b, "  end core::<u32>::to_le_bytes\n"),
+        ));
+        let report = report(std::slice::from_ref(&base), &[head]);
+        assert_eq!(
+            report.to_string(),
+            "\
+wire codec.lib.wire
+  voided:
+    version codec::LOWERED = 7 -> 6, fp aaaaaaaaaaaaaaaa
+      version 7 -> 6: lowered, so a number old peers or old files may hold is reused
+    version codec::VOIDED = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      fingerprint changed without a version bump (still 7)
+      end added: core::<u32>::to_le_bytes
+      open end removed: codec::Sink::write: dynamic dispatch
+  warrant weakened:
+    version codec::BUMPED = 7 -> 8, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      version 7 -> 8
+      added: fn codec::put
+      open end added: codec::Sink::write: dynamic dispatch
+    version codec::KEPT = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      fingerprint changed under version 7, kept: a person says the bytes did not change
+    removed: version codec::REMOVED = 1, fp aaaaaaaaaaaaaaaa
+      a version group removed: the code may still be there, with nothing guarding its encoding
+  coverage:
+    added: version codec::ADDED = 1, fp aaaaaaaaaaaaaaaa
+      a version group added: 1 roots, 1 members
+    version codec::NEEDLESS = 7 -> 8, fp aaaaaaaaaaaaaaaa
+      version 7 -> 8 with no change the fingerprint sees: the change may be in what it can't see (open ends, std), or the bump is not needed
+"
+        );
+        assert!(report.is_voided());
+        assert_eq!(report.count(Class::Weakened), 3);
+        // The same file on both sides: nothing changed. A file that does
+        // not read stops the diff.
+        assert!(diff(vec![base.clone()], vec![base]).unwrap().is_empty());
+        let error = diff(Vec::new(), vec![wire("version x\n")]).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("codec.lib.wire: line 2: a block starts with")
+        );
+        // Markdown names each block.
+        let markdown = report_of_markdown();
+        assert!(
+            markdown.contains(
+                "version `codec::V`: `7, fp aaaaaaaaaaaaaaaa` → `8, fp aaaaaaaaaaaaaaaa`"
+            ),
+            "{markdown}"
+        );
+    }
+
+    fn report_of_markdown() -> String {
+        let (a, b) = (
+            "version codec::V = 7, fp aaaaaaaaaaaaaaaa\n  roots: codec::e\n",
+            "version codec::V = 8, fp aaaaaaaaaaaaaaaa\n  roots: codec::e\n",
+        );
+        diff(vec![wire(a)], vec![wire(b)])
+            .unwrap()
+            .markdown(Class::Voided)
     }
 
     /// A proofs file for `fx (lib)`, with `settings` and `entries`.

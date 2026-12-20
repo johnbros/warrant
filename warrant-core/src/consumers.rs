@@ -726,7 +726,10 @@ fn voided_paths(what: &What) -> Vec<&str> {
         // `dylint.toml`'s entries are never in a file's report: the facts
         // have no edges to functions outside the workspace, which is what
         // most of them are about.
-        What::File { .. } | What::Setting { .. } | What::Config { .. } => Vec::new(),
+        // A wire block (M4a) is about an encoding, not a function's claims.
+        What::File { .. } | What::Setting { .. } | What::Config { .. } | What::Wire { .. } => {
+            Vec::new()
+        }
     }
 }
 
