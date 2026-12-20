@@ -644,6 +644,46 @@ impl<S> Table<S> {
         }
     }
 
+    /// Whether an entry says anything about `path` or what lies under it:
+    /// one that matches it ([`Table::lookup`]), or one for a path below it
+    /// (`path::...`, a prefix `path::*` included). An impl key mentions
+    /// nothing but itself.
+    ///
+    /// The lint names an item that has more than one path by the one the
+    /// table mentions (#87): a trait defined in one crate and re-exported by
+    /// another, whose entries the project wrote under the second.
+    ///
+    /// ```
+    /// use warrant_core::Table;
+    ///
+    /// let mut table = Table::new();
+    /// table.insert("serde::*", "pure, deterministic", ()).unwrap();
+    /// table.insert("codec::de::Reader::next", "pure", ()).unwrap();
+    ///
+    /// assert!(table.mentions("serde::Deserialize"));
+    /// assert!(table.mentions("codec::de::Reader"));
+    /// assert!(table.mentions("codec::de"));
+    /// assert!(!table.mentions("codec::de::Re"));
+    /// assert!(!table.mentions("serde_core::de::Deserialize"));
+    /// assert!(table.mentions("serde"));
+    /// ```
+    pub fn mentions(&self, path: &str) -> bool {
+        if path.starts_with('<') {
+            return self.entries.contains_key(path);
+        }
+        if self.lookup(path).is_some() {
+            return true;
+        }
+        let below = format!("{path}::");
+        self.entries
+            .range::<str, _>((
+                std::ops::Bound::Included(below.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            .is_some_and(|(key, _)| key.starts_with(&below))
+    }
+
     /// Every entry, ordered by pattern.
     pub fn entries(&self) -> impl Iterator<Item = &Entry<S>> {
         self.entries.values()

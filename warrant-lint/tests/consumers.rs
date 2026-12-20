@@ -9,7 +9,9 @@
 //! decide whether `cargo dylint`'s error block is printed (#75); `check` on
 //! part of a temporary copy, selected with `-p` and
 //! `--exclude` (#53); and `check --since` on a copy in a repository with a
-//! crate that has no claims (#59).
+//! crate that has no claims (#59); and `facts` and `check` on a temporary
+//! workspace that decodes through a facade crate's re-exported traits
+//! (#87, #88).
 //!
 //! These live with the lint rather than with `cargo-warrant` because they
 //! need `cargo-dylint` (and `dylint-link`) on `PATH`, as `tests/shop.rs`
@@ -1019,6 +1021,196 @@ fn check_since_a_revision() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// A workspace in the shape of one that decodes with serde (#87, #88),
+/// with standalone crates in its place: `wire_core` defines the traits, as
+/// `serde_core` does, with a `DecodeOwned` implemented for every `T:
+/// for<'de> Decode<'de>`; `wire` re-exports them, as `serde` does; `codec`
+/// decodes with `wire_core` alone, as `serde_json` does. Those three are
+/// outside the workspace, as dependencies from a registry would be. `types`
+/// implements `Decode` through `wire`, with an impl that reads the clock;
+/// `server` decodes with `codec`, and depends on neither `wire` nor
+/// `wire_core`, so rustc names the trait `wire_core::de::Decode` there.
+/// The table's entries are written for `wire` and `codec`, the crates the
+/// project names.
+const FACADE: &[(&str, &str)] = &[
+    (
+        "Cargo.toml",
+        "[workspace]\nresolver = \"3\"\nmembers = [\"types\", \"server\"]\nexclude = [\"vendor\"]\n",
+    ),
+    (
+        "dylint.toml",
+        "[warrant_lint.claims]\n\"wire::*\" = \"pure, deterministic\"\n\
+         \"codec::*\" = \"pure, deterministic\"\n",
+    ),
+    (
+        "vendor/wire_core/Cargo.toml",
+        "[package]\nname = \"wire_core\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    ),
+    (
+        "vendor/wire_core/src/lib.rs",
+        "pub mod de {
+    pub trait Decode<'de>: Sized {
+        fn decode(text: &'de str) -> Self;
+    }
+
+    pub trait DecodeOwned: for<'de> Decode<'de> {}
+
+    impl<T> DecodeOwned for T where T: for<'de> Decode<'de> {}
+}
+
+pub use de::Decode;
+",
+    ),
+    (
+        "vendor/wire/Cargo.toml",
+        "[package]\nname = \"wire\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\nwire_core = { path = \"../wire_core\" }\n",
+    ),
+    (
+        "vendor/wire/src/lib.rs",
+        "pub use wire_core::{Decode, de};\n",
+    ),
+    (
+        "vendor/codec/Cargo.toml",
+        "[package]\nname = \"codec\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\nwire_core = { path = \"../wire_core\" }\n",
+    ),
+    (
+        "vendor/codec/src/lib.rs",
+        "pub fn from_text<'a, T: wire_core::Decode<'a>>(text: &'a str) -> T {
+    T::decode(text)
+}
+
+pub fn from_owned<T: wire_core::de::DecodeOwned>(text: String) -> T {
+    T::decode(&text)
+}
+",
+    ),
+    (
+        "types/Cargo.toml",
+        "[package]\nname = \"types\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\nwire = { path = \"../vendor/wire\" }\n",
+    ),
+    (
+        "types/src/lib.rs",
+        "/// A time stamp, decoded from nothing but the clock.
+pub struct Stamp(pub u128);
+
+impl<'de> wire::Decode<'de> for Stamp {
+    fn decode(_text: &'de str) -> Stamp {
+        Stamp(std::time::Instant::now().elapsed().as_nanos())
+    }
+}
+",
+    ),
+    (
+        "server/src/lib.rs",
+        "use types::Stamp;
+use warrant_macros::warrant;
+
+/// Through a bound on `Decode`.
+#[warrant(pure, deterministic)]
+pub fn borrowed(text: &str) -> Stamp {
+    codec::from_text(text)
+}
+
+/// Through a bound on `DecodeOwned`, a blanket impl over a higher-ranked
+/// bound on `Decode` (#88).
+#[warrant(pure, deterministic)]
+pub fn owned(text: String) -> Stamp {
+    codec::from_owned(text)
+}
+",
+    ),
+];
+
+/// What `cargo warrant facts` prints for [`FACADE`]: `server` took the
+/// entry `"wire::*"`'s word for `Stamp`'s `decode` at both calls.
+const FACADE_FACTS: &str = "\
+server (lib)
+  fn borrowed = deterministic, pure
+  fn owned = deterministic, pure
+  vouched borrowed (declared: deterministic, pure) -> <Stamp as wire::Decode>::decode in types, taken as deterministic, pure: calls `codec::from_text`, which may call `<types::Stamp as wire_core::de::Decode>::decode`, at server/src/lib.rs:7:5
+  vouched owned (declared: deterministic, pure) -> <Stamp as wire::Decode>::decode in types, taken as deterministic, pure: calls `codec::from_owned`, which may call `<types::Stamp as wire_core::de::Decode>::decode`, at server/src/lib.rs:14:5
+  snapshot: 3 lines
+types (lib)
+  fn <Stamp as wire::Decode>::decode
+  exceeds <Stamp as wire::Decode>::decode of wire::Decode::decode = deterministic, pure, treated as unknown; it calls `std::time::Instant::elapsed`, which has effect `clock`; it calls `std::time::Instant::now`, which has effect `clock`
+  snapshot: none
+";
+
+/// What `cargo warrant check` reports on [`FACADE`]: both decode functions
+/// rely on an impl that reads the clock.
+const FACADE_CHECK: &str = r##"error: `borrowed` is declared `deterministic` and `pure` but calls `codec::from_text`, which may call `<types::Stamp as wire_core::de::Decode>::decode`, whose claims are unknown
+  --> server/src/lib.rs:7:5
+  = note: in `types`, `<Stamp as wire::Decode>::decode` has no `#[warrant]` claim, and does more than the claims the table gives `wire::Decode::decode`, `deterministic, pure`
+  = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
+  = note: it calls `std::time::Instant::now`, which has effect `clock`
+  = note: the claims on `wire::Decode::decode` come from `dylint.toml`: `"wire::*" = "pure, deterministic"`
+  = note: only markers cross crates, so the check of `server (lib)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<Stamp as wire::Decode>::decode` does with `#[warrant(...)]` in `types`; code that calls it is then checked against that
+
+error: `owned` is declared `deterministic` and `pure` but calls `codec::from_owned`, which may call `<types::Stamp as wire_core::de::Decode>::decode`, whose claims are unknown
+  --> server/src/lib.rs:14:5
+  = note: in `types`, `<Stamp as wire::Decode>::decode` has no `#[warrant]` claim, and does more than the claims the table gives `wire::Decode::decode`, `deterministic, pure`
+  = note: it calls `std::time::Instant::elapsed`, which has effect `clock`
+  = note: it calls `std::time::Instant::now`, which has effect `clock`
+  = note: the claims on `wire::Decode::decode` come from `dylint.toml`: `"wire::*" = "pure, deterministic"`
+  = note: only markers cross crates, so the check of `server (lib)` took the table's claims for it, `deterministic, pure`; joined with what each crate's check found, calls to it are told its claims are unknown
+  = help: declare what `<Stamp as wire::Decode>::decode` does with `#[warrant(...)]` in `types`; code that calls it is then checked against that
+
+check failed: 2 errors
+"##;
+
+/// `cargo warrant facts` and `check` on [`FACADE`]: entries written for the
+/// crate that re-exports a trait apply where rustc names it by the crate
+/// that defines it (#87), and a bound on a trait implemented by a blanket
+/// impl over a higher-ranked bound reaches the impl it selects (#88).
+/// Before either, `server` recorded no `vouched` record, and `check`
+/// passed.
+#[test]
+fn check_through_a_facade() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("facade");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    for (file, text) in FACADE {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let macros = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../warrant-macros")
+        .canonicalize()
+        .unwrap();
+    std::fs::write(
+        dir.join("server/Cargo.toml"),
+        format!(
+            "[package]\nname = \"server\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+             [dependencies]\ncodec = {{ path = \"../vendor/codec\" }}\n\
+             types = {{ path = \"../types\" }}\nwarrant-macros = {{ path = {:?} }}\n",
+            macros.display().to_string()
+        ),
+    )
+    .unwrap();
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&dir)
+        .args(["generate-lockfile", "--quiet", "--offline"]);
+    scrub_env(&mut command);
+    assert!(command.status().unwrap().success());
+
+    let output = warrant(&dir, &["facts"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "\n{stderr}");
+    assert_eq!(stdout(&output), FACADE_FACTS, "\n{stderr}");
+
+    let output = warrant(&dir, &["check"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stdout(&output), FACADE_CHECK, "\n{stderr}");
+    assert_eq!(output.status.code(), Some(1));
 }
 
 /// Copies the shop to `to`, with `warrant-macros` found from there.

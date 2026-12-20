@@ -581,6 +581,7 @@ struct Noted {
 pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
     dylint_linting::init_config(sess);
     let config = Arc::new(Config::load());
+    paths::use_config(Arc::clone(&config));
     lint_store.register_lints(&[
         WARRANT_DETERMINISTIC,
         WARRANT_EFFECTS,
@@ -2667,12 +2668,20 @@ impl Warrant {
             .collect();
         while let Some((clause, depth, given)) = work.pop() {
             for clause in ty::elaborate::elaborate(tcx, [clause]) {
-                let Some(predicate) = clause
-                    .as_trait_clause()
-                    .and_then(|predicate| predicate.no_bound_vars())
-                else {
+                let Some(predicate) = clause.as_trait_clause() else {
                     continue;
                 };
+                // A higher-ranked bound (`T: for<'de> Deserialize<'de>`,
+                // which serde's `DeserializeOwned` stands for as a
+                // supertrait and through its blanket impl, #88) holds at
+                // every lifetime, and selects the same impl at each: impl
+                // selection after type checking ignores lifetimes, as
+                // codegen's does. Bound types or constants, which stable
+                // Rust can't write, stay bound and are skipped below.
+                let predicate = tcx.instantiate_bound_regions_with_erased(predicate);
+                if predicate.trait_ref.has_escaping_bound_vars() {
+                    continue;
+                }
                 let trait_id = predicate.def_id();
                 if predicate.polarity != ty::ClausePolarity::Positive
                     || tcx.is_fn_trait(trait_id)
