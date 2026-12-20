@@ -27,7 +27,8 @@
 //! (`mir_promoted`), as for drops, before any optimisation: an assert whose
 //! condition rustc's constant folding would remove later is still there. So
 //! the condition is folded here, with what is known in the body without
-//! any flow analysis ([`Fold`]): constants, locals assigned once from them,
+//! any flow analysis ([`Fold`]): constants, locals assigned once from them
+//! (and the parts of a tuple, a struct or an array assigned once, #86),
 //! and the values an operand may hold as far as its expression shows
 //! (#82): the shapes #32 accepts as indices of an array (`i % N`, `i & M`),
 //! `>>` by a constant, casts that keep every value, `clamp`, and the
@@ -337,12 +338,57 @@ pub struct Bound {
     pub range: Range,
     /// Whether that is every value of its type: nothing narrower was found.
     pub any: bool,
-    /// Whether it is written as a constant (a literal or a `const` item).
+    /// Whether its range is one value: a literal, a `const` item, a
+    /// constant expression (`1237 << 16`), a local assigned once from one,
+    /// and the like, whose value the source shows (#86).
     pub constant: bool,
     /// The variable it is, if it is one.
     pub name: Option<Symbol>,
     /// The expression it is.
     pub span: Option<Span>,
+    /// If its range is every value of its type, why nothing narrower could
+    /// be found, when that is one of [`Unknown`]'s reasons (#86).
+    pub unknown: Option<Unknown>,
+}
+
+/// Why nothing is known of a value beyond its type (#86): the value is a
+/// `source` that [`Fold`] doesn't follow, or a `part` of one (a field or an
+/// element). A part is followed only into a tuple, a struct or an array
+/// built in the body and assigned once (`let (p, q) = (a, b)`); a local
+/// bound by a pattern from anything else is a part of something not
+/// followed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unknown {
+    pub part: Option<Part>,
+    pub source: Source,
+}
+
+/// A part of a value: [`Unknown::part`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// A field, of a tuple, a struct, an enum's variant or a union.
+    Field,
+    /// An element of an array or a slice.
+    Element,
+}
+
+/// What a value not followed is: [`Unknown::source`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A parameter, whatever its callers pass (#47).
+    Parameter,
+    /// A local assigned in more than one place in MIR: reassigned, or the
+    /// value of an `if` or a `match`, which each arm assigns.
+    Reassigned,
+    /// A local that is borrowed.
+    Borrowed,
+    /// What a call returns, but for the calls [`Fold::range`] follows.
+    Returned,
+    /// A value read through a reference or a pointer.
+    Referenced,
+    /// Anything else whose part is read: an enum's variant, a union, an
+    /// array repeated (`[x; 4]`) or indexed by a value, and so on.
+    NotBuilt,
 }
 
 /// The operands of an overflow check that may fail (one, for a negation),
@@ -416,7 +462,8 @@ enum Def<'a, 'tcx> {
 
 /// Folds an assert's condition with what the body says without flow
 /// analysis: constants (evaluated as rustc evaluates them), and locals
-/// assigned exactly once, never borrowed and not parameters, through the
+/// assigned exactly once, never borrowed and not parameters (and the parts
+/// of such a local assigned a tuple, a struct or an array, #86), through the
 /// operators MIR building puts between them and the assert (comparisons,
 /// `!`, `&` and `|` on booleans, integer casts, arithmetic on constants and
 /// its overflow flag). Where a comparison or an overflow flag is not
@@ -432,6 +479,8 @@ struct Fold<'a, 'tcx> {
     /// Each local's one definition, if it has exactly one and is a plain
     /// local that is never borrowed.
     defs: Vec<Option<Def<'a, 'tcx>>>,
+    /// For a local with no definition in `defs`, why, for the diagnostic.
+    why: Vec<Option<Source>>,
     /// The range found for each local's definition, once worked out.
     found: RefCell<Vec<Option<Option<Range>>>>,
 }
@@ -442,11 +491,12 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
         let mut count = vec![0_u32; n];
         let mut defs: Vec<Option<Def<'a, 'tcx>>> = vec![None; n];
         let mut borrowed = vec![false; n];
-        let fold = |defs| Fold {
+        let fold = |defs, why| Fold {
             tcx,
             typing_env: ty::TypingEnv::post_analysis(tcx, def.to_def_id()),
             body,
             defs,
+            why,
             found: RefCell::new(vec![None; n]),
         };
         for data in body.basic_blocks.iter() {
@@ -490,18 +540,28 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                 }
                 TerminatorKind::InlineAsm { .. } => {
                     // Its outputs are not followed: give up on the body.
-                    return fold(vec![None; n]);
+                    return fold(vec![None; n], vec![None; n]);
                 }
                 _ => {}
             }
         }
+        let mut why = vec![None; n];
         for (i, def) in defs.iter_mut().enumerate() {
             let parameter = (1..=body.arg_count).contains(&i);
+            why[i] = if parameter {
+                Some(Source::Parameter)
+            } else if count[i] > 1 {
+                Some(Source::Reassigned)
+            } else if borrowed[i] {
+                Some(Source::Borrowed)
+            } else {
+                None
+            };
             if count[i] != 1 || borrowed[i] || parameter {
                 *def = None;
             }
         }
-        fold(defs)
+        fold(defs, why)
     }
 
     /// The one definition of `local`, if it is an assignment.
@@ -509,6 +569,62 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
         match self.defs[local.as_usize()]? {
             Def::Rvalue(rvalue) => Some(rvalue),
             Def::Call(..) => None,
+        }
+    }
+
+    /// The operand that the part `elem` of `local` is, if `local` is
+    /// assigned once from a tuple, a struct or an array built in the body
+    /// (#86): `(a, b).1` is `b`, `P { x: a, .. }.x` is `a`, `[a, b][0]` is
+    /// `a`. That is how MIR building binds a pattern on such an expression:
+    /// `let (p, q) = (a, b)` is a tuple, then `p = tmp.0`. Nothing else
+    /// about a part is followed (no flow analysis, #47).
+    fn element(&self, local: Local, elem: mir::PlaceElem<'tcx>) -> Option<&'a Operand<'tcx>> {
+        let Rvalue::Aggregate(kind, fields) = self.rvalue(local)? else {
+            return None;
+        };
+        let index = match (&**kind, elem) {
+            (mir::AggregateKind::Tuple, ProjectionElem::Field(field, _)) => field.as_usize(),
+            (mir::AggregateKind::Adt(def, _, _, _, None), ProjectionElem::Field(field, _))
+                if self.tcx.adt_def(*def).is_struct() =>
+            {
+                field.as_usize()
+            }
+            (
+                mir::AggregateKind::Array(_),
+                ProjectionElem::ConstantIndex {
+                    offset, from_end, ..
+                },
+            ) => {
+                let offset = usize::try_from(offset).ok()?;
+                if from_end {
+                    fields.len().checked_sub(offset)?
+                } else {
+                    offset
+                }
+            }
+            _ => return None,
+        };
+        fields.iter().nth(index)
+    }
+
+    /// The operand that `local` projected by `projection` is, part by part
+    /// as [`Fold::element`] follows them: `((a, b), c).0.1` is `b` (an
+    /// inner tuple is a local of its own, assigned once).
+    fn projected(
+        &self,
+        local: Local,
+        projection: &[mir::PlaceElem<'tcx>],
+    ) -> Option<&'a Operand<'tcx>> {
+        let (first, rest) = projection.split_first()?;
+        let operand = self.element(local, *first)?;
+        if rest.is_empty() {
+            return Some(operand);
+        }
+        match operand {
+            Operand::Copy(place) | Operand::Move(place) if place.projection.is_empty() => {
+                self.projected(place.local, rest)
+            }
+            _ => None,
         }
     }
 
@@ -547,8 +663,10 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
     /// The values `operand` may hold, as far as the expression it comes
     /// from shows (#82): its type's range, narrowed by what its definition
     /// says, followed through locals assigned once as [`Fold`] follows
-    /// them. Nothing about a parameter, a field or what a call returns is
-    /// known, but for the calls below. The sources:
+    /// them, and through the parts of a tuple, a struct or an array built
+    /// in the body ([`Fold::element`], #86). Nothing about a parameter, any
+    /// other field or what a call returns is known, but for the calls
+    /// below. The sources:
     ///
     /// - a constant;
     /// - `x & y` where either is never negative (a constant mask `M >= 0`):
@@ -610,7 +728,10 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                 }
                 // The value of arithmetic with overflow checks
                 // (`(_5.0: i64)`).
-                [ProjectionElem::Field(field, _)] if field.as_usize() == 0 => {
+                [ProjectionElem::Field(field, _)]
+                    if field.as_usize() == 0
+                        && matches!(self.rvalue(place.local), Some(Rvalue::BinaryOp(..))) =>
+                {
                     let Rvalue::BinaryOp(op, operands) = self.rvalue(place.local)? else {
                         return None;
                     };
@@ -621,7 +742,10 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                         self.range(rhs, depth + 1)?,
                     )
                 }
-                _ => None,
+                // A part of a tuple, a struct or an array built here (#86).
+                projection => {
+                    Some(self.range(self.projected(place.local, projection)?, depth + 1)?)
+                }
             },
             _ => None,
         }
@@ -788,8 +912,10 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
     fn bound(&self, operand: &Operand<'tcx>) -> Option<Bound> {
         let full = self.full(operand.ty(&self.body.local_decls, self.tcx))?;
         let range = self.range(operand, 0)?;
-        let (constant, name, span) = match operand {
-            Operand::Constant(constant) => (true, None, Some(constant.span)),
+        // One value: a constant, or what folds to one (#86).
+        let constant = range.as_point().is_some();
+        let (name, span) = match operand {
+            Operand::Constant(constant) => (None, Some(constant.span)),
             Operand::Copy(place) | Operand::Move(place) if place.projection.is_empty() => {
                 let local = place.local;
                 let name = self
@@ -804,21 +930,110 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                         }
                         _ => None,
                     });
-                (
-                    false,
-                    name,
-                    Some(self.body.local_decls[local].source_info.span),
-                )
+                (name, Some(self.body.local_decls[local].source_info.span))
             }
-            _ => (false, None, None),
+            _ => (None, None),
         };
+        let any = range == full;
         Some(Bound {
             range,
-            any: range == full,
+            any,
             constant,
             name,
             span,
+            unknown: if any {
+                self.unknown(operand, false, 0)
+            } else {
+                None
+            },
         })
+    }
+
+    /// Whether `local` is a variable in the source.
+    fn named(&self, local: Local) -> bool {
+        self.body.var_debug_info.iter().any(|info| {
+            matches!(&info.value, mir::VarDebugInfoContents::Place(place)
+                if place.local == local && place.projection.is_empty())
+        })
+    }
+
+    /// Why nothing narrower than its type was found for `operand`, if that
+    /// is one of [`Unknown`]'s reasons, following copies as [`Fold`] does:
+    /// through temporaries and the one variable the operand is (`named`
+    /// once that one is passed), not from one variable to another, which
+    /// would describe the other.
+    fn unknown(&self, operand: &Operand<'tcx>, named: bool, depth: usize) -> Option<Unknown> {
+        if depth > DEPTH {
+            return None;
+        }
+        let place = operand.place()?;
+        let local = place.local;
+        if place.projection.is_empty() {
+            let named = match (named, self.named(local)) {
+                (true, true) => return None,
+                (named, this) => named || this,
+            };
+            if let Some(source) = self.why[local.as_usize()] {
+                return Some(Unknown { part: None, source });
+            }
+            return match self.defs[local.as_usize()]? {
+                Def::Rvalue(Rvalue::Use(operand, ..)) => self.unknown(operand, named, depth + 1),
+                Def::Call(func, args) if self.call_range(func, args, depth).is_none() => {
+                    Some(Unknown {
+                        part: None,
+                        source: Source::Returned,
+                    })
+                }
+                _ => None,
+            };
+        }
+        if let Some(operand) = self.projected(local, &place.projection) {
+            return self.unknown(operand, true, depth + 1);
+        }
+        // The value of arithmetic with overflow checks, whose range is
+        // its operands'.
+        if let Some(Rvalue::BinaryOp(..)) = self.rvalue(local) {
+            return None;
+        }
+        if place
+            .projection
+            .iter()
+            .any(|elem| matches!(elem, ProjectionElem::Deref))
+        {
+            return Some(Unknown {
+                part: None,
+                source: Source::Referenced,
+            });
+        }
+        let part = match place.projection.last()? {
+            ProjectionElem::Field(..) => Part::Field,
+            ProjectionElem::Index(_)
+            | ProjectionElem::ConstantIndex { .. }
+            | ProjectionElem::Subslice { .. } => Part::Element,
+            _ => return None,
+        };
+        Some(Unknown {
+            part: Some(part),
+            source: self.source(local, depth),
+        })
+    }
+
+    /// What `local`, whose part was read and not followed, is: following
+    /// copies of a whole value, so that a part of a copy of a parameter is
+    /// a part of a parameter.
+    fn source(&self, local: Local, depth: usize) -> Source {
+        if let Some(source) = self.why[local.as_usize()] {
+            return source;
+        }
+        match self.defs[local.as_usize()] {
+            Some(Def::Call(..)) => Source::Returned,
+            Some(Def::Rvalue(Rvalue::Use(Operand::Copy(place) | Operand::Move(place), ..)))
+                if place.projection.is_empty() && depth <= DEPTH =>
+            {
+                self.source(place.local, depth + 1)
+            }
+            _ => Source::NotBuilt,
+        }
     }
 
     /// What the operands of an overflow check that may fail hold, for its
@@ -927,7 +1142,9 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                 [] => self.local(place.local, depth + 1),
                 // The value or overflow flag of arithmetic with overflow
                 // checks (`(_5.1: bool)`).
-                [ProjectionElem::Field(field, _)] => {
+                [ProjectionElem::Field(field, _)]
+                    if matches!(self.rvalue(place.local), Some(Rvalue::BinaryOp(..))) =>
+                {
                     let Rvalue::BinaryOp(op, operands) = self.rvalue(place.local)? else {
                         return None;
                     };
@@ -944,7 +1161,8 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                         _ => None,
                     }
                 }
-                _ => None,
+                // A part of a tuple, a struct or an array built here (#86).
+                projection => self.operand(self.projected(place.local, projection)?, depth + 1),
             },
             _ => None,
         }

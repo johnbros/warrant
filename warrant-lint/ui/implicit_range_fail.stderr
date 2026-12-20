@@ -1,5 +1,5 @@
 error: `next` is declared `pure` but may overflow `u64` in `+`, which has effect `may_panic`
-  --> $DIR/implicit_range_fail.rs:12:5
+  --> $DIR/implicit_range_fail.rs:14:5
    |
 LL |     n + 1
    |     ^^^^^
@@ -10,18 +10,18 @@ LL |     n + 1
    = note: `#[deny(warrant_effects)]` on by default
 
 error: `plus_parameter` is declared `pure` but may overflow `u64` in `+`, which has effect `may_panic`
-  --> $DIR/implicit_range_fail.rs:18:5
+  --> $DIR/implicit_range_fail.rs:20:5
    |
 LL |     (h & 0xFFFF) + n
    |     ^^^^^^^^^^^^^^^^
    |
    = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
-   = note: as far as the expression shows, `(h & 0xFFFF)` is in `[0, 65535]`, but `n` can be any `u64`; an operator whose operands' ranges keep the result within `u64` is not charged
+   = note: as far as the expression shows, `(h & 0xFFFF)` is in `[0, 65535]`, but `n` can be any `u64` (a parameter); an operator whose operands' ranges keep the result within `u64` is not charged
    = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
    = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
 
 error: `subtracted` is declared `pure` but may overflow `u64` in `-`, which has effect `may_panic`
-  --> $DIR/implicit_range_fail.rs:24:5
+  --> $DIR/implicit_range_fail.rs:26:5
    |
 LL |     (h & 0xFF) - (g & 0xF)
    |     ^^^^^^^^^^^^^^^^^^^^^^
@@ -32,7 +32,7 @@ LL |     (h & 0xFF) - (g & 0xF)
    = help: say what overflow does here: `checked_sub` returns `None`, `wrapping_sub` wraps, `saturating_sub` stops at the bound
 
 error: `negated` is declared `pure` but may negate `i64::MIN` (an overflow), which has effect `may_panic`
-  --> $DIR/implicit_range_fail.rs:30:5
+  --> $DIR/implicit_range_fail.rs:32:5
    |
 LL |     -t.clamp(i64::MIN, 0)
    |     ^^^^^^^^^^^^^^^^^^^^^
@@ -43,7 +43,7 @@ LL |     -t.clamp(i64::MIN, 0)
    = help: say what overflow does here: `checked_neg` returns `None`, `wrapping_neg` wraps, `saturating_neg` stops at the bound
 
 error: `negative_mask` is declared `pure` but may overflow `i32` in `*`, which has effect `may_panic`
-  --> $DIR/implicit_range_fail.rs:36:5
+  --> $DIR/implicit_range_fail.rs:38:5
    |
 LL |     (x & -256) * 2
    |     ^^^^^^^^^^^^^^
@@ -53,7 +53,7 @@ LL |     (x & -256) * 2
    = help: say what overflow does here: `checked_mul` returns `None`, `wrapping_mul` wraps, `saturating_mul` stops at the bound
 
 error: `shifted` is declared `pure` but may overflow `i64` in `*`, which has effect `may_panic`
-  --> $DIR/implicit_range_fail.rs:42:5
+  --> $DIR/implicit_range_fail.rs:44:5
    |
 LL |     (x >> 1) * 4
    |     ^^^^^^^^^^^^
@@ -64,7 +64,7 @@ LL |     (x >> 1) * 4
    = help: say what overflow does here: `checked_mul` returns `None`, `wrapping_mul` wraps, `saturating_mul` stops at the bound
 
 error: `chain` is declared `pure` but may overflow `u64` in `*`, which has effect `may_panic`
-  --> $DIR/implicit_range_fail.rs:48:5
+  --> $DIR/implicit_range_fail.rs:50:5
    |
 LL |     (h & 0xFFFF) * 0x10000 * 0x10000 * 0x10000 * 2
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -75,7 +75,7 @@ LL |     (h & 0xFFFF) * 0x10000 * 0x10000 * 0x10000 * 2
    = help: say what overflow does here: `checked_mul` returns `None`, `wrapping_mul` wraps, `saturating_mul` stops at the bound
 
 error: `wide` is declared `pure` but may overflow `u128` in `+`, which has effect `may_panic`
-  --> $DIR/implicit_range_fail.rs:54:13
+  --> $DIR/implicit_range_fail.rs:56:13
    |
 LL |     let a = (x as u128 + 1) as i128;
    |             ^^^^^^^^^^^^^^^
@@ -85,7 +85,7 @@ LL |     let a = (x as u128 + 1) as i128;
    = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
 
 error: `wide` is declared `pure` but may overflow `i128` in `+`, which has effect `may_panic`
-  --> $DIR/implicit_range_fail.rs:55:5
+  --> $DIR/implicit_range_fail.rs:57:5
    |
 LL |     a + (y as i128) * 2
    |     ^^^^^^^^^^^^^^^^^^^
@@ -95,7 +95,7 @@ LL |     a + (y as i128) * 2
    = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
 
 error: `wide` is declared `pure` but may overflow `i128` in `*`, which has effect `may_panic`
-  --> $DIR/implicit_range_fail.rs:55:9
+  --> $DIR/implicit_range_fail.rs:57:9
    |
 LL |     a + (y as i128) * 2
    |         ^^^^^^^^^^^^^^^
@@ -105,7 +105,7 @@ LL |     a + (y as i128) * 2
    = help: say what overflow does here: `checked_mul` returns `None`, `wrapping_mul` wraps, `saturating_mul` stops at the bound
 
 error: `reassigned` is declared `pure` but may overflow `u64` in `+`, which has effect `may_panic`
-  --> $DIR/implicit_range_fail.rs:65:5
+  --> $DIR/implicit_range_fail.rs:67:5
    |
 LL |     m + 1
    |     ^^^^^
@@ -115,7 +115,7 @@ LL |     m + 1
    = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
 
 error: `square` is declared `pure` but may overflow `i64` in `*`, which has effect `may_panic`
-  --> $DIR/implicit_range_fail.rs:72:5
+  --> $DIR/implicit_range_fail.rs:74:5
    |
 LL |     t * t
    |     ^^^^^
@@ -124,5 +124,48 @@ LL |     t * t
    = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
    = help: say what overflow does here: `checked_mul` returns `None`, `wrapping_mul` wraps, `saturating_mul` stops at the bound
 
-error: aborting due to 12 previous errors
+error: `plus_constant` is declared `pure` but may overflow `i64` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:86:5
+   |
+LL |     px + (1237 << 16)
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+
+error: `from_call` is declared `pure` but may overflow `i64` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:100:5
+   |
+LL |     p + (x << 16)
+   |     ^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: as far as the expression shows, `(x << 16)` is in `[-72057594037927936, 72057594037927936]`, but `p` can be any `i64` (a field of what a call returns); an operator whose operands' ranges keep the result within `i64` is not charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+
+error: `field_of_parameter` is declared `pure` but may overflow `i64` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:108:5
+   |
+LL |     p + (x << 16)
+   |     ^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: as far as the expression shows, `(x << 16)` is in `[-72057594037927936, 72057594037927936]`, but `p` can be any `i64` (a field of a parameter); an operator whose operands' ranges keep the result within `i64` is not charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+
+error: `tuple_reassigned` is declared `pure` but may overflow `i64` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_range_fail.rs:120:5
+   |
+LL |     p + (x << 16)
+   |     ^^^^^^^^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: as far as the expression shows, `(x << 16)` is in `[-72057594037927936, 72057594037927936]`, but `p` can be any `i64` (a field of a local assigned in more than one place); an operator whose operands' ranges keep the result within `i64` is not charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["calls", "bounds", "division", "overflow"]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+
+error: aborting due to 16 previous errors
 
