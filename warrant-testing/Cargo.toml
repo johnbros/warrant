@@ -1,0 +1,18 @@
+[package]
+name = "warrant-testing"
+description = "Round-trip and canonical-form checks whose calls back Warrant's codec claims"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+# No dependencies: it is a dev-dependency of the projects that use it, and
+# runs inside their own property-testing tool (proptest, quickcheck) or a
+# loop over a hand-written list.
+[dependencies]
+
+[lints]
+workspace = true

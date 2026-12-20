@@ -17,7 +17,8 @@
 //! `__WARRANT_WIRE`, whose parent is the anonymous constant and whose
 //! grandparent the root, and reads what `PATH` resolves to. Neither item is
 //! part of any fingerprint ([`items`]): they are the claim, which the
-//! root's own text already holds.
+//! root's own text already holds. The same goes for the items of codec
+//! claims (M4b, [`crate::codec`]).
 
 use std::collections::HashSet;
 
@@ -37,13 +38,15 @@ use crate::{ClaimDiag, WARRANT_WIRE, facts, snapshot};
 /// `WIRE_ITEM`).
 const WIRE_ITEM: &str = "__WARRANT_WIRE";
 
-/// The items the attribute inserted for `wire(...)` claims: each
-/// `__WARRANT_WIRE` and the anonymous constant around it.
+/// The items the attribute inserted for `wire(...)` claims, and for
+/// `roundtrip(...)` and `canonical(...)` claims (M4b, [`crate::codec`]):
+/// each `__WARRANT_WIRE`, `__WARRANT_ROUNDTRIP` and `__WARRANT_CANONICAL`,
+/// and the anonymous constant around it.
 pub fn items(tcx: TyCtxt<'_>) -> HashSet<LocalDefId> {
     let mut found = HashSet::new();
     for owner in tcx.hir_crate_items(()).owners() {
         let def_id = owner.def_id;
-        if is_inserted(tcx, def_id) {
+        if is_inserted(tcx, def_id) || crate::codec::inserted(tcx, def_id).is_some() {
             found.insert(def_id);
             let parent = tcx.local_parent(def_id);
             if matches!(tcx.def_kind(parent), DefKind::Const { .. })

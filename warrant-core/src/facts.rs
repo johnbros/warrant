@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v13: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v14: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -140,8 +140,35 @@
 //!   crate that does not depend on the impl's, and so can't see it: the
 //!   workspace scope's closure follows these from an open end at the
 //!   trait (`crate::fingerprint::Joined`).
+//! - `codec <encoder> <property> <encoder key> <decoder> <decoder crate>
+//!   <decoder key> <decoder path>` (v14, M4b) for each `roundtrip(PATH)` or
+//!   `canonical(PATH)` claim on a function of the unit (`property` is
+//!   `roundtrip` or `canonical`): the encoder by its hash and its *key*,
+//!   its claims snapshot path with every path in it printed from its
+//!   defining crate, never through a re-export, and the crate's own by its
+//!   name (`codec::encode_frame`, `<types::Frame as
+//!   codec::Decode>::decode`), which reads the same from every crate, and
+//!   the decoder the path names (an impl's method where it names a trait
+//!   method through a type) by its hash, its crate, its key, and its path
+//!   as `cargo warrant wire` prints it (the claims snapshot's, or, for
+//!   another crate's, with no re-exports).
+//!   `tested` records name the two by crate and key, since a crate's own
+//!   test harness is another crate to rustc, whose hashes differ.
+//! - `tested <test> <property> <encoder crate> <encoder key> <decoder
+//!   crate> <decoder key>` (v14, M4b), only in a test unit (kind `test`,
+//!   below): a test of the unit (a `#[test]` function, by its path in the
+//!   unit) runs `warrant_testing::roundtrip` or `warrant_testing::canonical`
+//!   (`property`), in its body or a local helper it calls, with an encode
+//!   closure that reaches the encoder and a decode closure that reaches the
+//!   decoder, each named by crate and key. `cargo warrant wire` matches
+//!   them to the `codec` records of the encoders' units.
 //! - `snapshot <line>`, once per line of the unit's rendered claims
 //!   snapshot, in order; none when the unit has no snapshot file.
+//!
+//! A test unit (a target built with `--test`: a crate's unit tests, an
+//! integration test, a binary's tests) has kind `test` in its header and
+//! holds only `tested` records (v14, M4b): it has no snapshot, and its
+//! functions, edges and items are the crate's again, or tests.
 //!
 //! Claims that are empty are written `(none)`.
 //!
@@ -174,7 +201,9 @@ use crate::{Claims, Marks};
 /// claims and their version constants (M4a). `13` adds `given`, the impls of
 /// traits outside the workspace a unit hands to generic code (#103), and
 /// the open ends and impls generic code outside the workspace reaches.
-pub const FACTS_VERSION: u32 = 13;
+/// `14` adds `codec`, the round-trip and canonical-form claims, and test
+/// units, of kind `test`, with their `tested` records (M4b).
+pub const FACTS_VERSION: u32 = 14;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -428,6 +457,86 @@ pub struct Given {
     pub trait_path: String,
 }
 
+/// A codec claim's property (M4b): `roundtrip(PATH)` or `canonical(PATH)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CodecProperty {
+    /// `decode(encode(x)) == x` for every value `x`.
+    Roundtrip,
+    /// One encoding per value: `encode(decode(b)) == b` for every `b`
+    /// `decode` accepts.
+    Canonical,
+}
+
+impl CodecProperty {
+    /// Its name, as the claim and the records write it.
+    pub fn name(self) -> &'static str {
+        match self {
+            CodecProperty::Roundtrip => "roundtrip",
+            CodecProperty::Canonical => "canonical",
+        }
+    }
+
+    /// Reads [`CodecProperty::name`].
+    pub fn parse(text: &str) -> Option<CodecProperty> {
+        match text {
+            "roundtrip" => Some(CodecProperty::Roundtrip),
+            "canonical" => Some(CodecProperty::Canonical),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for CodecProperty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// A function by its crate and its key, its path printed the same from
+/// every crate (`codec::encode_frame`, `<types::Frame as
+/// codec::Decode>::decode`): in the crate, in its own test harness, which is
+/// another crate to rustc, and in an integration test (v14, M4b).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Keyed {
+    /// The crate.
+    pub crate_name: String,
+    /// The claims snapshot's path, each path in it from its defining
+    /// crate, the crate's own by its name.
+    pub key: String,
+}
+
+/// A `roundtrip(PATH)` or `canonical(PATH)` claim on a function of the
+/// unit (v14, M4b).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CodecClaim {
+    /// The encoder, in this unit.
+    pub encoder: DefHash,
+    /// Which claim.
+    pub property: CodecProperty,
+    /// The encoder's key.
+    pub encoder_key: String,
+    /// The decoder, in any crate.
+    pub decoder: DefHash,
+    /// The decoder by crate and key.
+    pub decoder_keyed: Keyed,
+    /// Its path in its crate, as `cargo warrant wire` prints it.
+    pub decoder_path: String,
+}
+
+/// A test that runs a `warrant_testing` check over an encoder and a decoder
+/// (v14, M4b).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Tested {
+    /// The test, by its path in the test unit (`tests::frames`).
+    pub test: String,
+    /// The check it runs.
+    pub property: CodecProperty,
+    /// A function its encode closure reaches.
+    pub encoder: Keyed,
+    /// A function its decode closure reaches.
+    pub decoder: Keyed,
+}
+
 /// What the lint knows about one compiled unit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -435,7 +544,8 @@ pub struct Facts {
     pub lint_version: String,
     /// The crate's name.
     pub crate_name: String,
-    /// `lib` or `bin`, as in the claims snapshot's file name.
+    /// `lib` or `bin`, as in the claims snapshot's file name; `test` for a
+    /// test unit (v14), which holds only [`Facts::tested`].
     pub kind: String,
     /// Every function of the unit, with or without claims.
     pub functions: Vec<Function>,
@@ -475,6 +585,10 @@ pub struct Facts {
     /// The impls of traits outside the workspace the unit hands to generic
     /// code (v13).
     pub given: Vec<Given>,
+    /// The unit's round-trip and canonical-form claims (v14).
+    pub codec: Vec<CodecClaim>,
+    /// In a test unit, its tests' `warrant_testing` checks (v14).
+    pub tested: Vec<Tested>,
     /// The unit's rendered claims snapshot, `None` if it has none (its file
     /// would be removed).
     pub snapshot: Option<String>,
@@ -707,6 +821,35 @@ impl Facts {
                 given.impl_fn, given.crate_name, given.trait_path
             )
         });
+        let mut codec = self.codec.clone();
+        codec.sort();
+        codec.dedup();
+        let codec = codec.into_iter().map(|claim| {
+            format!(
+                "codec\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                claim.encoder,
+                claim.property,
+                claim.encoder_key,
+                claim.decoder,
+                claim.decoder_keyed.crate_name,
+                claim.decoder_keyed.key,
+                claim.decoder_path
+            )
+        });
+        let mut tested = self.tested.clone();
+        tested.sort();
+        tested.dedup();
+        let tested = tested.into_iter().map(|tested| {
+            format!(
+                "tested\t{}\t{}\t{}\t{}\t{}\t{}",
+                tested.test,
+                tested.property,
+                tested.encoder.crate_name,
+                tested.encoder.key,
+                tested.decoder.crate_name,
+                tested.decoder.key
+            )
+        });
         for record in records
             .into_iter()
             .chain(vouched)
@@ -719,6 +862,8 @@ impl Facts {
             .chain(flux)
             .chain(wire)
             .chain(given)
+            .chain(codec)
+            .chain(tested)
         {
             text.push_str(&record);
             text.push('\n');
@@ -878,6 +1023,57 @@ impl Facts {
                         trait_path: trait_path.to_owned(),
                     })
                 }
+                [
+                    "codec",
+                    encoder,
+                    property,
+                    encoder_key,
+                    decoder,
+                    decoder_crate,
+                    decoder_key,
+                    decoder_path,
+                ] if !encoder_key.is_empty()
+                    && !decoder_crate.is_empty()
+                    && !decoder_key.is_empty()
+                    && !decoder_path.is_empty() =>
+                {
+                    facts.codec.push(CodecClaim {
+                        encoder: hash(encoder)?,
+                        property: CodecProperty::parse(property).ok_or_else(bad)?,
+                        encoder_key: encoder_key.to_owned(),
+                        decoder: hash(decoder)?,
+                        decoder_keyed: Keyed {
+                            crate_name: decoder_crate.to_owned(),
+                            key: decoder_key.to_owned(),
+                        },
+                        decoder_path: decoder_path.to_owned(),
+                    })
+                }
+                [
+                    "tested",
+                    test,
+                    property,
+                    encoder_crate,
+                    encoder_key,
+                    decoder_crate,
+                    decoder_key,
+                ] if [test, encoder_crate, encoder_key, decoder_crate, decoder_key]
+                    .iter()
+                    .all(|field| !field.is_empty()) =>
+                {
+                    facts.tested.push(Tested {
+                        test: test.to_owned(),
+                        property: CodecProperty::parse(property).ok_or_else(bad)?,
+                        encoder: Keyed {
+                            crate_name: encoder_crate.to_owned(),
+                            key: encoder_key.to_owned(),
+                        },
+                        decoder: Keyed {
+                            crate_name: decoder_crate.to_owned(),
+                            key: decoder_key.to_owned(),
+                        },
+                    })
+                }
                 ["end", from, crate_name, path, kind]
                     if !crate_name.is_empty() && !path.is_empty() =>
                 {
@@ -945,7 +1141,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v13: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v14: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -964,7 +1160,7 @@ fn parse_header(line: &str) -> Result<Facts, FactsError> {
     let (kind, lint_version) = rest
         .split_once("), warrant-lint ")
         .ok_or(FactsError::NotAHeader)?;
-    if crate_name.is_empty() || !matches!(kind, "lib" | "bin") || lint_version.is_empty() {
+    if crate_name.is_empty() || !matches!(kind, "lib" | "bin" | "test") || lint_version.is_empty() {
         return Err(FactsError::NotAHeader);
     }
     Ok(Facts {
@@ -1183,6 +1379,18 @@ mod tests {
                     trait_path: "core::clone::Clone".to_owned(),
                 },
             ],
+            codec: vec![CodecClaim {
+                encoder: h(2),
+                property: CodecProperty::Roundtrip,
+                encoder_key: "store::pricing::sales_tax".to_owned(),
+                decoder: h(12),
+                decoder_keyed: Keyed {
+                    crate_name: "ids".to_owned(),
+                    key: "<ids::Id as ids::Decode>::decode".to_owned(),
+                },
+                decoder_path: "Id::decode".to_owned(),
+            }],
+            tested: Vec::new(),
             snapshot: Some(
                 "# header\norders::Notifier::notify = effects(network)  # trait\n".into(),
             ),
@@ -1194,7 +1402,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v13: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v14: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -1224,6 +1432,7 @@ mod tests {
              wire\t00000000000000000000000000000002\t0000000000000000000000000000000a\tstore\tPROTOCOL_VERSION\t7\n\
              given\t00000000000000000000000000000004\tcore\tcore::clone::Clone\n\
              given\t00000000000000000000000000000005\tcore\tcore::iter::traits::iterator::Iterator\n\
+             codec\t00000000000000000000000000000002\troundtrip\tstore::pricing::sales_tax\t0000000000000000000000000000000c\tids\t<ids::Id as ids::Decode>::decode\tId::decode\n\
              snapshot\t# header\n\
              snapshot\torders::Notifier::notify = effects(network)  # trait\n"
         );
@@ -1255,8 +1464,57 @@ mod tests {
         let mut flux = sample().flux;
         flux.sort();
         assert_eq!(read.flux, flux);
+        assert_eq!(read.codec, sample().codec);
         assert_eq!(read.snapshot_file(), "store.lib.claims");
         assert_eq!(read.snapshot, sample().snapshot);
+    }
+
+    /// A test unit (v14, M4b): kind `test`, `tested` records only.
+    #[test]
+    fn test_units() {
+        let keyed = |crate_name: &str, key: &str| Keyed {
+            crate_name: crate_name.to_owned(),
+            key: key.to_owned(),
+        };
+        let facts = Facts {
+            lint_version: "0.0.0".to_owned(),
+            crate_name: "frames".to_owned(),
+            kind: "test".to_owned(),
+            tested: vec![
+                Tested {
+                    test: "roundtrip_frames".to_owned(),
+                    property: CodecProperty::Roundtrip,
+                    encoder: keyed("codec", "codec::encode_frame"),
+                    decoder: keyed("codec", "codec::decode_frame"),
+                },
+                Tested {
+                    test: "canonical_frames".to_owned(),
+                    property: CodecProperty::Canonical,
+                    encoder: keyed("codec", "codec::encode_frame"),
+                    decoder: keyed("codec", "codec::decode_frame"),
+                },
+            ],
+            ..Facts::default()
+        };
+        let text = facts.render();
+        assert_eq!(
+            text,
+            "# warrant facts v14: crate `frames` (test), warrant-lint 0.0.0\n\
+             tested\tcanonical_frames\tcanonical\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n\
+             tested\troundtrip_frames\troundtrip\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n"
+        );
+        let read = Facts::parse(&text).unwrap();
+        assert_eq!(read.render(), text);
+        assert_eq!(read.kind, "test");
+        for bad in [
+            "tested\tt\tsideways\tcodec\t::e\tcodec\t::d",
+            "tested\tt\troundtrip\tcodec\t\tcodec\t::d",
+            "codec\t00000000000000000000000000000002\troundtrip\t::e\t0000000000000000000000000000000c\tids\t::d",
+        ] {
+            let text =
+                format!("# warrant facts v14: crate `a` (test), warrant-lint 0.0.0\n{bad}\n");
+            assert_eq!(Facts::parse(&text), Err(FactsError::Record(2)), "{bad}");
+        }
     }
 
     #[test]
@@ -1307,7 +1565,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v13: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v14: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -1353,7 +1611,7 @@ mod tests {
             Facts::parse("# warrant facts v9: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(9))
         );
-        let header = "# warrant facts v13: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v14: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -1414,7 +1672,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v13"
+            "line 1: the facts are format v1, and this reader reads v14"
         );
     }
 }

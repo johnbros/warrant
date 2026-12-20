@@ -408,6 +408,12 @@ fn what_markdown(what: &What) -> String {
                 (None, None) => unreachable!("a block is on at least one side"),
             }
         }
+        What::Evidence { subject, old, new } => match (old, new) {
+            (Some(old), Some(new)) => format!("{}: {old} → {new}", code(subject)),
+            (None, Some(new)) => format!("added: {}: {new}", code(subject)),
+            (Some(old), None) => format!("removed: {}: {old}", code(subject)),
+            (None, None) => unreachable!("a line is on at least one side"),
+        },
         What::Config {
             section,
             key,

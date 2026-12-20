@@ -77,6 +77,22 @@ name = "wire_fail"
 path = "ui/wire_fail.rs"
 
 [[example]]
+name = "codec_pass"
+path = "ui/codec_pass.rs"
+
+[[example]]
+name = "codec_fail"
+path = "ui/codec_fail.rs"
+
+[[example]]
+name = "tested_evidence"
+path = "ui/tested_evidence.rs"
+
+[[example]]
+name = "tested_one_side"
+path = "ui/tested_one_side.rs"
+
+[[example]]
 name = "traits_pass"
 path = "ui/traits_pass.rs"
 
@@ -246,6 +262,8 @@ warrant-core = { path = "../warrant-core" }
 [dev-dependencies]
 dylint_testing = "6.0"
 warrant-macros = { path = "../warrant-macros" }
+# The `tested_*` fixtures call its checks (M4b).
+warrant-testing = { path = "../warrant-testing" }
 
 # `ui/pass.rs` puts an `expect` behind the `cfg` Dylint sets, as a user would.
 [lints.rust]

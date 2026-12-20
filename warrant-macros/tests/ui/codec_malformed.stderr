@@ -1,0 +1,29 @@
+error: write the decoder as `roundtrip(PATH)`, e.g. `roundtrip(decode_frame)`
+ --> tests/ui/codec_malformed.rs:7:11
+  |
+7 | #[warrant(roundtrip)]
+  |           ^^^^^^^^^
+
+error: `canonical(...)` needs the decoder: `canonical(PATH)`, e.g. `canonical(decode_frame)`
+  --> tests/ui/codec_malformed.rs:12:11
+   |
+12 | #[warrant(canonical())]
+   |           ^^^^^^^^^^^
+
+error: `roundtrip(...)` names one decoder, the function that reads what this one writes: `roundtrip(PATH)`
+  --> tests/ui/codec_malformed.rs:17:29
+   |
+17 | #[warrant(roundtrip(decode, decode))]
+   |                             ^^^^^^
+
+error: `canonical(...)` names one decoder, the function that reads what this one writes: `canonical(PATH)`
+  --> tests/ui/codec_malformed.rs:22:29
+   |
+22 | #[warrant(canonical(decoder = decode))]
+   |                             ^
+
+error: expected identifier
+  --> tests/ui/codec_malformed.rs:27:21
+   |
+27 | #[warrant(roundtrip("decode"))]
+   |                     ^^^^^^^^

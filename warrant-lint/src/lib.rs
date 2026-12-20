@@ -72,6 +72,7 @@ extern crate rustc_span;
 extern crate rustc_structures;
 
 mod asserts;
+mod codec;
 mod compile_time;
 mod config;
 mod eval;
@@ -81,6 +82,7 @@ mod flux_attrs;
 mod paths;
 mod proofs;
 mod snapshot;
+mod tested;
 mod wire;
 mod workspace;
 
@@ -432,7 +434,11 @@ declare_lint! {
     /// Reports a `wire(version = PATH)` claim (M4a) whose `PATH` is not a
     /// constant of an integer type with one value (a `static`, a function,
     /// a `&str` constant, a trait's associated constant read through a
-    /// type), and a function with two `wire(...)` claims.
+    /// type), and a function with two `wire(...)` claims. From M4b, also a
+    /// `roundtrip(PATH)` or `canonical(PATH)` claim whose `PATH` names no
+    /// one function (a constant, a type's constructor, a trait method whose
+    /// impl the claim does not say), or the encoder itself, and a function
+    /// with two claims of one kind.
     ///
     /// ### Why is this bad?
     ///
@@ -453,7 +459,40 @@ declare_lint! {
     /// Use instead: `const PROTOCOL_VERSION: u16 = 3;`
     pub WARRANT_WIRE,
     Deny,
-    "a `wire(version = PATH)` claim names no integer constant"
+    "a `wire(version = PATH)` claim names no integer constant, or a codec claim no decoder"
+}
+
+declare_lint! {
+    /// ### What it does
+    ///
+    /// In a test harness build (`cargo check --tests`, which `cargo
+    /// warrant check` and `wire` run when the workspace makes a
+    /// `roundtrip(...)` or `canonical(...)` claim, M4b), reports at each
+    /// call to `warrant_testing::roundtrip` or `warrant_testing::canonical`
+    /// in a test which encoder and decoder it is evidence for, or, when
+    /// none, what its encode and decode arguments reach.
+    ///
+    /// ### Why is this bad?
+    ///
+    /// It is not: allowed by default, it is a window onto what the lint
+    /// counts as evidence. Turn it on (`#![warn(warrant_tested)]` in a
+    /// test target) to see why a claim reads `not tested`.
+    ///
+    /// ### Example
+    ///
+    /// ```rust,ignore
+    /// #![warn(warrant_tested)]
+    ///
+    /// #[test]
+    /// fn frames() {
+    ///     // warning: this `roundtrip` check in `frames` is evidence for
+    ///     // `codec::encode_frame -> codec::decode_frame`
+    ///     warrant_testing::roundtrip(&frame, |f| encode_frame(f), |b| decode_frame(b)).unwrap();
+    /// }
+    /// ```
+    pub WARRANT_TESTED,
+    Allow,
+    "what a `warrant_testing` check in a test is evidence for"
 }
 
 impl_lint_pass!(Warrant => [
@@ -464,6 +503,7 @@ impl_lint_pass!(Warrant => [
     WARRANT_UNKNOWN_CALLEE,
     WARRANT_UNMATCHED_DEFAULT,
     WARRANT_UNVERIFIED,
+    WARRANT_TESTED,
     WARRANT_WIRE
 ]);
 
@@ -655,6 +695,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
         WARRANT_IMPL_EXCEEDS_DEFAULT,
         WARRANT_UNKNOWN_CALLEE,
         WARRANT_UNVERIFIED,
+        WARRANT_TESTED,
         WARRANT_WIRE,
     ]);
     lint_store.register_late_lint_pass(Box::new(move |_| {
@@ -710,7 +751,21 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         // Anything not flushed at the end of its function's body.
         self.flush(cx, None);
         self.check_default_keys(cx);
+        // A test harness build writes only the evidence for codec claims
+        // (M4b): no snapshot, and none of the other records, which are the
+        // crate's own build's.
+        if cx.tcx.sess.opts.test {
+            let tested = tested::records(cx, &|def_id| self.in_workspace(cx, def_id), &|def_id| {
+                claims_of(cx, def_id).is_some()
+            });
+            facts::write_tested(cx, tested);
+            return;
+        }
         let wire_roots = wire::roots(cx);
+        let codec_claims: Vec<warrant_core::facts::CodecClaim> = codec::claims(cx, true)
+            .iter()
+            .map(|claim| codec::record(cx.tcx, claim))
+            .collect();
         let collected = {
             let noted = self.noted.borrow();
             snapshot::collect(
@@ -751,7 +806,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
                 },
             )
         };
-        // A test harness build and a build script have neither.
+        // A build script has neither.
         let Some(collected) = collected else {
             return;
         };
@@ -808,6 +863,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             &follows,
             fingerprints,
             wire_roots,
+            codec_claims,
             self.reach.given(cx.tcx),
             self.workspace(),
             |impl_fn| {
@@ -9763,8 +9819,20 @@ mod tests {
             // `wire(version = PATH)` claims (M4a).
             "wire_pass",
             "wire_fail",
+            // `roundtrip(PATH)` and `canonical(PATH)` claims (M4b).
+            "codec_pass",
+            "codec_fail",
         ] {
             Test::example(NAME, example).run();
+        }
+    }
+
+    /// Fixtures built as test harnesses (`--test`): the evidence for codec
+    /// claims in tests (M4b), seen through `warrant_tested`.
+    #[test]
+    fn ui_tests() {
+        for example in ["tested_evidence", "tested_one_side"] {
+            Test::example(NAME, example).rustc_flags(["--test"]).run();
         }
     }
 

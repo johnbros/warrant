@@ -7,7 +7,9 @@
 //! `<out_dir>/<crate><extra-filename>.warrant-facts`, always: a unit cargo
 //! calls fresh had its facts written by the same compile that wrote its
 //! `.rmeta`, so cargo's fingerprint for the unit is the facts'. Not for a
-//! test harness build or a build script, which have no snapshot either.
+//! build script, which has no snapshot either. A test harness build (an
+//! integration test, or a crate built with its tests) gets a file of kind
+//! `test` holding only its `tested` records (v14, M4b, [`write_tested`]).
 //!
 //! A unit that fails its checks emits no `compiler-artifact` message, which
 //! is how `cargo-warrant` finds every other unit's facts. So when
@@ -60,7 +62,8 @@ const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
 /// the workspace, and their ends (M3c, see [`crate::fingerprint`]); a
 /// `uses` edge already a `call` edge is left out. A file that can't be
 /// written is a warning: the check itself is not affected. `wire` are the
-/// crate's wire roots (v12, M4a, see [`crate::wire`]), and `given` the
+/// crate's wire roots (v12, M4a, see [`crate::wire`]), `codec` its codec
+/// claims (v14, M4b, see [`crate::codec`]), and `given` the
 /// impls of traits outside the workspace it hands to generic code (v13,
 /// #103, see [`crate::fingerprint`]).
 #[allow(clippy::too_many_arguments)]
@@ -77,6 +80,7 @@ pub fn write(
     follows: &[(DefId, DefId, Vec<String>)],
     fingerprints: Fingerprints,
     wire: Vec<warrant_core::facts::WireRoot>,
+    codec: Vec<warrant_core::facts::CodecClaim>,
     given: Vec<warrant_core::facts::Given>,
     workspace: Option<&Workspace>,
     inherits: impl Fn(DefId) -> bool,
@@ -166,8 +170,28 @@ pub fn write(
         .collect();
     facts.ends = ends.into_iter().map(|(_, end)| end).collect();
     facts.wire = wire;
+    facts.codec = codec;
     facts.given = given;
+    write_file(tcx, &facts);
+}
 
+/// Writes the facts of a test harness build (v14, M4b): its `tested`
+/// records (see [`crate::tested`]), and nothing else.
+pub fn write_tested(cx: &LateContext<'_>, tested: Vec<warrant_core::facts::Tested>) {
+    let tcx = cx.tcx;
+    let facts = Facts {
+        lint_version: env!("CARGO_PKG_VERSION").to_owned(),
+        crate_name: tcx.crate_name(LOCAL_CRATE).to_string(),
+        kind: "test".to_owned(),
+        tested,
+        ..Facts::default()
+    };
+    write_file(tcx, &facts);
+}
+
+/// Writes `facts` beside the unit's output, and notes the file in the
+/// run's directory.
+fn write_file(tcx: TyCtxt<'_>, facts: &Facts) {
     let file = tcx.output_filenames(()).with_extension(FACTS_EXTENSION);
     if let Err(error) = write_atomically(&file, &facts.render()) {
         tcx.dcx().warn(format!(

@@ -91,7 +91,7 @@ use std::fmt;
 
 use crate::fingerprint::Digest;
 use crate::proofs::{PROOFS_EXTENSION, ProofsFile};
-use crate::wire::{Block, WIRE_EXTENSION, WireFile};
+use crate::wire::{Block, Evidence, WIRE_EXTENSION, WireFile};
 use crate::{
     Claims, Defaults, Effect, Marks, Property, ReadError, SnapshotFile, SnapshotLine, Table,
 };
@@ -367,6 +367,14 @@ pub(crate) enum What {
         old: Option<(String, Digest)>,
         new: Option<(String, Digest)>,
     },
+    /// A wire file's evidence line (M4b), by what it is about
+    /// (`roundtrip a::encode -> a::decode`): its state on each side
+    /// (`not tested`, ``tested by `a::tests::t` ``).
+    Evidence {
+        subject: String,
+        old: Option<String>,
+        new: Option<String>,
+    },
     /// An entry of the project's `dylint.toml`, `"key" = "claims"` in
     /// `section`, added, removed or changed: its claims on each side.
     Config {
@@ -537,6 +545,12 @@ impl fmt::Display for What {
                 }
                 (None, None) => unreachable!("a block is on at least one side"),
             },
+            What::Evidence { subject, old, new } => match (old, new) {
+                (Some(old), Some(new)) => write!(f, "{subject}: {old} -> {new}"),
+                (None, Some(new)) => write!(f, "added: {subject}: {new}"),
+                (Some(old), None) => write!(f, "removed: {subject}: {old}"),
+                (None, None) => unreachable!("a line is on at least one side"),
+            },
             What::Config {
                 section,
                 key,
@@ -565,6 +579,7 @@ const SETTING: u8 = 3;
 const CLAIMS_ENTRY: u8 = 4;
 const DEFAULT_ENTRY: u8 = 5;
 const WIRE_BLOCK: u8 = 6;
+const WIRE_EVIDENCE: u8 = 7;
 
 impl Report {
     /// Whether nothing changed.
@@ -1224,6 +1239,14 @@ pub(crate) fn read_all(
 ///   still be there with nothing guarding its encoding.
 ///
 /// What moved ([`crate::wire::moved`]) is listed under each changed block.
+///
+/// Evidence lines (M4b) are matched by what they are about, after the
+/// blocks:
+///
+/// - a line added: coverage (a claim made); removed: warrant weakened (a
+///   claim withdrawn);
+/// - tested -> not tested: warrant weakened; not tested -> tested:
+///   strengthened; other tests, still tested: coverage.
 fn wire_files(
     base: &BTreeMap<String, WireFile>,
     head: &BTreeMap<String, WireFile>,
@@ -1242,6 +1265,21 @@ fn wire_files(
             let old = old_file.and_then(|file| file.block(constant));
             let new = new_file.and_then(|file| file.block(constant));
             if let Some(entry) = wire_entry(constant, old, new) {
+                entries.push(entry);
+            }
+        }
+        let lines = |file: Option<&WireFile>| -> BTreeMap<String, Evidence> {
+            file.into_iter()
+                .flat_map(|file| &file.evidence)
+                .map(|line| (line.subject(), line.clone()))
+                .collect()
+        };
+        let (old_lines, new_lines) = (lines(old_file), lines(new_file));
+        let subjects: BTreeSet<&String> = old_lines.keys().chain(new_lines.keys()).collect();
+        for subject in subjects {
+            if let Some(entry) =
+                evidence_entry(subject, old_lines.get(subject), new_lines.get(subject))
+            {
                 entries.push(entry);
             }
         }
@@ -1351,6 +1389,45 @@ fn wire_entry(constant: &str, old: Option<&Block>, new: Option<&Block>) -> Optio
             new: new.map(pair),
         },
         changes,
+        consumers: None,
+    })
+}
+
+/// The entry for one evidence line (M4b), `None` if it did not change.
+fn evidence_entry(subject: &str, old: Option<&Evidence>, new: Option<&Evidence>) -> Option<Entry> {
+    let (class, change) = match (old, new) {
+        (None, None) => return None,
+        (None, Some(new)) => (
+            Class::Coverage,
+            format!("a codec claim made, {}", new.state()),
+        ),
+        (Some(_), None) => (
+            Class::Weakened,
+            "a codec claim withdrawn: the code may still be there, with nothing saying what it keeps"
+                .to_owned(),
+        ),
+        (Some(old), Some(new)) => match (old.tested(), new.tested()) {
+            _ if old.tests == new.tests => return None,
+            (true, false) => (
+                Class::Weakened,
+                "no test runs Warrant's check over both functions any more".to_owned(),
+            ),
+            (false, true) => (
+                Class::Strengthened,
+                "a test now runs Warrant's check over both functions".to_owned(),
+            ),
+            _ => (Class::Coverage, "other tests run the check".to_owned()),
+        },
+    };
+    Some(Entry {
+        class,
+        key: (WIRE_EVIDENCE, subject.to_owned()),
+        what: What::Evidence {
+            subject: subject.to_owned(),
+            old: old.map(Evidence::state),
+            new: new.map(Evidence::state),
+        },
+        changes: vec![Change::new(Some(class), change)],
         consumers: None,
     })
 }
@@ -2387,6 +2464,46 @@ wire codec.lib.wire
             ),
             "{markdown}"
         );
+    }
+
+    /// Each class of an evidence line's change (M4b).
+    #[test]
+    fn evidence_lines() {
+        let base = wire(
+            "roundtrip codec::a -> codec::b: tested by `codec::tests::t`\n\
+             roundtrip codec::c -> codec::d: not tested\n\
+             roundtrip codec::e -> codec::f: tested by `codec::tests::t`\n\
+             canonical codec::g -> codec::h: not tested\n\
+             roundtrip codec::i -> codec::j: not tested\n",
+        );
+        let head = wire(
+            "roundtrip codec::a -> codec::b: not tested\n\
+             roundtrip codec::c -> codec::d: tested by `frames::f`\n\
+             roundtrip codec::e -> codec::f: tested by `frames::f`\n\
+             canonical codec::g -> codec::h: not tested\n\
+             canonical codec::k -> codec::l: tested by `frames::f`\n",
+        );
+        let report = report(std::slice::from_ref(&base), &[head]);
+        assert_eq!(
+            report.to_string(),
+            "\
+wire codec.lib.wire
+  warrant weakened:
+    roundtrip codec::a -> codec::b: tested by `codec::tests::t` -> not tested
+      no test runs Warrant's check over both functions any more
+    removed: roundtrip codec::i -> codec::j: not tested
+      a codec claim withdrawn: the code may still be there, with nothing saying what it keeps
+  strengthened:
+    roundtrip codec::c -> codec::d: not tested -> tested by `frames::f`
+      a test now runs Warrant's check over both functions
+  coverage:
+    added: canonical codec::k -> codec::l: tested by `frames::f`
+      a codec claim made, tested by `frames::f`
+    roundtrip codec::e -> codec::f: tested by `codec::tests::t` -> tested by `frames::f`
+      other tests run the check
+"
+        );
+        assert!(!report.is_voided());
     }
 
     fn report_of_markdown() -> String {

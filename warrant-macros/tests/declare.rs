@@ -192,6 +192,71 @@ mod wire {
     }
 }
 
+/// Round-trip and canonical-form claims (M4b): each puts an item naming
+/// the decoder into the encoder's body, and writes no marker on its own.
+mod codec {
+    use warrant_macros::warrant;
+
+    pub const VERSION: u8 = 1;
+
+    #[derive(Debug, PartialEq)]
+    pub struct Frame(pub u8);
+
+    impl Frame {
+        #[warrant(roundtrip(Frame::decode), canonical(Frame::decode))]
+        pub fn encode(&self) -> Vec<u8> {
+            vec![self.0]
+        }
+
+        pub fn decode(bytes: &[u8]) -> Option<Frame> {
+            match bytes {
+                [b] => Some(Frame(*b)),
+                _ => None,
+            }
+        }
+    }
+
+    pub trait Decode: Sized {
+        fn decode(bytes: &[u8]) -> Option<Self>;
+    }
+
+    pub struct Pair(pub u8, pub u8);
+
+    impl Decode for Pair {
+        fn decode(bytes: &[u8]) -> Option<Pair> {
+            match bytes {
+                [a, b] => Some(Pair(*a, *b)),
+                _ => None,
+            }
+        }
+    }
+
+    /// A trait method named through a type, beside the other claims.
+    #[warrant(
+        pure,
+        roundtrip(<Pair as Decode>::decode),
+        wire(version = VERSION),
+        canonical(self::decode_pair)
+    )]
+    pub fn encode_pair(pair: &Pair) -> Vec<u8> {
+        vec![pair.0, pair.1]
+    }
+
+    pub fn decode_pair(bytes: &[u8]) -> Option<Pair> {
+        Pair::decode(bytes)
+    }
+
+    /// A generic decoder, named with its arguments.
+    #[warrant(roundtrip(decode_as::<u8>))]
+    pub fn encode_byte(byte: u8) -> Vec<u8> {
+        vec![byte]
+    }
+
+    pub fn decode_as<T: From<u8>>(bytes: &[u8]) -> Option<T> {
+        bytes.first().map(|&b| T::from(b))
+    }
+}
+
 #[test]
 fn annotated_items_behave_as_written() {
     assert_eq!(add(1, 2), 3);
@@ -216,6 +281,14 @@ fn annotated_items_behave_as_written() {
     assert_eq!(wire::decode(&[6]).map(|frame| frame.0), Some(6));
     assert_eq!(wire::header(), 3);
     drop(wire::send(wire::Frame(7)));
+    assert_eq!(
+        codec::Frame::decode(&codec::Frame(2).encode()),
+        Some(codec::Frame(2))
+    );
+    assert_eq!(codec::encode_pair(&codec::Pair(1, 2)), [1, 2]);
+    assert_eq!(codec::decode_pair(&[1, 2]).map(|pair| pair.1), Some(2));
+    assert_eq!(codec::encode_byte(3), [3]);
+    assert_eq!(codec::decode_as::<u16>(&[3]), Some(3));
     // No executor needed: the future is built, not run.
     drop(download());
 }

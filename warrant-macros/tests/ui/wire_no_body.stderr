@@ -1,4 +1,4 @@
-error: a `wire(...)` claim goes on a function with a body, which writes or reads the encoding; this one has none
+error: a `wire(...)`, `roundtrip(...)` or `canonical(...)` claim goes on a function with a body, which writes or reads the encoding; this one has none
  --> tests/ui/wire_no_body.rs:9:32
   |
 9 |     fn encode(&self) -> Vec<u8>;

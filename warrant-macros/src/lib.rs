@@ -119,6 +119,20 @@ use quote::quote;
 ///   the body, so `rustc` resolves the path where the function is; the path
 ///   must name an item (not a generic parameter or `Self`), and the
 ///   function needs a body.
+/// - `roundtrip(DECODER)` and `canonical(DECODER)` (M4b, provisional), on
+///   an encoder: `DECODER` is the function that reads what this one
+///   writes, and it promises `decode(encode(x)) == x` for every value
+///   (round trip), or that it accepts no bytes the encoder never writes,
+///   so each value has one encoding (canonical form). Neither can be
+///   proven; a test backs one by running `warrant_testing::roundtrip` or
+///   `warrant_testing::canonical` with closures that reach both functions,
+///   which `cargo warrant wire` records in the encoder crate's wire file
+///   as *tested* (or *not tested*). Like `wire(...)`, each puts an item
+///   first in the body, `const __WARRANT_ROUNDTRIP: () = { let _ = DECODER;
+///   };`, writes no marker on its own, and needs a body; `DECODER` must
+///   name a function where the encoder is (`decode_frame`,
+///   `Frame::decode`, `<Frame as Decode>::decode`, `decode_log::<Entry>`),
+///   not through `Self` or a generic parameter.
 ///
 /// `pure` cannot be combined with a non-empty `effects(...)`, nor
 /// `deterministic` with any effect but `may_panic`. The attribute goes on
@@ -129,13 +143,16 @@ pub fn warrant(args: TokenStream, item: TokenStream) -> TokenStream {
 
     // The checks are independent, so report every failure at once.
     let parsed = parse::claims(args.into());
-    let wire = matches!(&parsed, Ok(parsed) if parsed.wire.is_some());
-    let mut errors: Vec<syn::Error> = item::check(item.clone(), wire).err().into_iter().collect();
+    let inserts = matches!(&parsed, Ok(parsed) if parsed.inserts());
+    let mut errors: Vec<syn::Error> = item::check(item.clone(), inserts)
+        .err()
+        .into_iter()
+        .collect();
 
     match parsed {
         Ok(parsed) if errors.is_empty() => {
             let (attrs, rest) = split_attrs(item);
-            // A wire claim alone writes no marker (M4a).
+            // Wire and codec claims alone write no marker (M4a, M4b).
             let marker = parsed.claims.map(|claims| {
                 let marker = claims.to_marker();
                 quote! {
@@ -143,9 +160,20 @@ pub fn warrant(args: TokenStream, item: TokenStream) -> TokenStream {
                     #[doc = #marker]
                 }
             });
-            let rest = match &parsed.wire {
-                Some(path) => item::insert_wire(rest, path),
-                None => rest,
+            let mut items: Vec<(&str, TokenStream2)> = Vec::new();
+            if let Some(path) = &parsed.wire {
+                items.push((item::WIRE_ITEM, quote!(#path)));
+            }
+            if let Some(path) = &parsed.roundtrip {
+                items.push((item::ROUNDTRIP_ITEM, quote!(#path)));
+            }
+            if let Some(path) = &parsed.canonical {
+                items.push((item::CANONICAL_ITEM, quote!(#path)));
+            }
+            let rest = if items.is_empty() {
+                rest
+            } else {
+                item::insert(rest, &items)
             };
             quote! {
                 #attrs

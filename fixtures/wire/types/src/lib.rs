@@ -33,6 +33,7 @@ pub mod be {
 }
 
 /// A message of the protocol.
+#[derive(Debug, PartialEq)]
 pub struct Frame {
     pub tag: u8,
     pub id: u32,

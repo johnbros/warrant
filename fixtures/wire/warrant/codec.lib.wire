@@ -1,5 +1,5 @@
 # warrant wire v1: crate `codec` (lib). Written by cargo-warrant; do not edit.
-version codec::LOG_VERSION = 1, fp f4b6b489fd9a0d07
+version codec::LOG_VERSION = 1, fp 2ffb053ac3be5a8e
   roots: codec::decode_log, codec::encode_log
   fn codec::decode_log 9ffb8468ed4e8663
   fn codec::encode_log a566e5d0e162473e
@@ -12,7 +12,7 @@ version codec::LOG_VERSION = 1, fp f4b6b489fd9a0d07
   fn types::bytes::get_u32 63589b4d4310a39b
   type relay::Conn 04b7a455c5694bc6
   type types::Entry 38605417a5510f77
-  type types::Frame abe2cba902b63bf6
+  type types::Frame 8aeb605c64a1f009
   type types::Log a1ec8e959e06382c
   end alloc::vec::Vec
   end alloc::vec::Vec::extend_from_slice
@@ -35,19 +35,20 @@ version codec::LOG_VERSION = 1, fp f4b6b489fd9a0d07
   open core::convert::Into::into: dynamic dispatch, or a generic parameter whose type is not known
   open core::io::write::Write::write_all: dynamic dispatch, or a generic parameter whose type is not known
 
-version codec::PROTOCOL_VERSION = 3, fp d75dece091ba7ee7
+version codec::PROTOCOL_VERSION = 3, fp 744be8488bf03c00
   roots: codec::decode_frame, codec::encode_frame
-  fn codec::decode_frame fea19c7f284b2841
+  fn codec::decode_frame 9a998d5e33b444ea
   fn codec::encode_frame 942cc5cbcd81b409
   fn types::bytes::get_u32 63589b4d4310a39b
   fn types::bytes::put_u32 aeef5fa2b159d616
-  type types::Frame abe2cba902b63bf6
+  type types::Frame 8aeb605c64a1f009
   const codec::TAG_FRAME fa25107f14d8dbf7
   end alloc::vec::Vec
   end alloc::vec::Vec::extend_from_slice
   end alloc::vec::Vec::push
   end core::<[_]>::first
   end core::<[_]>::get
+  end core::<[_]>::len
   end core::<u32>::from_le_bytes
   end core::<u32>::to_le_bytes
   end core::<usize>::checked_add
@@ -72,3 +73,7 @@ version codec::SAVE_VERSION = 1, fp 866afc0fa6b52fc9
   package adler2 2.0.1 registry
   open le: no version identifies its code (a path dependency outside the workspace)
   open types::Sink::write: dynamic dispatch, or a generic parameter whose type is not known
+
+roundtrip codec::encode_frame -> codec::decode_frame: tested by `codec::tests::listed`, `frames::roundtrip_frames`
+canonical codec::encode_frame -> codec::decode_frame: tested by `frames::canonical_frames`
+roundtrip codec::encode_log -> codec::decode_log: not tested

@@ -11,7 +11,8 @@ Current scope is **Milestone 4**, as designed in `docs/DESIGN.md`'s
 (`#[warrant(wire(version = CONST))]`, a fingerprint per version group,
 `cargo warrant wire`), then round-trip and canonical-form claims backed by
 tests, built in the slices M4a, M4b and M4c listed there. M4a, the
-version-bump check, is built. Milestone 1
+version-bump check, and M4b, round trip and canonical form, are built.
+Milestone 1
 (effects declared with `#[warrant(...)]`, checked by the Dylint lint, proven
 by fixtures), Milestone 2 (`cargo warrant diff`, `--consumers` and `check`)
 and Milestone 3 (warrant levels, `cargo warrant risk`, and proofs from Flux
@@ -28,7 +29,13 @@ Don't start later milestones without being asked.
 - `warrant-macros/`: the `#[warrant(...)]` attribute. Must build on stable.
   A `wire(version = PATH)` claim (M4a) writes no marker; it inserts a
   `__WARRANT_WIRE` constant naming `PATH` at the top of the body, which the
-  lint reads (`warrant-lint/src/wire.rs`).
+  lint reads (`warrant-lint/src/wire.rs`). `roundtrip(PATH)` and
+  `canonical(PATH)` (M4b) insert `__WARRANT_ROUNDTRIP` and
+  `__WARRANT_CANONICAL` the same way (`warrant-lint/src/codec.rs`).
+- `warrant-testing/`: the round-trip and canonical-form checks
+  (`roundtrip`, `canonical`, `mutations`, M4b) whose calls in tests the
+  lint links to codec claims. Stable, no dependencies, a member of the root
+  workspace; `tests/faults.rs` runs them on codecs with known faults.
 - `cargo-warrant/`: the CLI. `cargo warrant diff` (M2a) compares committed
   snapshots between two revisions; `--consumers` (M2b) runs `cargo dylint`
   and joins the facts files the lint writes beside each unit's output in
@@ -62,7 +69,13 @@ Don't start later milestones without being asked.
   `<snapshot>/<crate>.<lib|bin>.wire` (`warrant-core/src/wire.rs` is the
   format, the groups, `write` and `check`; `fingerprint.rs`'s `Joined` the
   workspace closure); `check` compares the wire files, and `diff` and
-  `risk` read them. The lint and `check` honour a proofs file
+  `risk` read them. When a unit makes a `roundtrip(...)` or `canonical(...)`
+  claim or a wire file has evidence lines (M4b), `check` and `wire` run
+  `cargo dylint` a second time with `-- --tests`, after a first run that
+  passed and checked every target (`collect::collect_tests`,
+  `main.rs`'s `evidence_pass`), and join the test units' `tested` records
+  with the `codec` records into the wire files' evidence lines
+  (`warrant_core::wire::evidence`). The lint and `check` honour a proofs file
   only if its header matches the pin, `prove`'s settings and the widths
   (#102).
   `WARRANT_PROVE_REPLAY=<dir>` reads a recording of Flux's output instead of
@@ -77,7 +90,12 @@ Don't start later milestones without being asked.
   writes the Flux attributes on each function and around it
   (`src/flux_attrs.rs`). It writes the roots of `wire(...)` claims, their
   constants and values to the facts (`src/wire.rs`, M4a) and reports
-  `warrant_wire`.
+  `warrant_wire`. It writes codec claims as `codec` records
+  (`src/codec.rs`, M4b, with the bad ones under `warrant_wire`), and in a
+  test unit (a `--test` build) only `tested` records: the
+  `warrant_testing` checks whose arguments reach an encoder and its
+  decoder (`src/tested.rs`), reported under `warrant_tested`, allowed by
+  default.
 - `warrant-lint/ui/`: UI fixtures, each an example target in
   `warrant-lint/Cargo.toml` and listed in the tests at the bottom of
   `warrant-lint/src/lib.rs`. `pass.rs` and the `*_pass.rs` files must produce
@@ -109,8 +127,10 @@ Don't start later milestones without being asked.
   proofs by Flux read from hand-written proofs files in `ui/proofs/`, whose
   fingerprints are the ones the lint computes (`proofs_*`, M3c-2; the
   claims snapshots they write there, with the `by(..)` marks, must stay as
-  committed), and `wire(version = PATH)` claims and `warrant_wire`
-  (`wire_*`, M4a).
+  committed), `wire(version = PATH)` claims and `warrant_wire`
+  (`wire_*`, M4a), codec claims (`codec_*`, M4b), and the evidence for
+  them in test harnesses (`tested_*`, built with `--test`, listed in
+  `ui_tests` at the bottom of `src/lib.rs`).
 - `fixtures/shop/`: a two-crate workspace (plus `labels`, a proc-macro crate
   `app` uses, and `sim`, a crate covered by a default claim and called from
   `app`) that `warrant-lint/tests/shop.rs`
@@ -140,12 +160,16 @@ Don't start later milestones without being asked.
   function's fingerprint (the design's F1).
 - `fixtures/wire/`: a two-crate workspace with a hand-written codec (`types`
   and `codec`, with `adler2` from the registry and `vendor/le`, a path
-  dependency outside the workspace) for the version-bump check (M4a).
+  dependency outside the workspace) for the version-bump check (M4a),
+  with codec claims on `encode_frame` and `encode_log` and their tests
+  (a unit test over a list, `codec/tests/frames.rs` with proptest, M4b).
   `warrant-lint/tests/wire.rs` runs `cargo warrant wire` on it, which must
   write `fixtures/wire/warrant/codec.lib.wire` byte for byte (on a
   difference the new file is left in place: read the `git diff` and commit
   it), then `check`, `wire`, `wire --keep`, `diff` and `risk` on a temporary
-  copy in a git repository.
+  copy in a git repository, and, in `evidence_on_a_copy`, the evidence
+  lines as tests stop covering a claim, a test target breaks and the
+  claims are removed.
 - `fixtures/fx/`: a one-crate workspace of fixed-point kernels that Flux
   checks (`[package.metadata.flux] enabled = true`, `flux::` attributes
   behind `cfg(flux)`), with its claims snapshot and the proofs file

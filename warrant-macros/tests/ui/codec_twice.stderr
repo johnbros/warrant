@@ -1,0 +1,13 @@
+error: `roundtrip(...)` is given more than once: the claim names one decoder
+ --> tests/ui/codec_twice.rs:7:30
+  |
+7 | #[warrant(roundtrip(decode), roundtrip(decode))]
+  |                              ^^^^^^^^^
+
+error: this item already has a `#[warrant(...)]` claim; merge the two into one attribute, e.g. `#[warrant(pure, wire(version = PROTOCOL_VERSION))]`
+  --> tests/ui/codec_twice.rs:14:1
+   |
+14 | #[warrant(canonical(decode))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `warrant` (in Nightly builds, run with -Z macro-backtrace for more info)

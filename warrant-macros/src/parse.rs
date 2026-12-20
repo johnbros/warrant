@@ -6,22 +6,37 @@ use syn::parse::Parser;
 use warrant_core::{ClaimError, Claims, ClaimsBuilder, Property};
 
 /// What the attribute's arguments say: the effects-level claims, if any
-/// are given, and the version constant of a `wire(version = PATH)` claim
-/// (M4a), if one is.
+/// are given, the version constant of a `wire(version = PATH)` claim
+/// (M4a), if one is, and the decoders of `roundtrip(PATH)` and
+/// `canonical(PATH)` claims (M4b).
 pub(crate) struct Parsed {
-    /// The claims the marker records; `None` when the attribute has only a
-    /// wire claim, which writes no marker.
+    /// The claims the marker records; `None` when the attribute has only
+    /// wire or codec claims, which write no marker.
     pub(crate) claims: Option<Claims>,
     /// The path `wire(version = ...)` names.
     pub(crate) wire: Option<syn::Path>,
+    /// The decoder `roundtrip(...)` names: a path, which may be qualified
+    /// (`<Frame as Decode>::decode`).
+    pub(crate) roundtrip: Option<syn::TypePath>,
+    /// The decoder `canonical(...)` names.
+    pub(crate) canonical: Option<syn::TypePath>,
+}
+
+impl Parsed {
+    /// Whether the attribute has a claim that puts an item into the body:
+    /// `wire(...)`, `roundtrip(...)` or `canonical(...)`.
+    pub(crate) fn inserts(&self) -> bool {
+        self.wire.is_some() || self.roundtrip.is_some() || self.canonical.is_some()
+    }
 }
 
 /// Reads the attribute's arguments. The grammar's rules live in
 /// `warrant_core::ClaimsBuilder`, shared with the plain-text parser that reads
 /// claims tables; this function only walks the tokens and attaches each
-/// error to the token it is about. A `wire(version = PATH)` claim is read
-/// here and not by the grammar, since its path is Rust tokens rather than
-/// claim text (M4a).
+/// error to the token it is about. A `wire(version = PATH)` claim (M4a)
+/// and the `roundtrip(PATH)` and `canonical(PATH)` claims (M4b) are read
+/// here and not by the grammar, since their paths are Rust tokens rather
+/// than claim text.
 pub(crate) fn claims(args: TokenStream) -> syn::Result<Parsed> {
     if args.is_empty() {
         return Err(syn::Error::new(
@@ -34,6 +49,8 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Parsed> {
     let mut pure = None;
     let mut deterministic = None;
     let mut wire: Option<syn::Path> = None;
+    let mut roundtrip: Option<syn::TypePath> = None;
+    let mut canonical: Option<syn::TypePath> = None;
     let mut effects_level = false;
 
     let parser = syn::meta::parser(|meta| {
@@ -78,6 +95,44 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Parsed> {
             })?);
             return Ok(());
         }
+        if name == "roundtrip" || name == "canonical" {
+            let slot = if name == "roundtrip" {
+                &mut roundtrip
+            } else {
+                &mut canonical
+            };
+            if slot.is_some() {
+                return Err(meta.error(format!(
+                    "`{name}(...)` is given more than once: the claim names one decoder"
+                )));
+            }
+            if meta.input.is_empty() || meta.input.peek(syn::Token![,]) {
+                return Err(meta.error(format!(
+                    "write the decoder as `{name}(PATH)`, e.g. `{name}(decode_frame)`"
+                )));
+            }
+            let content;
+            syn::parenthesized!(content in meta.input);
+            if content.is_empty() {
+                return Err(meta.error(format!(
+                    "`{name}(...)` needs the decoder: `{name}(PATH)`, e.g. `{name}(decode_frame)`"
+                )));
+            }
+            // A type path's grammar is an expression path's: a qualified
+            // path (`<Frame as Decode>::decode`) and generic arguments with
+            // `::<...>` read, and rustc checks the rest where it is
+            // inserted.
+            let path: syn::TypePath = content.parse()?;
+            let _: Option<syn::Token![,]> = content.parse()?;
+            if !content.is_empty() {
+                return Err(content.error(format!(
+                    "`{name}(...)` names one decoder, the function that reads what this one \
+                     writes: `{name}(PATH)`"
+                )));
+            }
+            *slot = Some(path);
+            return Ok(());
+        }
         effects_level = true;
 
         if name == "effects" || name == "assert" {
@@ -119,7 +174,12 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Parsed> {
     parser.parse2(args)?;
 
     if !effects_level {
-        return Ok(Parsed { claims: None, wire });
+        return Ok(Parsed {
+            claims: None,
+            wire,
+            roundtrip,
+            canonical,
+        });
     }
     // Every contradiction is about `pure` or `deterministic` (with effects,
     // or with an assertion either already implies); point at that word.
@@ -134,6 +194,8 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Parsed> {
     Ok(Parsed {
         claims: Some(claims),
         wire,
+        roundtrip,
+        canonical,
     })
 }
 
@@ -199,6 +261,64 @@ mod tests {
                 "V".to_owned()
             )
         );
+    }
+
+    fn codec(args: TokenStream) -> (Option<String>, Option<String>, Option<String>) {
+        let parsed = claims(args).expect("claims should parse");
+        let text = |path: Option<syn::TypePath>| path.map(|path| quote!(#path).to_string());
+        (
+            parsed.claims.map(|claims| claims.to_marker()),
+            text(parsed.roundtrip),
+            text(parsed.canonical),
+        )
+    }
+
+    #[test]
+    fn parses_codec_claims() {
+        // Alone: no marker.
+        assert_eq!(
+            codec(quote!(roundtrip(decode_frame))),
+            (None, Some("decode_frame".to_owned()), None)
+        );
+        assert_eq!(
+            codec(quote!(
+                canonical(crate::wire::decode,),
+                roundtrip(Frame::decode)
+            )),
+            (
+                None,
+                Some("Frame :: decode".to_owned()),
+                Some("crate :: wire :: decode".to_owned())
+            )
+        );
+        assert_eq!(
+            codec(quote!(roundtrip(decode_log::<Entry>))),
+            (None, Some("decode_log :: < Entry >".to_owned()), None)
+        );
+        assert_eq!(
+            codec(quote!(canonical(<Frame as Decode>::decode))),
+            (None, None, Some("< Frame as Decode > :: decode".to_owned()))
+        );
+        // With effects and wire claims, in any order.
+        let parsed = claims(quote!(pure, roundtrip(d), wire(version = V), canonical(d)))
+            .expect("claims should parse");
+        assert!(parsed.inserts() && parsed.wire.is_some());
+        assert_eq!(
+            parsed.claims.map(|claims| claims.to_marker()),
+            Some("**Warrant:** `pure` <!-- warrant/2 -->".to_owned())
+        );
+        assert!(!claims(quote!(pure)).expect("parses").inserts());
+    }
+
+    #[test]
+    fn rejects_bad_codec_claims() {
+        assert!(error(quote!(roundtrip(a), roundtrip(b))).contains("more than once"));
+        assert!(error(quote!(canonical)).contains("`canonical(PATH)`"));
+        assert!(error(quote!(roundtrip, pure)).contains("`roundtrip(PATH)`"));
+        assert!(error(quote!(roundtrip())).contains("needs the decoder"));
+        assert!(error(quote!(roundtrip(a, b))).contains("names one decoder"));
+        assert!(error(quote!(roundtrip(decoder = a))).contains("names one decoder"));
+        assert!(error(quote!(canonical(7))).contains("expected identifier"));
     }
 
     #[test]

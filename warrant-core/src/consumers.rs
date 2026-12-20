@@ -268,6 +268,21 @@ impl Graph {
                 root.value
             ));
         }
+        for claim in &unit.codec {
+            lines.push(format!(
+                "codec {} {} -> {}::{}",
+                claim.property,
+                name(&claim.encoder),
+                claim.decoder_keyed.crate_name,
+                claim.decoder_path
+            ));
+        }
+        for tested in &unit.tested {
+            lines.push(format!(
+                "tested {} {} {} -> {}",
+                tested.test, tested.property, tested.encoder.key, tested.decoder.key
+            ));
+        }
         for given in &unit.given {
             lines.push(format!(
                 "given {} as {}",
@@ -743,9 +758,12 @@ fn voided_paths(what: &What) -> Vec<&str> {
         // have no edges to functions outside the workspace, which is what
         // most of them are about.
         // A wire block (M4a) is about an encoding, not a function's claims.
-        What::File { .. } | What::Setting { .. } | What::Config { .. } | What::Wire { .. } => {
-            Vec::new()
-        }
+        // An evidence line (M4b) is about tests, not a function's claims.
+        What::File { .. }
+        | What::Setting { .. }
+        | What::Config { .. }
+        | What::Wire { .. }
+        | What::Evidence { .. } => Vec::new(),
     }
 }
 

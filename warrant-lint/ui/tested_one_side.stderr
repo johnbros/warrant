@@ -1,0 +1,87 @@
+warning: this `roundtrip` check in `tests::no_encoder` is evidence for no claim
+  --> $DIR/tested_one_side.rs:55:9
+   |
+LL | /         roundtrip(
+LL | |             &Frame { tag: 7 },
+LL | |             |frame| vec![frame.tag],
+LL | |             |bytes| decode_frame(bytes),
+LL | |         )
+   | |_________^
+   |
+note: this encode argument reaches no function of the workspace
+  --> $DIR/tested_one_side.rs:57:13
+   |
+LL |             |frame| vec![frame.tag],
+   |             ^^^^^^^^^^^^^^^^^^^^^^^
+note: this decode argument reaches `tested_one_side::decode_frame`
+  --> $DIR/tested_one_side.rs:58:13
+   |
+LL |             |bytes| decode_frame(bytes),
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: a check backs a `roundtrip(...)` claim when its encode argument reaches the encoder and its decode argument the decoder the claim names
+note: the lint level is defined here
+  --> $DIR/tested_one_side.rs:8:9
+   |
+LL | #![warn(warrant_tested)]
+   |         ^^^^^^^^^^^^^^
+
+warning: this `roundtrip` check in `tests::other_decoder` is evidence for no claim
+  --> $DIR/tested_one_side.rs:45:9
+   |
+LL | /         roundtrip(
+LL | |             &Frame { tag: 7 },
+LL | |             |frame| encode_frame(frame),
+LL | |             |bytes| decode_other(bytes),
+LL | |         )
+   | |_________^
+   |
+note: this encode argument reaches `tested_one_side::encode_frame`
+  --> $DIR/tested_one_side.rs:47:13
+   |
+LL |             |frame| encode_frame(frame),
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: this decode argument reaches `tested_one_side::decode_other`
+  --> $DIR/tested_one_side.rs:48:13
+   |
+LL |             |bytes| decode_other(bytes),
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: a check backs a `roundtrip(...)` claim when its encode argument reaches the encoder and its decode argument the decoder the claim names
+
+warning: this `roundtrip` check in `tests::other_property` is evidence for no claim
+  --> $DIR/tested_one_side.rs:71:9
+   |
+LL |         roundtrip(&Frame { tag: 7 }, encode_canonical, decode_frame).unwrap();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: this encode argument reaches `tested_one_side::encode_canonical`
+  --> $DIR/tested_one_side.rs:71:38
+   |
+LL |         roundtrip(&Frame { tag: 7 }, encode_canonical, decode_frame).unwrap();
+   |                                      ^^^^^^^^^^^^^^^^
+note: this decode argument reaches `tested_one_side::decode_frame`
+  --> $DIR/tested_one_side.rs:71:56
+   |
+LL |         roundtrip(&Frame { tag: 7 }, encode_canonical, decode_frame).unwrap();
+   |                                                        ^^^^^^^^^^^^
+   = help: a check backs a `roundtrip(...)` claim when its encode argument reaches the encoder and its decode argument the decoder the claim names
+
+warning: this `roundtrip` check in `tests::variable` is evidence for no claim
+  --> $DIR/tested_one_side.rs:66:9
+   |
+LL |         roundtrip(&Frame { tag: 7 }, encode_frame, decode).unwrap();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: this encode argument reaches `tested_one_side::encode_frame`
+  --> $DIR/tested_one_side.rs:66:38
+   |
+LL |         roundtrip(&Frame { tag: 7 }, encode_frame, decode).unwrap();
+   |                                      ^^^^^^^^^^^^
+note: the lint can't follow this decode argument: write a closure, or name the function
+  --> $DIR/tested_one_side.rs:66:52
+   |
+LL |         roundtrip(&Frame { tag: 7 }, encode_frame, decode).unwrap();
+   |                                                    ^^^^^^
+   = help: a check backs a `roundtrip(...)` claim when its encode argument reaches the encoder and its decode argument the decoder the claim names
+
+warning: 4 warnings emitted
+

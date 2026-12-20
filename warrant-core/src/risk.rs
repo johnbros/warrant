@@ -47,6 +47,14 @@
 //! configuration*, since it overrules what Warrant decided, as `diff`
 //! voids it (#71).
 //!
+//! The wire files (M4a) are read for the header's `wire:` line and the
+//! sections after the reasons': their blocks that are not proven, and
+//! their evidence lines (M4b), one per `roundtrip(...)` or
+//! `canonical(...)` claim, each *tested* (a test runs Warrant's check over
+//! both functions; listed after the conditional sections) or *asserted*
+//! (none does). Between them, the levels go proven, conditional, tested,
+//! asserted, silenced.
+//!
 //! Nothing is built: the items and their warrants follow from the lines'
 //! claims and marks alone. The text depends only on the files and the
 //! settings: files by name, lines as each file orders them, entries by key.
@@ -57,7 +65,7 @@ use std::fmt;
 use crate::diff::markdown::{code, text};
 use crate::diff::{Builtin, Settings, beyond, without_generic_args};
 use crate::proofs::{PROOFS_EXTENSION, ProofsFile, ProofsHeader, Verdict, Verifier};
-use crate::wire::{Block, Level as WireLevel, WIRE_EXTENSION, WireFile};
+use crate::wire::{Block, Evidence, Level as WireLevel, WIRE_EXTENSION, WireFile};
 use crate::{
     Claims, ImplicitPanics, PanicKind, PointerWidths, Property, ReadError, SnapshotFile,
     SnapshotLine,
@@ -365,6 +373,9 @@ pub struct Report {
     wire: Vec<(String, Block)>,
     /// How many wire files there are.
     wire_files: usize,
+    /// The wire files' evidence lines (M4b), one per codec claim, each with
+    /// its file's crate heading, by file, then line.
+    codec: Vec<(String, Evidence)>,
 }
 
 /// One crate file's items.
@@ -421,12 +432,18 @@ pub fn risk(
     let mut proofs = Vec::new();
     let mut wire = Vec::new();
     let mut wire_files = 0;
+    let mut codec = Vec::new();
     for (file, text) in files {
         if file.ends_with(&format!(".{WIRE_EXTENSION}")) {
             match WireFile::parse(&text) {
                 Ok(read) => {
                     wire_files += 1;
                     let heading = format!("{} ({})", read.crate_name, read.kind);
+                    codec.extend(
+                        read.evidence
+                            .into_iter()
+                            .map(|line| (heading.clone(), line)),
+                    );
                     wire.extend(
                         read.blocks
                             .into_iter()
@@ -595,6 +612,7 @@ pub fn risk(
         trusted,
         wire,
         wire_files,
+        codec,
     })
 }
 
@@ -708,11 +726,35 @@ impl Report {
     }
 
     /// The header's line on the wire files (M4a): how many versions they
-    /// record, at each level, and the trusted base their fingerprints rest
-    /// on; `wire: none` without wire files.
+    /// record, at each level, how many codec claims and how many of them
+    /// are tested (M4b), and the trusted base their fingerprints rest on;
+    /// `wire: none` without wire files.
     fn wire_line(&self) -> String {
         if self.wire_files == 0 {
             return "wire: none".to_owned();
+        }
+        let codec = if self.codec.is_empty() {
+            String::new()
+        } else {
+            let tested = self.codec.iter().filter(|(_, line)| line.tested()).count();
+            let mut levels = vec![format!("{tested} tested")];
+            if tested < self.codec.len() {
+                levels.push(format!(
+                    "{} asserted (not tested)",
+                    self.codec.len() - tested
+                ));
+            }
+            format!(
+                "; {}: {}",
+                plural(self.codec.len(), "codec claim", "codec claims"),
+                levels.join(", ")
+            )
+        };
+        if self.wire.is_empty() {
+            return format!(
+                "wire: no versions in {}{codec}",
+                plural(self.wire_files, "file", "files")
+            );
         }
         let count = |level: WireLevel| {
             self.wire
@@ -731,12 +773,52 @@ impl Report {
             }
         }
         format!(
-            "wire: {} in {}: {}; std is trusted by the pinned toolchain, and each dependency by \
-             its version",
+            "wire: {} in {}: {}{codec}; std is trusted by the pinned toolchain, and each \
+             dependency by its version",
             plural(self.wire.len(), "version", "versions"),
             plural(self.wire_files, "file", "files"),
             levels.join(", ")
         )
+    }
+
+    /// The codec claims (M4b) tested or not, grouped by crate heading, each
+    /// as its line and, when tested, the tests under it.
+    fn listed_codec(&self, tested: bool) -> Vec<(&str, Vec<WireLine>)> {
+        let mut groups: Vec<(&str, Vec<WireLine>)> = Vec::new();
+        for (heading, line) in self.codec.iter().filter(|(_, l)| l.tested() == tested) {
+            let details = line
+                .tests
+                .iter()
+                .map(|test| format!("by `{test}`"))
+                .collect();
+            match groups.last_mut() {
+                Some((last, list)) if *last == heading => list.push((line.subject(), details)),
+                _ => groups.push((heading, vec![(line.subject(), details)])),
+            }
+        }
+        groups
+    }
+
+    /// The sections after the reasons': the wire blocks that are not
+    /// proven (M4a), and the codec claims (M4b), each as its title, its
+    /// meaning and its lines grouped by crate heading; empty ones left
+    /// out.
+    #[allow(clippy::type_complexity)]
+    fn wire_sections(&self) -> Vec<(&'static str, &'static str, Vec<(&str, Vec<WireLine>)>)> {
+        let [asserted, conditional] = WIRE_SECTIONS;
+        [
+            (asserted.1, asserted.2, self.listed_wire(asserted.0)),
+            (CODEC_ASSERTED.0, CODEC_ASSERTED.1, self.listed_codec(false)),
+            (
+                conditional.1,
+                conditional.2,
+                self.listed_wire(conditional.0),
+            ),
+            (CODEC_TESTED.0, CODEC_TESTED.1, self.listed_codec(true)),
+        ]
+        .into_iter()
+        .filter(|(.., listed)| !listed.is_empty())
+        .collect()
     }
 
     /// The wire blocks at `level`, grouped by crate heading, each as its
@@ -955,11 +1037,7 @@ impl Report {
                 }
             }
         }
-        for (level, title, means) in WIRE_SECTIONS {
-            let listed = self.listed_wire(level);
-            if listed.is_empty() {
-                continue;
-            }
+        for (title, means, listed) in self.wire_sections() {
             out.push_str(&format!(
                 "\n### {}\n\n{}.\n\n",
                 text(&capitalized(title)),
@@ -1059,11 +1137,7 @@ impl fmt::Display for Report {
                 }
             }
         }
-        for (level, title, means) in WIRE_SECTIONS {
-            let listed = self.listed_wire(level);
-            if listed.is_empty() {
-                continue;
-            }
+        for (title, means, listed) in self.wire_sections() {
             writeln!(f)?;
             writeln!(f, "{title}: {means}")?;
             for (heading, blocks) in listed {
@@ -1099,6 +1173,17 @@ const WIRE_SECTIONS: [(WireLevel, &str, &str); 2] = [
          can't see into",
     ),
 ];
+
+/// The section of the codec claims no test backs (M4b): title, meaning.
+const CODEC_ASSERTED: (&str, &str) = (
+    "codec, asserted",
+    "a `roundtrip(...)` or `canonical(...)` claim no test runs Warrant's check over",
+);
+
+/// The section of the codec claims a test backs (M4b), after the
+/// conditional ones: title, meaning. Whether the tests pass is `cargo
+/// test`'s answer.
+const CODEC_TESTED: (&str, &str) = ("tested", "a test runs Warrant's check over both functions");
 
 #[cfg(test)]
 mod tests {
@@ -1620,6 +1705,68 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
         let broken = [("codec.lib.wire".to_owned(), "nonsense\n".to_owned())];
         let error = risk(broken.to_vec(), &settings(&[], &[]), &builtin()).unwrap_err();
         assert_eq!(error.file, "codec.lib.wire");
+    }
+
+    /// Codec claims (M4b): counted in the header's wire line, and listed
+    /// as asserted when no test backs them, as tested after the
+    /// conditional section when one does.
+    #[test]
+    fn codec_claims() {
+        let header =
+            "# warrant wire v1: crate `codec` (lib). Written by cargo-warrant; do not edit.\n";
+        let fp = "0123456789abcdef";
+        let wire = format!(
+            "{header}version codec::V = 3, fp {fp}\n  roots: codec::encode_frame\n  \
+             fn codec::encode_frame {fp}\n  open types::Sink::write: dynamic dispatch\n\n\
+             roundtrip codec::encode_frame -> codec::decode_frame: tested by `codec::tests::a`, \
+             `frames::b`\n\
+             canonical codec::encode_frame -> codec::decode_frame: not tested\n"
+        );
+        let only = "# warrant wire v1: crate `log` (lib). Written by cargo-warrant; do not edit.\n\
+                    roundtrip log::encode -> log::decode: tested by `log::tests::t`\n";
+        let files = [
+            file("store.lib", "a = pure\n"),
+            ("codec.lib.wire".to_owned(), wire),
+            ("log.lib.wire".to_owned(), only.to_owned()),
+        ];
+        let report = report(&files, &settings(&[], &[]));
+        let text = report.to_string();
+        let (header, rest) = text.split_once("\n\n").unwrap();
+        assert_eq!(
+            header.lines().last(),
+            Some(
+                "wire: 1 version in 2 files: 0 proven, 1 conditional; 3 codec claims: 2 tested, 1 asserted \
+                 (not tested); std is trusted by the pinned toolchain, and each dependency by \
+                 its version"
+            )
+        );
+        assert_eq!(report.items(), 1);
+        let sections = rest.split_once("\ncodec, asserted").unwrap().1;
+        assert_eq!(
+            sections,
+            ": a `roundtrip(...)` or `canonical(...)` claim no test runs Warrant's check over\n  \
+             codec (lib)\n    canonical codec::encode_frame -> codec::decode_frame\n\n\
+             wire, conditional: the encoding changes only with its version, apart from open \
+             ends the fingerprint can't see into\n  codec (lib)\n    codec::V = 3\n      \
+             open end types::Sink::write: dynamic dispatch\n\n\
+             tested: a test runs Warrant's check over both functions\n  codec (lib)\n    \
+             roundtrip codec::encode_frame -> codec::decode_frame\n      by `codec::tests::a`\n      \
+             by `frames::b`\n  log (lib)\n    roundtrip log::encode -> log::decode\n      by \
+             `log::tests::t`\n"
+        );
+        let markdown = report.markdown();
+        assert!(markdown.contains("### Tested\n"), "{markdown}");
+        assert!(
+            markdown
+                .contains("  - `roundtrip log::encode -> log::decode`\n    - by `log::tests::t`\n"),
+            "{markdown}"
+        );
+        let only = [("log.lib.wire".to_owned(), only.to_owned())];
+        let text = super::tests::report(&only, &settings(&[], &[])).to_string();
+        assert!(
+            text.contains("\nwire: no versions in 1 file; 1 codec claim: 1 tested\n"),
+            "{text}"
+        );
     }
 
     #[test]

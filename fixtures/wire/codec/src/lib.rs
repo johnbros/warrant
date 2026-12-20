@@ -1,6 +1,9 @@
 //! The protocol's, the save file's and the action log's encoders and
 //! decoders, each with a `wire(version = ...)` claim naming the constant its
-//! bytes are versioned by.
+//! bytes are versioned by. The protocol's encoder also claims that its
+//! decoder reads back what it writes and accepts nothing else, which the
+//! tests here and in `tests/frames.rs` check (M4b); the action log's claims
+//! a round trip no test checks.
 
 use types::bytes::{get_u32, put_u32};
 use types::{Entry, Frame, Save, Sink};
@@ -18,7 +21,15 @@ pub const LOG_VERSION: u8 = 1;
 /// The tag a frame starts with.
 const TAG_FRAME: u8 = 0xF0;
 
-#[warrant(pure, deterministic, wire(version = PROTOCOL_VERSION))]
+/// Writes `frame`; a tag above 15 does not fit, so frames are read back as
+/// written only for tags 0 to 15.
+#[warrant(
+    pure,
+    deterministic,
+    wire(version = PROTOCOL_VERSION),
+    roundtrip(decode_frame),
+    canonical(decode_frame)
+)]
 pub fn encode_frame(frame: &Frame, out: &mut Vec<u8>) {
     out.push(TAG_FRAME | frame.tag);
     put_u32(out, frame.id);
@@ -27,6 +38,9 @@ pub fn encode_frame(frame: &Frame, out: &mut Vec<u8>) {
 
 #[warrant(wire(version = PROTOCOL_VERSION))]
 pub fn decode_frame(bytes: &[u8]) -> Option<Frame> {
+    if bytes.len() != 9 {
+        return None;
+    }
     let first = *bytes.first()?;
     if first & 0xF0 != TAG_FRAME {
         return None;
@@ -52,7 +66,7 @@ pub fn encode_save(save: &Save, sink: &mut dyn Sink) {
 /// run are members: `types::Entry`'s `From<Frame>`, through std's blanket
 /// impl of `Into`, and the impls of `Write` of `types::Log` and of
 /// `relay::Conn`, which `relay` hands to it.
-#[warrant(wire(version = LOG_VERSION))]
+#[warrant(wire(version = LOG_VERSION), roundtrip(decode_log::<Entry>))]
 pub fn encode_log<E: Into<Entry>, W: std::io::Write>(entry: E, out: &mut W) -> std::io::Result<()> {
     let entry = entry.into();
     out.write_all(&entry.tick.to_le_bytes())?;
@@ -71,4 +85,32 @@ pub fn decode_log<T: From<Entry>>(bytes: &[u8]) -> Option<T> {
     let tick = get_u32(bytes, 0)?;
     let action = *bytes.get(4)?;
     Some(Entry { tick, action }).map(T::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use warrant_testing::roundtrip;
+
+    /// A hand-written list: the round trip of each frame.
+    #[test]
+    fn listed() {
+        let frames = [
+            Frame { tag: 0, id: 0, len: 0 },
+            Frame { tag: 15, id: u32::MAX, len: 1 },
+            Frame { tag: 7, id: 0x0102_0304, len: u32::MAX },
+        ];
+        for frame in &frames {
+            roundtrip(
+                frame,
+                |frame| {
+                    let mut out = Vec::new();
+                    encode_frame(frame, &mut out);
+                    out
+                },
+                decode_frame,
+            )
+            .unwrap();
+        }
+    }
 }

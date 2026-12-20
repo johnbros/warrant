@@ -10,5 +10,9 @@ le.workspace = true
 adler2.workspace = true
 warrant-macros.workspace = true
 
+[dev-dependencies]
+warrant-testing.workspace = true
+proptest.workspace = true
+
 [lints]
 workspace = true

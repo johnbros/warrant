@@ -1,0 +1,57 @@
+error: `LIMIT` is not a function
+  --> $DIR/codec_fail.rs:15:21
+   |
+LL | #[warrant(roundtrip(LIMIT))]
+   |                     ^^^^^
+   |
+   = note: a `roundtrip(...)` claim names the decoder: the function that reads what this one writes
+   = help: name a function or a method, e.g. `roundtrip(decode_frame)`
+   = note: `#[deny(warrant_wire)]` on by default
+
+error: `TABLE` is not a function
+  --> $DIR/codec_fail.rs:20:27
+   |
+LL | #[warrant(pure, canonical(TABLE))]
+   |                           ^^^^^
+   |
+   = note: a `canonical(...)` claim names the decoder: the function that reads what this one writes
+   = help: name a function or a method, e.g. `canonical(decode_frame)`
+
+error: `Frame` is not a function
+  --> $DIR/codec_fail.rs:25:21
+   |
+LL | #[warrant(roundtrip(Frame))]
+   |                     ^^^^^
+   |
+   = note: a `roundtrip(...)` claim names the decoder: the function that reads what this one writes
+   = help: name a function or a method, e.g. `roundtrip(decode_frame)`
+
+error: `<dyn Read as Read>::read` is a trait method with no one impl here
+  --> $DIR/codec_fail.rs:40:21
+   |
+LL | #[warrant(roundtrip(<dyn Read as Read>::read))]
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: which impl's method decodes depends on a type the claim does not name
+   = help: name the impl's method, e.g. `roundtrip(<Frame as Decode>::decode)`
+
+error: `itself` is this function itself
+  --> $DIR/codec_fail.rs:45:21
+   |
+LL | #[warrant(canonical(itself))]
+   |                     ^^^^^^
+   |
+   = note: a `canonical(...)` claim is about two functions: this encoder, and the decoder that reads what it writes
+   = help: name the function that reads what this one writes
+
+error: `twice` has 2 `roundtrip(...)` claims
+  --> $DIR/codec_fail.rs:58:1
+   |
+LL | pub fn twice(frame: &Frame) -> Vec<u8> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: a `roundtrip(...)` claim names the one decoder that reads what the function writes
+   = help: keep one `roundtrip(PATH)` claim, in one `#[warrant(...)]` attribute
+
+error: aborting due to 6 previous errors
+

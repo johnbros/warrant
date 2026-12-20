@@ -972,6 +972,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "warrant-testing"
+version = "0.0.0"
+
+[[package]]
 name = "warrant_lint"
 version = "0.0.0"
 dependencies = [
@@ -981,6 +985,7 @@ dependencies = [
  "toml",
  "warrant-core",
  "warrant-macros",
+ "warrant-testing",
 ]
 
 [[package]]

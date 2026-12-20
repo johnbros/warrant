@@ -25,6 +25,14 @@
 //! arguments before the run, so a selection that matches nothing fails at
 //! once, and the members left out are told apart from those cargo did not
 //! get to.
+//!
+//! The *test pass* (M4b, #100) is a second run with `--tests` among `cargo
+//! check`'s arguments ([`collect_tests`]): it checks the workspace's test
+//! targets (each library and binary built as a test harness, and each
+//! integration test), whose facts hold only the `tested` records of the
+//! evidence for codec claims. Its artifact messages are the test builds'
+//! (`profile.test`); the units of the first run are fresh, so cargo does
+//! not check them again.
 
 mod stderr;
 
@@ -265,17 +273,77 @@ fn collect_printing(root: &Path, dylint_args: &[String], print: bool) -> Result<
     result
 }
 
-fn collect_in(
+/// What the test pass left (M4b): the facts of the test units, and the
+/// errors it reported.
+pub struct TestPass {
+    /// Each test unit's facts (kind `test`).
+    pub units: Vec<Facts>,
+    /// The errors rustc reported, rendered: the lint's, and any compile
+    /// error (not counting "aborting due to" summaries).
+    pub errors: Vec<String>,
+    /// Whether `cargo dylint` exited with success.
+    pub succeeded: bool,
+}
+
+/// Runs `cargo dylint` in `root` with `dylint_args` as [`collect`] does,
+/// with `--tests` added to `cargo check`'s arguments, and collects the
+/// facts of the test units, without printing the diagnostics (those of the
+/// units the first run checked would be said twice): the errors are
+/// returned instead. For the evidence of codec claims (M4b), after a
+/// [`collect`] that passed.
+pub fn collect_tests(root: &Path, dylint_args: &[String]) -> Result<TestPass, String> {
+    let workspace = Workspace::read(root)?;
+    let packages = Packages::read(dylint_args);
+    let run_dir = workspace
+        .target_dir
+        .join(format!("warrant-test-run-{}", std::process::id()));
+    let mut args: Vec<String> = dylint_args.to_vec();
+    if !args.iter().any(|arg| arg == "--") {
+        args.push("--".to_owned());
+    }
+    args.push("--tests".to_owned());
+    let result = gather(root, &args, &packages, &workspace, &run_dir, true);
+    let _ = std::fs::remove_dir_all(&run_dir);
+    let Gathered {
+        facts,
+        diagnostics,
+        succeeded,
+    } = result?;
+    Ok(TestPass {
+        units: facts
+            .into_iter()
+            .filter(|unit| unit.kind == "test")
+            .collect(),
+        errors: diagnostics
+            .into_iter()
+            .filter(|(_, error)| *error)
+            .map(|(rendered, _)| rendered)
+            .collect(),
+        succeeded,
+    })
+}
+
+/// What [`gather`] read: the facts, the diagnostics, each with whether it
+/// is an error, and whether `cargo dylint` succeeded.
+struct Gathered {
+    facts: Vec<Facts>,
+    diagnostics: Vec<(String, bool)>,
+    succeeded: bool,
+}
+
+/// Runs `cargo dylint` and reads the facts of the units it names,
+/// rechecking those whose facts are missing or stale once. With `tests`,
+/// the units are the test builds'.
+fn gather(
     root: &Path,
     dylint_args: &[String],
     packages: &Packages,
     workspace: &Workspace,
-    expected: &BTreeSet<(String, String)>,
     run_dir: &Path,
-    print: bool,
-) -> Result<Collected, String> {
+    tests: bool,
+) -> Result<Gathered, String> {
     let (mut units, mut diagnostics, mut status) =
-        run(root, dylint_args, packages, workspace, run_dir)?;
+        run(root, dylint_args, packages, workspace, run_dir, tests)?;
     let mut read = read_all(&units)?;
     let stale: BTreeSet<String> = units
         .iter()
@@ -291,15 +359,9 @@ fn collect_in(
             names.join(", ")
         );
         clean(root, workspace, &stale)?;
-        (units, diagnostics, status) = run(root, dylint_args, packages, workspace, run_dir)?;
+        (units, diagnostics, status) = run(root, dylint_args, packages, workspace, run_dir, tests)?;
         read = read_all(&units)?;
     }
-    if print {
-        for (rendered, _) in &diagnostics {
-            eprint!("{rendered}");
-        }
-    }
-    let errors = diagnostics.iter().filter(|(_, error)| *error).count();
     let mut facts = Vec::new();
     for (unit, read) in units.into_iter().zip(read) {
         match read {
@@ -314,6 +376,38 @@ fn collect_in(
             }
         }
     }
+    Ok(Gathered {
+        facts,
+        diagnostics,
+        succeeded: status,
+    })
+}
+
+fn collect_in(
+    root: &Path,
+    dylint_args: &[String],
+    packages: &Packages,
+    workspace: &Workspace,
+    expected: &BTreeSet<(String, String)>,
+    run_dir: &Path,
+    print: bool,
+) -> Result<Collected, String> {
+    let Gathered {
+        facts,
+        diagnostics,
+        succeeded: status,
+    } = gather(root, dylint_args, packages, workspace, run_dir, false)?;
+    if print {
+        for (rendered, _) in &diagnostics {
+            eprint!("{rendered}");
+        }
+    }
+    let errors = diagnostics.iter().filter(|(_, error)| *error).count();
+    // Test units are the test pass's.
+    let facts: Vec<Facts> = facts
+        .into_iter()
+        .filter(|unit| unit.kind != "test")
+        .collect();
     let found: BTreeSet<(String, String)> = facts
         .iter()
         .map(|unit| (unit.crate_name.clone(), unit.kind.clone()))
@@ -683,6 +777,7 @@ fn run(
     packages: &Packages,
     workspace: &Workspace,
     run_dir: &Path,
+    tests: bool,
 ) -> Result<Run, String> {
     let _ = std::fs::remove_dir_all(run_dir);
     std::fs::create_dir_all(run_dir)
@@ -737,7 +832,7 @@ fn run(
                 }
             }
             Some("compiler-artifact") => {
-                if let Some((file, package)) = artifact_facts(&message, workspace) {
+                if let Some((file, package)) = artifact_facts(&message, workspace, tests) {
                     units.insert(file, Some(package));
                 }
             }
@@ -786,10 +881,16 @@ fn run(
 
 /// For a `compiler-artifact` message of a library or binary of a
 /// workspace member (not a test build, not a build script), where its facts
-/// file is, and the package's name.
-fn artifact_facts(message: &Value, workspace: &Workspace) -> Option<(PathBuf, String)> {
+/// file is, and the package's name. With `tests`, of a test build instead
+/// (M4b): a library or binary built as a test harness, or an integration
+/// test.
+fn artifact_facts(
+    message: &Value,
+    workspace: &Workspace,
+    tests: bool,
+) -> Option<(PathBuf, String)> {
     let package = &workspace.members.get(message["package_id"].as_str()?)?.name;
-    if message["profile"]["test"].as_bool() == Some(true) {
+    if (message["profile"]["test"].as_bool() == Some(true)) != tests {
         return None;
     }
     let target = &message["target"];
@@ -798,7 +899,10 @@ fn artifact_facts(message: &Value, workspace: &Workspace) -> Option<(PathBuf, St
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    if !kinds.iter().any(|kind| *kind == "bin" || is_library(kind)) {
+    if !kinds
+        .iter()
+        .any(|kind| *kind == "bin" || is_library(kind) || (tests && *kind == "test"))
+    {
         return None;
     }
     // `<dir>/lib<crate><extra>.rmeta`, `<dir>/<crate><extra>` and the like.

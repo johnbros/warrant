@@ -12,6 +12,13 @@
 # decoder are generic over a std trait (#103): the impls they can run are
 # members, `types`'s, and `relay`'s, a crate that depends on `codec` and
 # hands its writer to the encoder.
+#
+# From M4b, the protocol's encoder also claims `roundtrip(decode_frame)`
+# and `canonical(decode_frame)`, backed by tests that run `warrant-testing`'s
+# checks: `codec::tests::listed`, a unit test over a hand-written list, and
+# `codec/tests/frames.rs`, with `proptest` from the registry. The action
+# log's encoder claims a round trip no test backs. `cargo warrant wire`
+# writes an evidence line for each claim into `warrant/codec.lib.wire`.
 
 [workspace]
 resolver = "3"
@@ -29,6 +36,8 @@ codec = { path = "codec" }
 le = { path = "vendor/le" }
 adler2 = "=2.0.1"
 warrant-macros = { path = "../../warrant-macros" }
+warrant-testing = { path = "../../warrant-testing" }
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 # `cargo dylint` sets `--cfg dylint_lib="..."` while it checks the crate.
 [workspace.lints.rust]

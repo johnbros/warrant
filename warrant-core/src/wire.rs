@@ -34,6 +34,23 @@
 //! --keep`), naming the fingerprint the version was first recorded with.
 //! Blocks are sorted by constant and separated by a blank line.
 //!
+//! From M4b, a file may end with *evidence lines*, one for each
+//! `roundtrip(PATH)` or `canonical(PATH)` claim on an encoder of the crate
+//! (the file is then the encoder crate's, whether or not it defines a
+//! version constant), after a blank line if there are blocks, sorted by
+//! encoder, then decoder, then property (`roundtrip` first):
+//!
+//! ```text
+//! roundtrip codec::encode_frame -> codec::decode_frame: tested by `codec::tests::listed`, `frames::roundtrip_frames`
+//! canonical codec::encode_frame -> codec::decode_frame: not tested
+//! ```
+//!
+//! A claim is *tested* when a test of the workspace runs
+//! `warrant_testing::roundtrip` or `warrant_testing::canonical` with
+//! closures that reach both functions (the facts' `tested` records); the
+//! tests are named by their crate (the test target's) and path, sorted.
+//! Whether they pass is `cargo test`'s answer ([`evidence`]).
+//!
 //! `cargo warrant wire` writes the files ([`write`]), `cargo warrant check`
 //! compares them with what the code is now ([`check`]), and `diff` and
 //! `risk` read them at a revision ([`WireFile::parse`]). The text depends
@@ -44,7 +61,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::check::Diagnostic;
-use crate::facts::{DefHash, Facts};
+use crate::facts::{CodecProperty, DefHash, Facts};
 use crate::fingerprint::{Digest, Joined, Kind, NO_CRATE, Origins, WideClosure};
 
 /// The version in a wire file's first line.
@@ -89,7 +106,8 @@ pub struct Block {
     pub kept_from: Option<Digest>,
 }
 
-/// A wire file: the blocks of the version constants one crate defines.
+/// A wire file: the blocks of the version constants one crate defines,
+/// and the evidence for the codec claims on its encoders (M4b).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WireFile {
     /// The crate.
@@ -98,7 +116,100 @@ pub struct WireFile {
     pub kind: String,
     /// Its blocks, sorted by constant.
     pub blocks: Vec<Block>,
+    /// Its evidence lines, sorted by encoder, decoder, then property.
+    pub evidence: Vec<Evidence>,
 }
+
+/// One codec claim's evidence line (M4b): the claim, and the tests that
+/// run Warrant's check over its encoder and decoder.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Evidence {
+    /// The encoder, by crate and path.
+    pub encoder: String,
+    /// The decoder, by crate and path.
+    pub decoder: String,
+    /// The claim.
+    pub property: CodecProperty,
+    /// The tests, by their test target's crate and path, sorted; none for
+    /// a claim nothing tests.
+    pub tests: Vec<String>,
+}
+
+/// Each file's evidence lines, by file name (`codec.lib.wire`), as
+/// [`evidence`] computes them.
+pub type Evidences = BTreeMap<String, Vec<Evidence>>;
+
+impl Evidence {
+    /// What the line is about: `roundtrip codec::encode_frame ->
+    /// codec::decode_frame`.
+    pub fn subject(&self) -> String {
+        format!("{} {} -> {}", self.property, self.encoder, self.decoder)
+    }
+
+    /// Whether a test backs it.
+    pub fn tested(&self) -> bool {
+        !self.tests.is_empty()
+    }
+
+    /// What backs it: ``tested by `frames::roundtrip_frames` `` or `not
+    /// tested`.
+    pub fn state(&self) -> String {
+        if self.tests.is_empty() {
+            return NOT_TESTED.to_owned();
+        }
+        let tests: Vec<String> = self.tests.iter().map(|test| format!("`{test}`")).collect();
+        format!("{TESTED_BY}{}", tests.join(", "))
+    }
+
+    /// The line, without its newline.
+    pub fn render(&self) -> String {
+        format!("{}: {}", self.subject(), self.state())
+    }
+
+    /// The order lines are sorted in, and what identifies a line.
+    fn key(&self) -> (&str, &str, CodecProperty) {
+        (&self.encoder, &self.decoder, self.property)
+    }
+
+    /// Reads a line [`Evidence::render`] wrote; `None` if it is not one.
+    fn parse(line: &str) -> Option<Evidence> {
+        let (property, rest) = line.split_once(' ')?;
+        let property = CodecProperty::parse(property)?;
+        let (subject, tests) = match rest.strip_suffix(&format!(": {NOT_TESTED}")) {
+            Some(subject) => (subject, Vec::new()),
+            None => {
+                let (subject, tests) = rest.rsplit_once(&format!(": {TESTED_BY}"))?;
+                let tests: Option<Vec<String>> = tests
+                    .split(", ")
+                    .map(|test| {
+                        let test = test.strip_prefix('`')?.strip_suffix('`')?;
+                        (!test.is_empty()).then(|| test.to_owned())
+                    })
+                    .collect();
+                (subject, tests?)
+            }
+        };
+        let (encoder, decoder) = subject.split_once(" -> ")?;
+        if encoder.is_empty() || decoder.is_empty() {
+            return None;
+        }
+        let mut sorted = tests.clone();
+        sorted.sort();
+        sorted.dedup();
+        (sorted == tests).then(|| Evidence {
+            encoder: encoder.to_owned(),
+            decoder: decoder.to_owned(),
+            property,
+            tests,
+        })
+    }
+}
+
+/// What an evidence line says of a claim no test backs.
+const NOT_TESTED: &str = "not tested";
+
+/// What starts an evidence line's list of tests.
+const TESTED_BY: &str = "tested by ";
 
 /// Why [`WireFile::parse`] could not read a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +235,11 @@ pub enum WireErrorKind {
     NotALine,
     /// Two blocks for one constant.
     Repeated(String),
+    /// A line that starts with `roundtrip` or `canonical` and is not an
+    /// evidence line (M4b).
+    NotEvidence,
+    /// Two evidence lines for one claim (M4b).
+    RepeatedEvidence(String),
 }
 
 impl fmt::Display for WireErrorKind {
@@ -148,6 +264,13 @@ impl fmt::Display for WireErrorKind {
             ),
             WireErrorKind::Repeated(constant) => {
                 write!(f, "a second block for `{constant}`")
+            }
+            WireErrorKind::NotEvidence => f.write_str(
+                "an evidence line reads ``<roundtrip|canonical> <encoder> -> <decoder>: tested by \
+                 `<test>`, ...`` or `...: not tested`, its tests sorted",
+            ),
+            WireErrorKind::RepeatedEvidence(subject) => {
+                write!(f, "a second evidence line for `{subject}`")
             }
         }
     }
@@ -366,7 +489,8 @@ impl WireFile {
     }
 
     /// The file's text: the header, then each block, with a blank line
-    /// between blocks. Ends with a newline.
+    /// between blocks, then the evidence lines (M4b), after a blank line if
+    /// there are blocks. Ends with a newline.
     pub fn render(&self) -> String {
         let mut text = format!(
             "# warrant wire v{WIRE_VERSION}: crate `{}` ({}){HEADER_END}\n",
@@ -377,6 +501,13 @@ impl WireFile {
                 text.push('\n');
             }
             text.push_str(&block.render());
+        }
+        if !self.blocks.is_empty() && !self.evidence.is_empty() {
+            text.push('\n');
+        }
+        for evidence in &self.evidence {
+            text.push_str(&evidence.render());
+            text.push('\n');
         }
         text
     }
@@ -410,11 +541,24 @@ impl WireFile {
             crate_name: crate_name.to_owned(),
             kind: kind.to_owned(),
             blocks: Vec::new(),
+            evidence: Vec::new(),
         };
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut lines = lines.peekable();
         while let Some((number, line)) = lines.next() {
             if line.is_empty() {
+                continue;
+            }
+            if line.starts_with("roundtrip ") || line.starts_with("canonical ") {
+                let evidence = Evidence::parse(line)
+                    .ok_or_else(|| error(number, WireErrorKind::NotEvidence))?;
+                if file.evidence.iter().any(|e| e.key() == evidence.key()) {
+                    return Err(error(
+                        number,
+                        WireErrorKind::RepeatedEvidence(evidence.subject()),
+                    ));
+                }
+                file.evidence.push(evidence);
                 continue;
             }
             let (constant, rest) = line
@@ -481,6 +625,7 @@ impl WireFile {
             file.blocks.push(block);
         }
         file.blocks.sort_by(|a, b| a.constant.cmp(&b.constant));
+        file.evidence.sort_by(|a, b| a.key().cmp(&b.key()));
         Ok(file)
     }
 
@@ -571,6 +716,66 @@ pub fn groups(units: &[Facts], origins: &Origins) -> Vec<Group> {
     groups
 }
 
+/// The evidence lines of a run (M4b): for each `codec` record of `units`
+/// (the run's units, not test units), the claim, with the tests of
+/// `tests` (the test units of the run's test pass) whose `tested` records
+/// name its property, its encoder and its decoder by crate and key. Each in
+/// the wire file of the encoder's unit. The encoder is named by its unit's
+/// path for it, the decoder by its own unit's when it is an item of one
+/// (another crate may print its path through a re-export), and each test
+/// by its test target's crate and its path there.
+pub fn evidence(units: &[Facts], tests: &[Facts]) -> Evidences {
+    let mut paths: BTreeMap<DefHash, (&str, &str)> = BTreeMap::new();
+    for unit in units {
+        for function in &unit.functions {
+            paths
+                .entry(function.hash)
+                .or_insert((&unit.crate_name, &function.path));
+        }
+    }
+    let mut found: Evidences = BTreeMap::new();
+    for unit in units.iter().filter(|unit| unit.kind != "test") {
+        for claim in &unit.codec {
+            let encoder = match paths.get(&claim.encoder) {
+                Some((krate, path)) => name(krate, path),
+                None => claim.encoder_key.clone(),
+            };
+            let decoder = match paths.get(&claim.decoder) {
+                Some((krate, path)) => name(krate, path),
+                None => name(&claim.decoder_keyed.crate_name, &claim.decoder_path),
+            };
+            let by: BTreeSet<String> = tests
+                .iter()
+                .flat_map(|test| {
+                    test.tested
+                        .iter()
+                        .filter(|tested| {
+                            tested.property == claim.property
+                                && tested.encoder.crate_name == unit.crate_name
+                                && tested.encoder.key == claim.encoder_key
+                                && tested.decoder == claim.decoder_keyed
+                        })
+                        .map(|tested| name(&test.crate_name, &tested.test))
+                })
+                .collect();
+            found
+                .entry(WireFile::file_name(&unit.crate_name, &unit.kind))
+                .or_default()
+                .push(Evidence {
+                    encoder,
+                    decoder,
+                    property: claim.property,
+                    tests: by.into_iter().collect(),
+                });
+        }
+    }
+    for lines in found.values_mut() {
+        lines.sort_by(|a, b| a.key().cmp(&b.key()));
+        lines.dedup_by(|a, b| a.key() == b.key());
+    }
+    found
+}
+
 /// The help for a fingerprint changed under the same version.
 fn bump_help(constant: &str, place: &str) -> String {
     format!(
@@ -604,6 +809,22 @@ pub enum Outcome {
     Refused(Diagnostic),
 }
 
+/// What [`write`] did with one evidence line (M4b).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvidenceOutcome {
+    /// The same tests, or still none.
+    Unchanged,
+    /// A claim with no line: written.
+    Added,
+    /// Other tests: written, with what the file recorded.
+    Changed {
+        /// The line's state as the file recorded it.
+        was: String,
+    },
+    /// A line with no claim: removed.
+    Removed,
+}
+
 /// What [`write`] decided.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Written {
@@ -613,6 +834,10 @@ pub struct Written {
     /// What happened to each group or block: its file, its constant and
     /// version as now, and the outcome. By file, then constant.
     pub outcomes: Vec<(String, String, String, Outcome)>,
+    /// What happened to each evidence line (M4b): its file, the line as
+    /// now (as the file had it, when removed), and the outcome. By file,
+    /// then line.
+    pub evidence: Vec<(String, Evidence, EvidenceOutcome)>,
     /// Notes: a `--keep` that kept nothing.
     pub notes: Vec<String>,
 }
@@ -628,12 +853,14 @@ impl Written {
 
 /// What `cargo warrant wire` writes, against the files it is about to
 /// replace (`existing`, `(file name, text)` in the snapshot directory
-/// `dir`), keeping the changed fingerprints of the constants in `keep`.
-/// Fails on a file that does not read, a `keep` naming no group, or a
-/// group whose constant is no item of a unit of the run (all before
-/// anything is decided).
+/// `dir`), keeping the changed fingerprints of the constants in `keep`,
+/// with the evidence lines `evidence` (M4b), which are written as they are:
+/// there is nothing to refuse. Fails on a file that does not read, a
+/// `keep` naming no group, or a group whose constant is no item of a unit
+/// of the run (all before anything is decided).
 pub fn write(
     groups: &[Group],
+    evidence: &Evidences,
     existing: &[(String, String)],
     dir: &str,
     keep: &[String],
@@ -767,20 +994,51 @@ pub fn write(
     written
         .outcomes
         .sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-    let names: BTreeSet<&String> = files.keys().chain(new_files.keys()).collect();
+    // The evidence lines, as they are now, against the file's.
+    for name in files.keys().chain(evidence.keys()).collect::<BTreeSet<_>>() {
+        let old: &[Evidence] = files.get(name).map_or(&[], |file| &file.evidence);
+        let new: &[Evidence] = evidence.get(name).map_or(&[], Vec::as_slice);
+        for line in new {
+            let outcome = match old.iter().find(|o| o.key() == line.key()) {
+                None => EvidenceOutcome::Added,
+                Some(o) if o.tests == line.tests => EvidenceOutcome::Unchanged,
+                Some(o) => EvidenceOutcome::Changed { was: o.state() },
+            };
+            written.evidence.push((name.clone(), line.clone(), outcome));
+        }
+        for line in old
+            .iter()
+            .filter(|o| !new.iter().any(|n| n.key() == o.key()))
+        {
+            written
+                .evidence
+                .push((name.clone(), line.clone(), EvidenceOutcome::Removed));
+        }
+    }
+    written
+        .evidence
+        .sort_by(|a, b| (&a.0, a.1.key()).cmp(&(&b.0, b.1.key())));
+    let names: BTreeSet<&String> = files
+        .keys()
+        .chain(new_files.keys())
+        .chain(evidence.keys())
+        .collect();
     for name in names {
-        let text = new_files.get(name).map(|blocks| {
+        let blocks = new_files.get(name).cloned().unwrap_or_default();
+        let lines = evidence.get(name).cloned().unwrap_or_default();
+        let text = (!blocks.is_empty() || !lines.is_empty()).then(|| {
             let (crate_name, kind) = name
                 .strip_suffix(&format!(".{WIRE_EXTENSION}"))
                 .and_then(|stem| stem.rsplit_once('.'))
                 .map(|(krate, kind)| (krate.to_owned(), kind.to_owned()))
                 .unwrap_or_default();
-            let mut blocks = blocks.clone();
+            let mut blocks = blocks;
             blocks.sort_by(|a, b| a.constant.cmp(&b.constant));
             WireFile {
                 crate_name,
                 kind,
                 blocks,
+                evidence: lines,
             }
             .render()
         });
@@ -814,6 +1072,21 @@ impl fmt::Display for Written {
             };
             writeln!(f, "{file}: `{constant}` = {version}: {what}")?;
         }
+        for (file, line, outcome) in &self.evidence {
+            let subject = line.subject();
+            match outcome {
+                EvidenceOutcome::Unchanged => writeln!(f, "{file}: {subject}: unchanged")?,
+                EvidenceOutcome::Added => {
+                    writeln!(f, "{file}: {subject}: added, {}", line.state())?
+                }
+                EvidenceOutcome::Changed { was } => {
+                    writeln!(f, "{file}: {subject}: {} (was {was})", line.state())?
+                }
+                EvidenceOutcome::Removed => {
+                    writeln!(f, "{file}: {subject}: removed: no claim makes it any more")?
+                }
+            }
+        }
         for (.., outcome) in &self.outcomes {
             if let Outcome::Refused(diagnostic) = outcome {
                 writeln!(f)?;
@@ -829,11 +1102,14 @@ impl fmt::Display for Written {
 
 /// What `cargo warrant check` finds wrong with the wire files as they were
 /// before the run (`files`, `(file name, text)` in the snapshot directory
-/// `dir`), against the groups of the run. `checked` says whether a crate
-/// was checked in the run: a block naming a root or member of a crate that
-/// was not, or a group whose constant's crate was not, is not compared.
+/// `dir`), against the groups of the run and, when the run's test pass
+/// gathered it, its evidence (`evidence`, M4b; `None`: the evidence lines
+/// are not compared). `checked` says whether a crate was checked in the
+/// run: a block naming a root or member of a crate that was not, or a
+/// group whose constant's crate was not, is not compared.
 pub fn check(
     groups: &[Group],
+    evidence: Option<&Evidences>,
     files: &[(String, String)],
     dir: &str,
     checked: &dyn Fn(&str) -> bool,
@@ -946,6 +1222,77 @@ pub fn check(
                 at: None,
                 notes: Vec::new(),
                 helps: vec![run_wire(&place)],
+            });
+        }
+    }
+    if let Some(evidence) = evidence {
+        found.extend(check_evidence(evidence, files, &read, dir));
+    }
+    found
+}
+
+/// The evidence lines of the files `read` (of `files`) that differ from the
+/// run's `evidence` (M4b): a claim with no line, a line with no claim, and
+/// a line whose tests changed, each stale.
+fn check_evidence(
+    evidence: &Evidences,
+    files: &[(String, String)],
+    read: &BTreeMap<&str, WireFile>,
+    dir: &str,
+) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    let names: BTreeSet<&str> = read
+        .keys()
+        .copied()
+        .chain(evidence.keys().map(String::as_str))
+        .collect();
+    for name in names {
+        if files.iter().any(|(file, _)| file == name) && !read.contains_key(name) {
+            // Unreadable, and reported as such.
+            continue;
+        }
+        let place = format!("{dir}/{name}");
+        let help = vec![format!("run `cargo warrant wire`, and commit `{place}`")];
+        let old: &[Evidence] = read.get(name).map_or(&[], |file| &file.evidence);
+        let new: &[Evidence] = evidence.get(name).map_or(&[], Vec::as_slice);
+        for line in new {
+            match old.iter().find(|o| o.key() == line.key()) {
+                None => found.push(Diagnostic {
+                    message: format!(
+                        "`{place}` has no evidence line for `{}`, which a claim makes",
+                        line.subject()
+                    ),
+                    at: None,
+                    notes: vec![format!("now: {}", line.state())],
+                    helps: help.clone(),
+                }),
+                Some(o) if o.tests == line.tests => {}
+                Some(o) => found.push(Diagnostic {
+                    message: format!(
+                        "`{place}` is stale: the evidence for `{}` changed",
+                        line.subject()
+                    ),
+                    at: None,
+                    notes: vec![
+                        format!("the file records: {}", o.state()),
+                        format!("now: {}", line.state()),
+                    ],
+                    helps: help.clone(),
+                }),
+            }
+        }
+        for line in old
+            .iter()
+            .filter(|o| !new.iter().any(|n| n.key() == o.key()))
+        {
+            found.push(Diagnostic {
+                message: format!(
+                    "`{place}` is stale: it has an evidence line for `{}`, which no claim makes",
+                    line.subject()
+                ),
+                at: None,
+                notes: Vec::new(),
+                helps: help.clone(),
             });
         }
     }
@@ -1084,7 +1431,7 @@ mod tests {
 
     fn file_text(units: &[Facts]) -> String {
         let groups = groups(units, &origins());
-        let written = write(&groups, &[], "warrant", &[]).unwrap();
+        let written = write(&groups, &Evidences::new(), &[], "warrant", &[]).unwrap();
         assert_eq!(written.files.len(), 1);
         written.files[0].1.clone().unwrap()
     }
@@ -1220,7 +1567,14 @@ mod tests {
         let committed = vec![("codec.lib.wire".to_owned(), file_text(&base))];
         let run = |units: &[Facts], keep: &[&str]| {
             let keep: Vec<String> = keep.iter().map(|k| (*k).to_owned()).collect();
-            write(&groups(units, &origins()), &committed, "warrant", &keep).unwrap()
+            write(
+                &groups(units, &origins()),
+                &Evidences::new(),
+                &committed,
+                "warrant",
+                &keep,
+            )
+            .unwrap()
         };
         let outcome = |written: &Written, constant: &str| {
             written
@@ -1301,6 +1655,7 @@ mod tests {
             ];
             write(
                 &groups(&again, &origins()),
+                &Evidences::new(),
                 &[("codec.lib.wire".to_owned(), kept_text.clone())],
                 "warrant",
                 &keep,
@@ -1344,7 +1699,14 @@ mod tests {
                 .unwrap()
                 .contains("SAVE_VERSION")
         );
-        let added = write(&groups(&base, &origins()), &[], "warrant", &[]).unwrap();
+        let added = write(
+            &groups(&base, &origins()),
+            &Evidences::new(),
+            &[],
+            "warrant",
+            &[],
+        )
+        .unwrap();
         assert_eq!(outcome(&added, "codec::SAVE_VERSION"), Outcome::Added);
         // No group at all: the file goes.
         let mut none = base.clone();
@@ -1356,6 +1718,7 @@ mod tests {
         assert!(
             write(
                 &groups(&base, &origins()),
+                &Evidences::new(),
                 &committed,
                 "warrant",
                 &["codec::X".to_owned()]
@@ -1371,7 +1734,15 @@ mod tests {
         let base = units("3", "1");
         let committed = vec![("codec.lib.wire".to_owned(), file_text(&base))];
         let all = |_: &str| true;
-        let find = |units: &[Facts]| check(&groups(units, &origins()), &committed, "warrant", &all);
+        let find = |units: &[Facts]| {
+            check(
+                &groups(units, &origins()),
+                None,
+                &committed,
+                "warrant",
+                &all,
+            )
+        };
         assert_eq!(find(&base), []);
 
         // A field reordered in a type in the other crate: an error listing
@@ -1413,7 +1784,7 @@ mod tests {
         assert!(find(&lower)[0].message.contains("lower than the 1"));
 
         // A group with no block, a block with no group: stale.
-        let found = check(&groups(&base, &origins()), &[], "warrant", &all);
+        let found = check(&groups(&base, &origins()), None, &[], "warrant", &all);
         assert_eq!(found.len(), 2);
         assert!(
             found[0]
@@ -1431,13 +1802,20 @@ mod tests {
         // Not when a crate the block names was not checked.
         let some = |krate: &str| krate != "types";
         assert_eq!(
-            check(&groups(&fewer, &origins()), &committed, "warrant", &some),
+            check(
+                &groups(&fewer, &origins()),
+                None,
+                &committed,
+                "warrant",
+                &some
+            ),
             []
         );
 
         // A kept block is fresh while its fingerprint holds.
         let kept = write(
             &groups(&changed, &origins()),
+            &Evidences::new(),
             &committed,
             "warrant",
             &["codec::PROTOCOL_VERSION".to_owned()],
@@ -1448,9 +1826,15 @@ mod tests {
             kept.files[0].1.clone().unwrap(),
         )];
         assert!(
-            check(&groups(&changed, &origins()), &kept_files, "warrant", &all)
-                .iter()
-                .all(|d| !d.message.contains("PROTOCOL"))
+            check(
+                &groups(&changed, &origins()),
+                None,
+                &kept_files,
+                "warrant",
+                &all
+            )
+            .iter()
+            .all(|d| !d.message.contains("PROTOCOL"))
         );
     }
 
@@ -1466,5 +1850,284 @@ mod tests {
             unit.wire.reverse();
         }
         assert_eq!(file_text(&units), expected);
+    }
+
+    fn keyed(krate: &str, key: &str) -> crate::facts::Keyed {
+        crate::facts::Keyed {
+            crate_name: krate.to_owned(),
+            key: key.to_owned(),
+        }
+    }
+
+    fn function(n: u128, path: &str) -> crate::facts::Function {
+        crate::facts::Function {
+            hash: h(n),
+            path: path.to_owned(),
+            line: None,
+        }
+    }
+
+    /// `codec` with both claims on `encode_frame` and a round trip on
+    /// `encode_save`, and the test units of a test pass: `codec`'s unit
+    /// tests and `frames`, an integration test, with the given tests.
+    fn evidence_units(tests: &[(&str, &str, CodecProperty, &str)]) -> (Vec<Facts>, Vec<Facts>) {
+        let mut units = units("3", "1");
+        let codec = &mut units[1];
+        codec.functions = vec![
+            function(1, "encode_frame"),
+            function(2, "decode_frame"),
+            function(3, "encode_save"),
+            function(7, "decode_save"),
+        ];
+        let claim = |encoder: u128, key: &str, property, decoder: u128, dkey: &str| {
+            crate::facts::CodecClaim {
+                encoder: h(encoder),
+                property,
+                encoder_key: key.to_owned(),
+                decoder: h(decoder),
+                decoder_keyed: keyed("codec", dkey),
+                decoder_path: dkey.trim_start_matches("codec::").to_owned(),
+            }
+        };
+        codec.codec = vec![
+            claim(
+                1,
+                "codec::encode_frame",
+                CodecProperty::Roundtrip,
+                2,
+                "codec::decode_frame",
+            ),
+            claim(
+                1,
+                "codec::encode_frame",
+                CodecProperty::Canonical,
+                2,
+                "codec::decode_frame",
+            ),
+            claim(
+                3,
+                "codec::encode_save",
+                CodecProperty::Roundtrip,
+                7,
+                "codec::decode_save",
+            ),
+        ];
+        let mut test_units: BTreeMap<&str, Facts> = BTreeMap::new();
+        for (krate, test, property, which) in tests {
+            let unit = test_units.entry(krate).or_insert_with(|| Facts {
+                crate_name: (*krate).to_owned(),
+                kind: "test".to_owned(),
+                ..Facts::default()
+            });
+            let (encoder, decoder) = match *which {
+                "frame" => ("codec::encode_frame", "codec::decode_frame"),
+                "save" => ("codec::encode_save", "codec::decode_save"),
+                // Only the encoder: its decode closure reaches another
+                // function.
+                _ => ("codec::encode_frame", "codec::decode_save"),
+            };
+            unit.tested.push(crate::facts::Tested {
+                test: (*test).to_owned(),
+                property: *property,
+                encoder: keyed("codec", encoder),
+                decoder: keyed("codec", decoder),
+            });
+        }
+        (units, test_units.into_values().collect())
+    }
+
+    #[test]
+    fn evidence_lines() {
+        let (units, tests) = evidence_units(&[
+            (
+                "frames",
+                "roundtrip_frames",
+                CodecProperty::Roundtrip,
+                "frame",
+            ),
+            ("codec", "tests::listed", CodecProperty::Roundtrip, "frame"),
+            ("codec", "tests::half", CodecProperty::Canonical, "half"),
+        ]);
+        let found = evidence(&units, &tests);
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["codec.lib.wire"]);
+        let lines: Vec<String> = found["codec.lib.wire"]
+            .iter()
+            .map(Evidence::render)
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "roundtrip codec::encode_frame -> codec::decode_frame: tested by \
+                 `codec::tests::listed`, `frames::roundtrip_frames`",
+                "canonical codec::encode_frame -> codec::decode_frame: not tested",
+                "roundtrip codec::encode_save -> codec::decode_save: not tested",
+            ]
+        );
+        for (line, evidence) in lines.iter().zip(&found["codec.lib.wire"]) {
+            assert_eq!(Evidence::parse(line).as_ref(), Some(evidence));
+        }
+        for bad in [
+            "roundtrip a -> b: tested by a",
+            "roundtrip a -> b: tested by `b`, `a`",
+            "roundtrip a -> b: tested by ``",
+            "roundtrip a b: not tested",
+            "both a -> b: not tested",
+            "roundtrip a -> b",
+        ] {
+            assert_eq!(Evidence::parse(bad), None, "{bad}");
+        }
+
+        // The lines go after the blocks, and read back.
+        let groups = groups(&units, &origins());
+        let written = write(&groups, &found, &[], "warrant", &[]).unwrap();
+        let text = written.files[0].1.clone().unwrap();
+        let parsed = WireFile::parse(&text).unwrap();
+        assert_eq!(parsed.evidence, found["codec.lib.wire"]);
+        assert_eq!(parsed.blocks.len(), 2);
+        assert!(
+            text.ends_with(&format!("\n\n{}\n", lines.join("\n"))),
+            "{text}"
+        );
+        assert_eq!(parsed.render(), text);
+        assert_eq!(
+            written
+                .evidence
+                .iter()
+                .map(|(.., outcome)| outcome.clone())
+                .collect::<Vec<_>>(),
+            [const { EvidenceOutcome::Added }; 3]
+        );
+
+        // A file with only evidence lines: an encoder crate that defines
+        // no constant.
+        let only = WireFile {
+            crate_name: "codec".to_owned(),
+            kind: "lib".to_owned(),
+            blocks: Vec::new(),
+            evidence: found["codec.lib.wire"].clone(),
+        };
+        assert_eq!(WireFile::parse(&only.render()).unwrap(), only);
+        let written = write(&[], &found, &[], "warrant", &[]).unwrap();
+        assert_eq!(
+            written.files,
+            [("codec.lib.wire".to_owned(), Some(only.render()))]
+        );
+    }
+
+    #[test]
+    fn what_wire_writes_and_check_finds_of_evidence() {
+        let (units, tests) = evidence_units(&[
+            (
+                "frames",
+                "roundtrip_frames",
+                CodecProperty::Roundtrip,
+                "frame",
+            ),
+            (
+                "frames",
+                "canonical_frames",
+                CodecProperty::Canonical,
+                "frame",
+            ),
+        ]);
+        let groups = groups(&units, &origins());
+        let found = evidence(&units, &tests);
+        let written = write(&groups, &found, &[], "warrant", &[]).unwrap();
+        let committed = vec![(
+            "codec.lib.wire".to_owned(),
+            written.files[0].1.clone().unwrap(),
+        )];
+        let all = |_: &str| true;
+        assert_eq!(
+            check(&groups, Some(&found), &committed, "warrant", &all),
+            []
+        );
+
+        // The canonical test is removed: the claim is not tested, the file
+        // stale.
+        let (_, fewer) = evidence_units(&[(
+            "frames",
+            "roundtrip_frames",
+            CodecProperty::Roundtrip,
+            "frame",
+        )]);
+        let now = evidence(&units, &fewer);
+        let stale = check(&groups, Some(&now), &committed, "warrant", &all);
+        assert_eq!(stale.len(), 1, "{stale:?}");
+        assert_eq!(
+            stale[0].to_string(),
+            "error: `warrant/codec.lib.wire` is stale: the evidence for `canonical \
+             codec::encode_frame -> codec::decode_frame` changed\n  \
+             = note: the file records: tested by `frames::canonical_frames`\n  \
+             = note: now: not tested\n  \
+             = help: run `cargo warrant wire`, and commit `warrant/codec.lib.wire`\n"
+        );
+        // Not compared when the run gathered no evidence.
+        assert_eq!(check(&groups, None, &committed, "warrant", &all), []);
+        let rewritten = write(&groups, &now, &committed, "warrant", &[]).unwrap();
+        assert!(!rewritten.refused());
+        assert_eq!(rewritten.files.len(), 1);
+        assert_eq!(
+            rewritten
+                .to_string()
+                .lines()
+                .filter(|l| l.contains("canonical"))
+                .collect::<Vec<_>>(),
+            [
+                "codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: not tested \
+              (was tested by `frames::canonical_frames`)"
+            ]
+        );
+
+        // A claim removed, and one added.
+        let mut changed = units.clone();
+        changed[1].codec.remove(2);
+        changed[1].codec[0].property = CodecProperty::Canonical;
+        changed[1].codec[1].encoder_key = "codec::encode_save".to_owned();
+        changed[1].codec[1].encoder = h(3);
+        let now = evidence(&changed, &tests);
+        let mut messages: Vec<String> = check(&groups, Some(&now), &committed, "warrant", &all)
+            .iter()
+            .map(|d| d.message.clone())
+            .collect();
+        messages.sort();
+        assert_eq!(
+            messages,
+            [
+                "`warrant/codec.lib.wire` has no evidence line for `canonical codec::encode_save \
+                 -> codec::decode_frame`, which a claim makes",
+                "`warrant/codec.lib.wire` is stale: it has an evidence line for `roundtrip \
+                 codec::encode_frame -> codec::decode_frame`, which no claim makes",
+                "`warrant/codec.lib.wire` is stale: it has an evidence line for `roundtrip \
+                 codec::encode_save -> codec::decode_save`, which no claim makes",
+            ]
+        );
+        let rewritten = write(&groups, &now, &committed, "warrant", &[]).unwrap();
+        let outcomes: Vec<(String, EvidenceOutcome)> = rewritten
+            .evidence
+            .iter()
+            .map(|(_, line, outcome)| (line.subject(), outcome.clone()))
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                (
+                    "roundtrip codec::encode_frame -> codec::decode_frame".to_owned(),
+                    EvidenceOutcome::Removed
+                ),
+                (
+                    "canonical codec::encode_frame -> codec::decode_frame".to_owned(),
+                    EvidenceOutcome::Unchanged
+                ),
+                (
+                    "canonical codec::encode_save -> codec::decode_frame".to_owned(),
+                    EvidenceOutcome::Added
+                ),
+                (
+                    "roundtrip codec::encode_save -> codec::decode_save".to_owned(),
+                    EvidenceOutcome::Removed
+                ),
+            ]
+        );
     }
 }

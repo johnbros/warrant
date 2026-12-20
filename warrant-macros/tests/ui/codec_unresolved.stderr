@@ -1,0 +1,41 @@
+error[E0401]: can't use `Self` from outer item
+  --> tests/ui/codec_unresolved.rs:21:25
+   |
+15 | impl Frame {
+   | ---- `Self` type implicitly declared here, by this `impl`
+...
+21 |     #[warrant(canonical(Self::decode))]
+   |     --------------------^^^^-----------
+   |     |                   |
+   |     |                   use of `Self` from outer item
+   |     `Self` used in this inner constant item
+   |
+   = note: nested items are independent from their parent item for everything except for privacy and name resolution
+   = note: a `const` is a separate item from the item that contains it
+help: refer to the type directly here instead
+   |
+21 -     #[warrant(canonical(Self::decode))]
+21 +     #[warrant(canonical(Frame::decode))]
+   |
+help: try using a local `let` binding instead
+   |
+21 -     #[warrant(canonical(Self::decode))]
+21 +     let
+   |
+
+error[E0425]: cannot find value `decode_fraem` in this scope
+ --> tests/ui/codec_unresolved.rs:8:21
+  |
+8 | #[warrant(roundtrip(decode_fraem))]
+  |                     ^^^^^^^^^^^^ not found in this scope
+  |
+note: similarly named function `decode_frame` defined here
+ --> tests/ui/codec_unresolved.rs:3:1
+  |
+3 | fn decode_frame(bytes: &[u8]) -> Option<u8> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: a function with a similar name exists
+  |
+8 - #[warrant(roundtrip(decode_fraem))]
+8 + #[warrant(roundtrip(decode_frame))]
+  |

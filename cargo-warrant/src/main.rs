@@ -43,7 +43,12 @@
 //! same way, groups the functions with a `wire(version = PATH)` claim by
 //! constant, and writes each group's fingerprint into the wire files
 //! (`warrant_core::wire`), refusing a group whose code changed under the
-//! same version; `check` compares the files with the run.
+//! same version; `check` compares the files with the run. From M4b, when a
+//! function makes a `roundtrip(...)` or `canonical(...)` claim (or a wire
+//! file records one), both also check the test targets, a second run with
+//! `--tests` ([`collect::collect_tests`]), and `wire` writes an evidence
+//! line for each claim, the tests that run Warrant's check over its
+//! encoder and decoder, which `check` compares.
 //!
 //! `cargo warrant --version` (#84) prints the commit the binary was built
 //! from ([`version`]), and the commands that read the lint's facts note
@@ -97,8 +102,10 @@ is voided.
 <rev> is not given: what backs each claim item its claims snapshots make
 (the effects bound, and each property besides `pure`), from those files and
 `dylint.toml` alone, with nothing built. An item is proven, conditional (only
-apart from what callers pass), asserted (by `assert(...)`, or by a `table`
-line's `dylint.toml` entry), or silenced (the lint found something against it,
+apart from what callers pass), tested (a `roundtrip(...)` or `canonical(...)`
+claim that a test runs Warrant's check over, from its wire file's evidence
+line), asserted (by `assert(...)`, by a `table` line's `dylint.toml` entry,
+or a codec claim no test backs), or silenced (the lint found something against it,
 left by `allow`, `expect` or at warn level). `dylint.toml` entries no line
 shows are listed as asserted by configuration, or as silenced by configuration
 when they claim more than warrant-lint's built-in table for their key. It
@@ -124,7 +131,8 @@ that the impl's own crate found does more than the entry, which the lint
 alone can't see; and claims snapshot file that differs from what the lint
 computed, is missing, or belongs to no crate; and version constant whose
 wire group's fingerprint changed while it kept its value, or whose wire file
-is stale or lower than the file's (see `wire`). The files are compared as
+is stale or lower than the file's, and wire file whose evidence lines are
+not what the test targets show (see `wire`). The files are compared as
 they were before the run, which may rewrite them; those of targets the
 arguments left out are not compared, and named in the notes. It writes
 nothing itself.
@@ -148,6 +156,15 @@ constant, or, if the bytes really are the same, pass `--keep <const>`
 (`--keep codec::PROTOCOL_VERSION`), which writes it marked as kept. A version
 lower than the file's is refused too. It needs every target of the workspace
 checked, with no error.
+
+When a function makes a `#[warrant(roundtrip(DECODER))]` or
+`#[warrant(canonical(DECODER))]` claim, `wire` and `check` also check the
+workspace's test targets (`cargo check --tests`, after the first run passed),
+and `wire` writes an evidence line for each claim into the wire file of the
+encoder's crate: the tests whose call to `warrant_testing::roundtrip` or
+`warrant_testing::canonical` reaches the encoder in its encode closure and
+the decoder in its decode closure, or `not tested`. A workspace with no such
+claim and no evidence line has no test targets checked.
 
 `facts` checks the workspace the same way and prints the facts, joined, by
 path: a debugging aid. Each function's line among the items is followed by its
@@ -786,10 +803,35 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
                 &after,
                 &unchecked,
             ));
+            // The evidence of the codec claims (M4b), from the test pass,
+            // when a claim or a wire file asks for it.
+            let evidence = match evidence_pass(&root, dylint, &collected, &wire_before)? {
+                Evidence::None => None,
+                Evidence::Gathered(evidence) => Some(evidence),
+                Evidence::NotCompared(note) => {
+                    notes.push(note);
+                    None
+                }
+                Evidence::Failed(errors) => {
+                    for error in &errors {
+                        eprint!("{error}");
+                    }
+                    found.push(Diagnostic {
+                        message: TEST_PASS_FAILED.to_owned(),
+                        at: None,
+                        notes: vec![TEST_PASS_NOTE.to_owned()],
+                        helps: Vec::new(),
+                    });
+                    None
+                }
+            };
             // The wire files (M4a), when there are any or a claim asks for
             // one. A group naming a crate the run did not check is not
             // compared.
-            if !wire_before.is_empty() || collected.units.iter().any(|unit| !unit.wire.is_empty()) {
+            if !wire_before.is_empty()
+                || evidence.is_some()
+                || collected.units.iter().any(|unit| !unit.wire.is_empty())
+            {
                 let left_out: Vec<&String> = collected
                     .unchecked_targets
                     .iter()
@@ -799,6 +841,7 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
                 let groups = wire_groups(&root, &collected.units);
                 found.extend(warrant_core::wire::check(
                     &groups,
+                    evidence.as_ref(),
                     &wire_before,
                     dir,
                     &|krate| !left_out.iter().any(|name| *name == krate),
@@ -837,6 +880,73 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
     Ok((notes, found))
 }
 
+/// What the test pass (M4b) gave for the evidence of codec claims.
+enum Evidence {
+    /// No claim nor wire file asks for evidence: no test pass.
+    None,
+    /// The evidence lines, by wire file.
+    Gathered(warrant_core::wire::Evidences),
+    /// Not gathered, and why, as a note: the first run failed or left a
+    /// target out.
+    NotCompared(String),
+    /// The test pass reported errors, rendered.
+    Failed(Vec<String>),
+}
+
+/// What `check` reports when the test pass fails.
+const TEST_PASS_FAILED: &str = "`cargo dylint` reported errors in the test targets, printed above";
+
+/// Why the test pass ran, under [`TEST_PASS_FAILED`].
+const TEST_PASS_NOTE: &str = "the test targets are checked for the evidence of the \
+    `roundtrip(...)` and `canonical(...)` claims, which is not compared until they pass";
+
+/// The evidence of the workspace's codec claims (M4b): when the first run's
+/// units make a `roundtrip(...)` or `canonical(...)` claim, or a wire file
+/// read before the run has an evidence line, the test targets are checked
+/// (`--tests`, [`collect::collect_tests`]) and their `tested` records
+/// joined with the claims. Only after a first run that passed and checked
+/// every target: a claim of any crate may be tested from any other.
+fn evidence_pass(
+    root: &Path,
+    dylint: &[String],
+    collected: &collect::Collected,
+    wire_before: &[(String, String)],
+) -> Result<Evidence, String> {
+    let claimed = collected.units.iter().any(|unit| !unit.codec.is_empty());
+    let recorded = wire_before.iter().any(|(_, text)| {
+        warrant_core::wire::WireFile::parse(text).is_ok_and(|file| !file.evidence.is_empty())
+    });
+    if !claimed && !recorded {
+        return Ok(Evidence::None);
+    }
+    if collected.errors > 0 || !collected.succeeded {
+        return Ok(Evidence::NotCompared(
+            "the evidence lines of the wire files are not compared: the test targets are \
+             checked for them only after a run that passes"
+                .to_owned(),
+        ));
+    }
+    if !collected.unchecked_targets.is_empty() || !collected.unselected_targets.is_empty() {
+        return Ok(Evidence::NotCompared(
+            "the evidence lines of the wire files are not compared: a claim may be tested \
+             from any crate, and the run did not check them all"
+                .to_owned(),
+        ));
+    }
+    let tests = collect::collect_tests(root, dylint)?;
+    if !tests.errors.is_empty() || !tests.succeeded {
+        let mut errors = tests.errors;
+        if errors.is_empty() {
+            errors.push("error: `cargo dylint --tests` failed\n".to_owned());
+        }
+        return Ok(Evidence::Failed(errors));
+    }
+    Ok(Evidence::Gathered(warrant_core::wire::evidence(
+        &collected.units,
+        &tests.units,
+    )))
+}
+
 /// The wire groups of a run's units (M4a), with the workspace's crates and
 /// its packages as `cargo metadata` names them.
 fn wire_groups(
@@ -860,7 +970,8 @@ fn wire(keep: &[String], dylint: &[String]) -> Result<(String, bool), String> {
     let root = workspace_root()?;
     let dir = Side::WorkingTree.configured_dir(&root).map_err(|error| {
         if error.ends_with(NO_SNAPSHOT) {
-            "`dylint.toml` sets no `[warrant_lint] snapshot` directory, which is where the wire              files go"
+            "`dylint.toml` sets no `[warrant_lint] snapshot` directory, which is where the wire \
+             files go"
                 .to_owned()
         } else {
             error
@@ -870,7 +981,8 @@ fn wire(keep: &[String], dylint: &[String]) -> Result<(String, bool), String> {
     let collected = collect::collect(&root, dylint)?;
     if collected.errors > 0 || !collected.succeeded {
         return Err(
-            "`cargo dylint` reported errors, printed above; the wire files are written from a              run that passes: fix them first (`cargo warrant check`)"
+            "`cargo dylint` reported errors, printed above; the wire files are written from a \
+             run that passes: fix them first (`cargo warrant check`)"
                 .to_owned(),
         );
     }
@@ -882,12 +994,28 @@ fn wire(keep: &[String], dylint: &[String]) -> Result<(String, bool), String> {
         .collect();
     if !left_out.is_empty() {
         return Err(format!(
-            "the run did not check {}, and a wire group can reach any crate of the workspace:              run `cargo warrant wire` on the whole workspace",
+            "the run did not check {}, and a wire group can reach any crate of the workspace: \
+             run `cargo warrant wire` on the whole workspace",
             left_out.join(", ")
         ));
     }
+    let evidence = match evidence_pass(&root, dylint, &collected, &existing)? {
+        Evidence::None => warrant_core::wire::Evidences::new(),
+        Evidence::Gathered(evidence) => evidence,
+        // Refused above already: a run that failed, or left a target out.
+        Evidence::NotCompared(note) => return Err(note),
+        Evidence::Failed(errors) => {
+            for error in &errors {
+                eprint!("{error}");
+            }
+            return Err(format!(
+                "{TEST_PASS_FAILED}; the wire files are written from a run that passes: fix \
+                 them first"
+            ));
+        }
+    };
     let groups = wire_groups(&root, &collected.units);
-    let written = warrant_core::wire::write(&groups, &existing, &dir, keep)?;
+    let written = warrant_core::wire::write(&groups, &evidence, &existing, &dir, keep)?;
     let dir_path = root.join(&dir);
     for (name, text) in &written.files {
         let path = dir_path.join(name);
@@ -903,8 +1031,11 @@ fn wire(keep: &[String], dylint: &[String]) -> Result<(String, bool), String> {
         }
     }
     let mut text = written.to_string();
-    if groups.is_empty() && existing.is_empty() {
-        text.push_str("no `wire(...)` claims, so there are no wire files to write\n");
+    if groups.is_empty() && evidence.is_empty() && existing.is_empty() {
+        text.push_str(
+            "no `wire(...)`, `roundtrip(...)` or `canonical(...)` claims, so there are no wire \
+             files to write\n",
+        );
     }
     Ok((text, written.refused()))
 }
@@ -921,7 +1052,19 @@ fn facts(dylint: &[String]) -> Result<String, String> {
         text.push_str(&format!("note: {NOT_SELECTED}{name} ({kind})\n"));
     }
     let packages = collect::packages(&root);
-    text.push_str(&Graph::new(collected.units).with_packages(packages).dump());
+    // The test units (M4b), when a codec claim asks for them.
+    let mut units = collected.units;
+    if units.iter().any(|unit| !unit.codec.is_empty())
+        && collected.errors == 0
+        && collected.succeeded
+    {
+        let tests = collect::collect_tests(&root, dylint)?;
+        for error in &tests.errors {
+            text.push_str(&format!("warning: the test pass: {error}"));
+        }
+        units.extend(tests.units);
+    }
+    text.push_str(&Graph::new(units).with_packages(packages).dump());
     Ok(text)
 }
 

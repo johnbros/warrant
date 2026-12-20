@@ -18,6 +18,11 @@
 //! crate that depends on `codec` and hands it to the encoder: `check` names
 //! each.
 //!
+//! `evidence_on_a_copy` changes the tests of another copy (M4b): the
+//! canonical-form test removed leaves its claim not tested and the wire
+//! file stale; a unit test whose decode closure reaches another decoder
+//! is evidence for no claim. `check`, `wire`, `diff` and `risk` run on each.
+//!
 //! Needs `cargo-dylint` and `dylint-link` on `PATH`, as `tests/shop.rs`
 //! does. Fingerprints are digests of source tokens and paths, so the
 //! expected outputs are the same on every machine with the pinned
@@ -52,7 +57,13 @@ fn wire_files() {
         (
             "codec.lib.wire: `codec::LOG_VERSION` = 1: added\n\
              codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: added\n\
-             codec.lib.wire: `codec::SAVE_VERSION` = 1: added\n",
+             codec.lib.wire: `codec::SAVE_VERSION` = 1: added\n\
+             codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: added, tested \
+             by `codec::tests::listed`, `frames::roundtrip_frames`\n\
+             codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: added, tested \
+             by `frames::canonical_frames`\n\
+             codec.lib.wire: roundtrip codec::encode_log -> codec::decode_log: added, not \
+             tested\n",
             Some(0)
         ),
         "\n{}",
@@ -80,11 +91,21 @@ fn wire_files() {
     let output = warrant(&fixture, &["wire"]);
     assert_eq!(
         stdout(&output),
-        "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
+        format!(
+            "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
          codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: unchanged\n\
-         codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n"
+         codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n{EVIDENCE_UNCHANGED}"
+        )
     );
 }
+
+/// What `wire` says of the fixture's evidence lines when they are as
+/// committed.
+const EVIDENCE_UNCHANGED: &str = "\
+codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: unchanged
+codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: unchanged
+codec.lib.wire: roundtrip codec::encode_log -> codec::decode_log: unchanged
+";
 
 /// The help under a fingerprint changed under the same version.
 fn bump_help(constant: &str) -> String {
@@ -98,16 +119,7 @@ fn bump_help(constant: &str) -> String {
 #[test]
 fn bumps_on_a_copy() {
     let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let repo = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wire");
-    if repo.exists() {
-        std::fs::remove_dir_all(&repo).unwrap();
-    }
-    let wire = repo.join("wire");
-    copy_fixture(&wire);
-    std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
-    git(&repo, &["init", "--quiet"]);
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "--quiet", "-m", "base"]);
+    let (repo, wire) = repo_copy("wire");
     let run = |args: &[&str]| -> (String, Option<i32>) {
         let output = warrant(&wire, args);
         (stdout(&output), output.status.code())
@@ -205,7 +217,7 @@ fn bumps_on_a_copy() {
             format!(
                 "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: refused\n\
-                 codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n\n\
+                 codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n{EVIDENCE_UNCHANGED}\n\
                  {protocol_moved}\n{save_moved}"
             ),
             Some(1)
@@ -226,7 +238,8 @@ fn bumps_on_a_copy() {
             format!(
                 "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: written, version 3 -> 4\n\
-                 codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n\n{save_moved}"
+                 codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n{EVIDENCE_UNCHANGED}\n\
+                 {save_moved}"
             ),
             Some(1)
         )
@@ -235,11 +248,13 @@ fn bumps_on_a_copy() {
     assert_eq!(
         run(&["wire", "--keep", "codec::SAVE_VERSION"]),
         (
-            "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
-             codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: unchanged\n\
-             codec.lib.wire: `codec::SAVE_VERSION` = 1: kept under 1: a person says the bytes \
-             did not change (first recorded as fp 866afc0fa6b52fc9)\n"
-                .to_owned(),
+            format!(
+                "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
+                 codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: unchanged\n\
+                 codec.lib.wire: `codec::SAVE_VERSION` = 1: kept under 1: a person says the \
+                 bytes did not change (first recorded as fp 866afc0fa6b52fc9)\n\
+                 {EVIDENCE_UNCHANGED}"
+            ),
             Some(0)
         )
     );
@@ -254,7 +269,7 @@ wire codec.lib.wire
       changed: fn types::bytes::put_u32
       end added: core::<u32>::to_be_bytes
   coverage:
-    version codec::PROTOCOL_VERSION = 3 -> 4, fp d75dece091ba7ee7 -> 174fc9bbbe27739c
+    version codec::PROTOCOL_VERSION = 3 -> 4, fp 744be8488bf03c00 -> ccc5cee8fbe39b16
       version 3 -> 4
       changed: fn types::bytes::put_u32
       end added: core::<u32>::to_be_bytes
@@ -270,8 +285,9 @@ wire codec.lib.wire
     assert_eq!(code, Some(0));
     assert!(
         risk.contains(
-            "\nwire: 3 versions in 1 file: 1 proven, 1 conditional, 1 asserted (kept); std is \
-             trusted by the pinned toolchain, and each dependency by its version\n"
+            "\nwire: 3 versions in 1 file: 1 proven, 1 conditional, 1 asserted (kept); 3 codec \
+             claims: 2 tested, 1 asserted (not tested); std is trusted by the pinned toolchain, \
+             and each dependency by its version\n"
         ),
         "{risk}"
     );
@@ -304,7 +320,8 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
             format!(
                 "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::PROTOCOL_VERSION` = 2: refused\n\
-                 codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n\n{lowered}"
+                 codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n{EVIDENCE_UNCHANGED}\n\
+                 {lowered}"
             ),
             Some(1)
         )
@@ -372,10 +389,12 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
     assert_eq!(
         run(&["wire"]),
         (
-            "codec.lib.wire: `codec::LOG_VERSION` = 2: written, version 1 -> 2\n\
-             codec.lib.wire: `codec::PROTOCOL_VERSION` = 5: written, version 4 -> 5\n\
-             codec.lib.wire: `codec::SAVE_VERSION` = 2: written, version 1 -> 2\n"
-                .to_owned(),
+            format!(
+                "codec.lib.wire: `codec::LOG_VERSION` = 2: written, version 1 -> 2\n\
+                 codec.lib.wire: `codec::PROTOCOL_VERSION` = 5: written, version 4 -> 5\n\
+                 codec.lib.wire: `codec::SAVE_VERSION` = 2: written, version 1 -> 2\n\
+                 {EVIDENCE_UNCHANGED}"
+            ),
             Some(0)
         )
     );
@@ -403,18 +422,253 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
     std::fs::remove_dir_all(&repo).unwrap();
 }
 
+#[test]
+fn evidence_on_a_copy() {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (repo, wire) = repo_copy("evidence");
+    let run = |args: &[&str]| -> (String, Option<i32>) {
+        let output = warrant(&wire, args);
+        (stdout(&output), output.status.code())
+    };
+    let codec = wire.join("codec/src/lib.rs");
+    let frames = wire.join("codec/tests/frames.rs");
+    let groups_unchanged = "\
+codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged
+codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: unchanged
+codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged
+";
+    let help = "  = help: run `cargo warrant wire`, and commit `warrant/codec.lib.wire`\n";
+
+    // The canonical-form test removed: its claim is not tested, and the
+    // wire file is stale until `wire` writes it so.
+    edit(&frames, |text| {
+        let start = text.find("\n    #[test]\n    fn canonical_frames").unwrap();
+        let end = start + text[start..].find("\n    }\n").unwrap() + "\n    }\n".len();
+        format!("{}{}", &text[..start], &text[end..])
+    });
+    assert_eq!(
+        run(&["check"]),
+        (
+            format!(
+                "error: `warrant/codec.lib.wire` is stale: the evidence for `canonical \
+                 codec::encode_frame -> codec::decode_frame` changed\n  \
+                 = note: the file records: tested by `frames::canonical_frames`\n  \
+                 = note: now: not tested\n{help}\ncheck failed: 1 error\n"
+            ),
+            Some(1)
+        )
+    );
+    assert_eq!(
+        run(&["wire"]),
+        (
+            format!(
+                "{groups_unchanged}\
+                 codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: unchanged\n\
+                 codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: not tested \
+                 (was tested by `frames::canonical_frames`)\n\
+                 codec.lib.wire: roundtrip codec::encode_log -> codec::decode_log: unchanged\n"
+            ),
+            Some(0)
+        )
+    );
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    // `diff`: a weakened warrant, which `--fail-on weakened` fails on.
+    let (out, code) = run_plain(&wire, &["diff", "HEAD"]);
+    assert_eq!(
+        (out.as_str(), code),
+        (
+            "\
+wire codec.lib.wire
+  warrant weakened:
+    canonical codec::encode_frame -> codec::decode_frame: tested by `frames::canonical_frames` -> not tested
+      no test runs Warrant's check over both functions any more
+",
+            Some(0)
+        )
+    );
+    let (_, code) = run_plain(&wire, &["diff", "--fail-on", "weakened", "HEAD"]);
+    assert_eq!(code, Some(1));
+    // `risk`: the claim is asserted.
+    let (risk, _) = run_plain(&wire, &["risk"]);
+    assert!(
+        risk.contains("; 3 codec claims: 1 tested, 2 asserted (not tested); "),
+        "{risk}"
+    );
+    assert!(
+        risk.contains(
+            "\ncodec, asserted: a `roundtrip(...)` or `canonical(...)` claim no test runs \
+             Warrant's check over\n  codec (lib)\n    canonical codec::encode_frame -> \
+             codec::decode_frame\n    roundtrip codec::encode_log -> codec::decode_log\n"
+        ),
+        "{risk}"
+    );
+    assert!(
+        risk.ends_with(
+            "\ntested: a test runs Warrant's check over both functions\n  codec (lib)\n    \
+             roundtrip codec::encode_frame -> codec::decode_frame\n      by \
+             `codec::tests::listed`\n      by `frames::roundtrip_frames`\n"
+        ),
+        "{risk}"
+    );
+    git(
+        &repo,
+        &["commit", "--quiet", "-am", "canonical form not tested"],
+    );
+
+    // The unit test's decode closure reaches another decoder than the
+    // claim's: the test is evidence for no claim, and the round trip is
+    // tested by the integration test alone.
+    edit(&codec, |text| {
+        text.replace(
+            "                decode_frame,\n            )",
+            "                |bytes| decode_log::<Frame>(bytes),\n            )",
+        )
+    });
+    assert_eq!(
+        run(&["check"]),
+        (
+            format!(
+                "error: `warrant/codec.lib.wire` is stale: the evidence for `roundtrip \
+                 codec::encode_frame -> codec::decode_frame` changed\n  \
+                 = note: the file records: tested by `codec::tests::listed`, \
+                 `frames::roundtrip_frames`\n  \
+                 = note: now: tested by `frames::roundtrip_frames`\n{help}\n\
+                 check failed: 1 error\n"
+            ),
+            Some(1)
+        )
+    );
+    assert_eq!(run(&["wire"]).1, Some(0));
+    let (out, _) = run_plain(&wire, &["diff", "HEAD"]);
+    assert_eq!(
+        out,
+        "\
+wire codec.lib.wire
+  coverage:
+    roundtrip codec::encode_frame -> codec::decode_frame: tested by `codec::tests::listed`, `frames::roundtrip_frames` -> tested by `frames::roundtrip_frames`
+      other tests run the check
+"
+    );
+    git(
+        &repo,
+        &[
+            "commit",
+            "--quiet",
+            "-am",
+            "the unit test decodes otherwise",
+        ],
+    );
+
+    // A test target the lint can't check: no evidence, and `check` fails.
+    let broken = (
+        "fn encode(frame: &Frame)",
+        "fn broken() {\n    no_such_function();\n}\n\nfn encode(frame: &Frame)",
+    );
+    edit(&frames, |text| text.replace(broken.0, broken.1));
+    let (out, code) = run(&["check"]);
+    assert_eq!(
+        (out.as_str(), code),
+        (
+            "error: `cargo dylint` reported errors in the test targets, printed above\n  \
+             = note: the test targets are checked for the evidence of the `roundtrip(...)` and \
+             `canonical(...)` claims, which is not compared until they pass\n\n\
+             check failed: 1 error\n",
+            Some(1)
+        )
+    );
+    let output = warrant(&wire, &["wire"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("cannot find function `no_such_function`"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    edit(&frames, |text| text.replace(broken.1, broken.0));
+
+    // The claims removed: the lines are stale, and `wire` removes them.
+    edit(&codec, |text| {
+        text.replace(
+            ",\n    roundtrip(decode_frame),\n    canonical(decode_frame)\n",
+            "\n",
+        )
+        .replace(", roundtrip(decode_log::<Entry>))", ")")
+    });
+    let (out, code) = run(&["check"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        out.lines()
+            .filter(|line| line.starts_with("error: "))
+            .collect::<Vec<_>>(),
+        [
+            "error: `warrant/codec.lib.wire` is stale: it has an evidence line for `roundtrip \
+             codec::encode_frame -> codec::decode_frame`, which no claim makes",
+            "error: `warrant/codec.lib.wire` is stale: it has an evidence line for `canonical \
+             codec::encode_frame -> codec::decode_frame`, which no claim makes",
+            "error: `warrant/codec.lib.wire` is stale: it has an evidence line for `roundtrip \
+             codec::encode_log -> codec::decode_log`, which no claim makes",
+        ]
+    );
+    assert_eq!(
+        run(&["wire"]),
+        (
+            format!(
+                "{groups_unchanged}\
+                 codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: removed: \
+                 no claim makes it any more\n\
+                 codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: removed: \
+                 no claim makes it any more\n\
+                 codec.lib.wire: roundtrip codec::encode_log -> codec::decode_log: removed: no \
+                 claim makes it any more\n"
+            ),
+            Some(0)
+        )
+    );
+    // With no claim and no evidence line, the test targets are not
+    // checked: a broken one goes unnoticed.
+    edit(&frames, |text| text.replace(broken.0, broken.1));
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
 /// Copies the fixture to `to`, leaving out `target/`, with `warrant-macros`
-/// found from there.
+/// and `warrant-testing` found from there.
 fn copy_fixture(to: &Path) {
     copy_dir(&fixture_dir(), to);
-    let macros = Path::new(env!("CARGO_MANIFEST_DIR")).join("../warrant-macros");
-    let macros = macros.canonicalize().unwrap();
+    let path = |name: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(name)
+            .canonicalize()
+            .unwrap()
+            .display()
+            .to_string()
+    };
     edit(&to.join("Cargo.toml"), |text| {
         text.replace(
             "path = \"../../warrant-macros\"",
-            &format!("path = {:?}", macros.display().to_string()),
+            &format!("path = {:?}", path("warrant-macros")),
+        )
+        .replace(
+            "path = \"../../warrant-testing\"",
+            &format!("path = {:?}", path("warrant-testing")),
         )
     });
+}
+
+/// A copy of the fixture in a git repository at `repo`, committed: the
+/// workspace's directory.
+fn repo_copy(name: &str) -> (PathBuf, PathBuf) {
+    let repo = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    if repo.exists() {
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+    let wire = repo.join("wire");
+    copy_fixture(&wire);
+    std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "--quiet", "-m", "base"]);
+    (repo, wire)
 }
 
 fn fixture_dir() -> PathBuf {

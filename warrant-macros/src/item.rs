@@ -15,14 +15,23 @@ use warrant_core::Claims;
 /// leaves it out of fingerprints, as it is not in the source.
 pub(crate) const WIRE_ITEM: &str = "__WARRANT_WIRE";
 
+/// The names of the items `roundtrip(PATH)` and `canonical(PATH)` claims
+/// (M4b) put into the encoder's body, as [`WIRE_ITEM`] is put: `const
+/// __WARRANT_ROUNDTRIP: () = { let _ = PATH; };`, naming the decoder.
+pub(crate) const ROUNDTRIP_ITEM: &str = "__WARRANT_ROUNDTRIP";
+pub(crate) const CANONICAL_ITEM: &str = "__WARRANT_CANONICAL";
+
+/// Every name of an item an attribute inserts.
+const INSERTED: [&str; 3] = [WIRE_ITEM, ROUNDTRIP_ITEM, CANONICAL_ITEM];
+
 /// Checks that the item is a function or method and carries no other claim,
-/// and, for a wire claim (`wire`), that it has a body to put the
-/// [`WIRE_ITEM`] into.
-pub(crate) fn check(item: TokenStream, wire: bool) -> syn::Result<()> {
+/// and, for a claim that inserts an item (`inserts`: `wire`, `roundtrip`,
+/// `canonical`), that it has a body to put it into.
+pub(crate) fn check(item: TokenStream, inserts: bool) -> syn::Result<()> {
     let tokens = flatten(item);
     let (attrs, rest) = split_attrs(&tokens);
     let fn_error = is_fn(rest).err();
-    let body_error = (wire && fn_error.is_none())
+    let body_error = (inserts && fn_error.is_none())
         .then(|| has_body(rest).err())
         .flatten();
     let errors = [
@@ -107,9 +116,10 @@ fn not_claimed(attrs: &[TokenStream]) -> syn::Result<()> {
     Ok(())
 }
 
-/// Rejects a function whose body already holds a [`WIRE_ITEM`]: an earlier
-/// `#[warrant]` on it had a wire claim. Such an attribute writes no marker
-/// when it has nothing else, so [`not_claimed`] can't see it.
+/// Rejects a function whose body already holds an inserted item
+/// ([`WIRE_ITEM`], [`ROUNDTRIP_ITEM`], [`CANONICAL_ITEM`]): an earlier
+/// `#[warrant]` on it had a wire or codec claim. Such an attribute writes
+/// no marker when it has nothing else, so [`not_claimed`] can't see it.
 fn no_wire_item(rest: &[TokenTree]) -> syn::Result<()> {
     let Some(TokenTree::Group(body)) = rest.last() else {
         return Ok(());
@@ -122,7 +132,7 @@ fn no_wire_item(rest: &[TokenTree]) -> syn::Result<()> {
     let holds = |tokens: &[TokenTree]| {
         tokens.windows(2).any(|pair| {
             matches!(pair, [TokenTree::Ident(kw), TokenTree::Ident(name)]
-                if kw == "const" && name == WIRE_ITEM)
+                if kw == "const" && INSERTED.iter().any(|item| name == item))
         })
     };
     let tokens = flatten(body.stream());
@@ -143,26 +153,26 @@ fn no_wire_item(rest: &[TokenTree]) -> syn::Result<()> {
 
 /// Accepts a function with a body, the brace group its tokens end with. A
 /// function with none (a trait method's declaration, `fn f();`) has
-/// nowhere to put the [`WIRE_ITEM`], so it can't be a root.
+/// nowhere to put an inserted item, so it can't be a root or an encoder.
 fn has_body(rest: &[TokenTree]) -> syn::Result<()> {
     match rest.last() {
         Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => Ok(()),
         last => Err(syn::Error::new(
             last.map_or_else(Span::call_site, TokenTree::span),
-            "a `wire(...)` claim goes on a function with a body, which writes or reads the \
-             encoding; this one has none",
+            "a `wire(...)`, `roundtrip(...)` or `canonical(...)` claim goes on a function with \
+             a body, which writes or reads the encoding; this one has none",
         )),
     }
 }
 
-/// The function's tokens, `rest` (after its outer attributes), with
-/// `const _: () = { const __WARRANT_WIRE: () = { let _ = PATH; };
-/// __WARRANT_WIRE };` put first in its body, after the body's inner
-/// attributes (M4a). `rustc` then resolves and
-/// type-checks the path, so a typo is a compile error, and `warrant-lint`
-/// reads the path's resolution from the item. The caller has checked that
-/// the tokens end with a body ([`has_body`]).
-pub(crate) fn insert_wire(rest: TokenStream, path: &syn::Path) -> TokenStream {
+/// The function's tokens, `rest` (after its outer attributes), with, for
+/// each `(name, PATH)` of `items`, `const _: () = { const <name>: () = {
+/// let _ = PATH; }; <name> };` put first in its body, after the body's
+/// inner attributes (M4a, M4b). `rustc` then resolves and type-checks each
+/// path, so a typo is a compile error, and `warrant-lint` reads the path's
+/// resolution from the item. The caller has checked that the tokens end
+/// with a body ([`has_body`]).
+pub(crate) fn insert(rest: TokenStream, items: &[(&str, TokenStream)]) -> TokenStream {
     let mut tokens = flatten(rest);
     let Some(TokenTree::Group(body)) = tokens.pop() else {
         unreachable!("checked: the function has a body");
@@ -184,22 +194,27 @@ pub(crate) fn insert_wire(rest: TokenStream, path: &syn::Path) -> TokenStream {
         }
         split += 3;
     }
-    let name = proc_macro2::Ident::new(WIRE_ITEM, Span::call_site());
-    // Wrapped in an anonymous constant, which rustc counts as used, so the
-    // version constant is used too: one used only by claims would be
-    // `dead_code` otherwise.
-    let item = quote::quote! {
-        const _: () = {
-            const #name: () = {
-                let _ = #path;
-            };
-            #name
-        };
-    };
+    // Each wrapped in an anonymous constant, which rustc counts as used, so
+    // what it names is used too: a version constant used only by claims
+    // would be `dead_code` otherwise.
+    let inserted: TokenStream = items
+        .iter()
+        .map(|(name, path)| {
+            let name = proc_macro2::Ident::new(name, Span::call_site());
+            quote::quote! {
+                const _: () = {
+                    const #name: () = {
+                        let _ = #path;
+                    };
+                    #name
+                };
+            }
+        })
+        .collect();
     let stream: TokenStream = inner[..split]
         .iter()
         .cloned()
-        .chain(item)
+        .chain(inserted)
         .chain(inner[split..].iter().cloned())
         .collect();
     let mut new_body = proc_macro2::Group::new(Delimiter::Brace, stream);
@@ -324,14 +339,14 @@ mod tests {
     #[test]
     fn the_wire_item_goes_first_in_the_body() {
         let path: syn::Path = syn::parse_quote!(crate::V);
-        let out = insert_wire(
+        let out = insert(
             quote!(
                 fn f() {
                     #![allow(x)]
                     1
                 }
             ),
-            &path,
+            &[(WIRE_ITEM, quote!(#path))],
         )
         .to_string();
         assert_eq!(
@@ -351,14 +366,58 @@ mod tests {
             .to_string()
         );
         // A second attribute sees it, whatever else it claims.
-        let claimed = insert_wire(
+        let claimed = insert(
             quote!(
                 fn f() {}
             ),
-            &path,
+            &[(WIRE_ITEM, quote!(#path))],
         );
         assert!(check(claimed.clone(), false).is_err());
         assert!(check(claimed, true).is_err());
+    }
+
+    #[test]
+    fn codec_items_go_first_in_the_body_in_order() {
+        let decoder: syn::Path = syn::parse_quote!(decode);
+        let out = insert(
+            quote!(
+                fn f() {}
+            ),
+            &[
+                (ROUNDTRIP_ITEM, quote!(#decoder)),
+                (CANONICAL_ITEM, quote!(#decoder)),
+            ],
+        );
+        assert_eq!(
+            out.to_string(),
+            quote!(
+                fn f() {
+                    const _: () = {
+                        const __WARRANT_ROUNDTRIP: () = {
+                            let _ = decode;
+                        };
+                        __WARRANT_ROUNDTRIP
+                    };
+                    const _: () = {
+                        const __WARRANT_CANONICAL: () = {
+                            let _ = decode;
+                        };
+                        __WARRANT_CANONICAL
+                    };
+                }
+            )
+            .to_string()
+        );
+        // A second attribute sees each.
+        for name in [ROUNDTRIP_ITEM, CANONICAL_ITEM] {
+            let claimed = insert(
+                quote!(
+                    fn f() {}
+                ),
+                &[(name, quote!(#decoder))],
+            );
+            assert!(check(claimed, false).is_err(), "{name}");
+        }
     }
 
     #[test]
