@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v9: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v10: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -107,6 +107,13 @@
 //!   `dylint.toml` names a verifier (`[warrant_lint] verifier`): its
 //!   fingerprint as the lint computed it, the one a proofs file's entry
 //!   for it must match to be honoured (`crate::proofs`).
+//! - `site <hash> <at> <key>` (v10, M3c) for each function of the unit, when
+//!   `dylint.toml` names a verifier: where its definition starts (rustc's
+//!   `def_span`, the signature from its visibility on, as a [`Location`],
+//!   or `(unknown)`), and its definition path in the form rustc gives file
+//!   names (`DefPath::to_filename_friendly_no_crate`: `{impl#0}-half`,
+//!   `table-get`). `cargo warrant prove` joins Flux's output to the
+//!   unit's functions by them (`crate::prove`).
 //! - `snapshot <line>`, once per line of the unit's rendered claims
 //!   snapshot, in order; none when the unit has no snapshot file.
 //!
@@ -136,7 +143,8 @@ use crate::{Claims, Marks};
 /// `check` can point at it. `8` adds the records fingerprints are computed
 /// from (M3c): `item`, `uses` and `end`. `9` moves the impls reached
 /// through generic code out of `call` into `reached`, and adds `fp` (M3c).
-pub const FACTS_VERSION: u32 = 9;
+/// `10` adds `site`, for `cargo warrant prove` (M3c).
+pub const FACTS_VERSION: u32 = 10;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -337,6 +345,20 @@ pub struct Follows {
     pub lints: Vec<String>,
 }
 
+/// Where a function is defined, for `cargo warrant prove` to join Flux's
+/// output to (v10, M3c).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Site {
+    /// The function.
+    pub function: DefHash,
+    /// Where its definition starts (rustc's `def_span`), `None` if the lint
+    /// could not say where relative to the workspace root.
+    pub at: Option<Location>,
+    /// Its definition path in the form rustc gives file names
+    /// (`{impl#0}-half`), which names Flux's dumps of the item.
+    pub key: String,
+}
+
 /// What the lint knows about one compiled unit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -373,6 +395,9 @@ pub struct Facts {
     pub ends: Vec<End>,
     /// `(function, fingerprint)`, when the lint was given a verifier (v9).
     pub fingerprints: Vec<(DefHash, Digest)>,
+    /// Where each function is defined, when the lint was given a verifier
+    /// (v10).
+    pub sites: Vec<Site>,
     /// The unit's rendered claims snapshot, `None` if it has none (its file
     /// would be removed).
     pub snapshot: Option<String>,
@@ -562,6 +587,19 @@ impl Facts {
         let fingerprints = fingerprints
             .into_iter()
             .map(|(function, digest)| format!("fp\t{function}\t{digest}"));
+        let mut sites = self.sites.clone();
+        sites.sort();
+        sites.dedup();
+        let sites = sites.into_iter().map(|site| {
+            format!(
+                "site\t{}\t{}\t{}",
+                site.function,
+                site.at
+                    .as_ref()
+                    .map_or_else(|| UNKNOWN.to_owned(), Location::to_string),
+                site.key
+            )
+        });
         for record in records
             .into_iter()
             .chain(vouched)
@@ -570,6 +608,7 @@ impl Facts {
             .chain(uses)
             .chain(ends)
             .chain(fingerprints)
+            .chain(sites)
         {
             text.push_str(&record);
             text.push('\n');
@@ -626,6 +665,16 @@ impl Facts {
                 ["fp", function, digest] => facts
                     .fingerprints
                     .push((hash(function)?, Digest::parse(digest).ok_or_else(bad)?)),
+                ["site", function, at, key] if !key.is_empty() && !key.contains(' ') => {
+                    facts.sites.push(Site {
+                        function: hash(function)?,
+                        at: match at {
+                            UNKNOWN => None,
+                            at => Some(Location::parse(at).ok_or_else(bad)?),
+                        },
+                        key: key.to_owned(),
+                    })
+                }
                 [
                     "exceeds",
                     impl_fn,
@@ -746,7 +795,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v9: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v10: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -925,6 +974,18 @@ mod tests {
                 },
             ],
             fingerprints: vec![(h(2), Digest(0x1f2e_3d4c_5b6a_7980))],
+            sites: vec![
+                Site {
+                    function: h(2),
+                    at: Location::parse("store/src/pricing.rs:4:1"),
+                    key: "pricing-sales_tax".to_owned(),
+                },
+                Site {
+                    function: h(1),
+                    at: None,
+                    key: "{impl#0}-next".to_owned(),
+                },
+            ],
             reached: vec![(h(1), h(5)), (h(1), h(5))],
             snapshot: Some(
                 "# header\norders::Notifier::notify = effects(network)  # trait\n".into(),
@@ -937,7 +998,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v9: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v10: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -959,6 +1020,8 @@ mod tests {
              end\t00000000000000000000000000000002\tcore\tcore::num::<impl u32>::to_le_bytes\twritten\n\
              end\t00000000000000000000000000000009\t-\tfn(u32) -> u32\topen\n\
              fp\t00000000000000000000000000000002\t1f2e3d4c5b6a7980\n\
+             site\t00000000000000000000000000000001\t(unknown)\t{impl#0}-next\n\
+             site\t00000000000000000000000000000002\tstore/src/pricing.rs:4:1\tpricing-sales_tax\n\
              snapshot\t# header\n\
              snapshot\torders::Notifier::notify = effects(network)  # trait\n"
         );
@@ -978,6 +1041,9 @@ mod tests {
         assert_eq!(read.ends, sample().ends);
         assert_eq!(read.reached, vec![(h(1), h(5))]);
         assert_eq!(read.fingerprints, sample().fingerprints);
+        let mut sites = sample().sites;
+        sites.sort();
+        assert_eq!(read.sites, sites);
         assert_eq!(read.snapshot_file(), "store.lib.claims");
         assert_eq!(read.snapshot, sample().snapshot);
     }
@@ -1030,7 +1096,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v9: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v10: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -1071,7 +1137,12 @@ mod tests {
             Facts::parse("# warrant facts v8: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(8))
         );
-        let header = "# warrant facts v9: crate `a` (lib), warrant-lint 0.0.0\n";
+        // A v9 lint wrote no `site` records (M3c).
+        assert_eq!(
+            Facts::parse("# warrant facts v9: crate `a` (lib), warrant-lint 0.0.0\n"),
+            Err(FactsError::Version(9))
+        );
+        let header = "# warrant facts v10: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -1082,6 +1153,10 @@ mod tests {
             "reached\t00000000000000000000000000000001",
             "fp\t00000000000000000000000000000001\tnot a digest",
             "fp\t00000000000000000000000000000001",
+            "site\t00000000000000000000000000000001\t(unknown)",
+            "site\t00000000000000000000000000000001\t(unknown)\t",
+            "site\t00000000000000000000000000000001\t/abs/a.rs:1:1\tf",
+            "site\t00000000000000000000000000000001\ta.rs:1:1\ta b",
             "exceeds\t00000000000000000000000000000001\tT::m\tpure\tpure\tdoes",
             "exceeds\t00000000000000000000000000000001\tT::m\tnot claims\tpure\tdoes\tnote",
             // v3's record, without `<more>`.
@@ -1121,7 +1196,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v9"
+            "line 1: the facts are format v1, and this reader reads v10"
         );
     }
 }

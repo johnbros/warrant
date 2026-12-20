@@ -59,6 +59,16 @@ pub fn proofs_file_name(crate_name: &str, kind: &str) -> String {
     format!("{crate_name}.{kind}.{PROOFS_EXTENSION}")
 }
 
+/// Whether `text` is a git commit as a proofs file's header and
+/// `dylint.toml`'s pin write it: 40 or 64 lowercase hex digits (SHA-1 or
+/// SHA-256), never abbreviated, so it names one commit for good.
+pub fn is_commit(text: &str) -> bool {
+    matches!(text.len(), 40 | 64)
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// A verifier whose proofs Warrant reads. Only Flux, for now (#47).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Verifier {
@@ -406,12 +416,7 @@ impl ProofsFile {
             .strip_prefix("# verifier: ")
             .and_then(|rest| rest.split_once(' '))
             .and_then(|(name, commit)| Some((Verifier::from_name(name)?, commit)))
-            .filter(|(_, commit)| {
-                matches!(commit.len(), 40 | 64)
-                    && commit
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            })
+            .filter(|(_, commit)| is_commit(commit))
             .ok_or(error(number, ProofsErrorKind::Verifier))?;
 
         let (number, line) = lines.next().unwrap_or((3, ""));

@@ -1,0 +1,20 @@
+(
+    Generics {
+        parent: Some(
+            DefId(0:6 ~ fx[2d6d]::{impl#1}),
+        ),
+        parent_count: 0,
+        own_params: [],
+        has_self: false,
+    },
+    EarlyBinder(
+        RefinementGenerics {
+            parent: Some(
+                DefId(0:6 ~ fx[2d6d]::{impl#1}),
+            ),
+            parent_count: 0,
+            own_params: [],
+        },
+    ),
+    fn(Fx, Fx) -> Fx,
+)

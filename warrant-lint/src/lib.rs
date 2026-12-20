@@ -743,12 +743,24 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             .map(|(def_id, digest)| (*def_id, *digest))
             .collect();
         function_fps.sort_by_key(|(def_id, _)| facts::hash(cx.tcx, *def_id));
+        // Where each function is defined, for `cargo warrant prove` to
+        // join Flux's output to (v10, M3c): with the fingerprints, only
+        // when a verifier is named.
+        let sites: Vec<warrant_core::facts::Site> = function_fps
+            .iter()
+            .map(|(def_id, _)| warrant_core::facts::Site {
+                function: facts::hash(cx.tcx, *def_id),
+                at: self.location(cx, cx.tcx.def_span(*def_id)),
+                key: cx.tcx.def_path(*def_id).to_filename_friendly_no_crate(),
+            })
+            .collect();
         facts::write(
             cx,
             &collected,
             &edges,
             &reached,
             &function_fps,
+            sites,
             exceeds,
             &vouched,
             &follows,

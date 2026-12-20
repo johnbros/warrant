@@ -1,0 +1,12 @@
+# warrant claims v9: crate `fx` (lib). Written by warrant-lint; do not edit.
+<Fx as std::ops::Add>::add = pure
+Fx::half = pure
+Pair::first = pure
+clamp24 = pure
+div_or_zero = effects(may_panic)
+isqrt = pure
+mul24 = pure  # by(flux, requires)
+mul24_clamped = pure  # by(flux)
+mul24_unclamped = effects(may_panic)
+nth = effects(may_panic)
+table::get = pure  # by(flux)

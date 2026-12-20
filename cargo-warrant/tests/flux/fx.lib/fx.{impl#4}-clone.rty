@@ -1,0 +1,20 @@
+(
+    Generics {
+        parent: Some(
+            DefId(0:27 ~ fx[2d6d]::{impl#4}),
+        ),
+        parent_count: 0,
+        own_params: [],
+        has_self: false,
+    },
+    EarlyBinder(
+        RefinementGenerics {
+            parent: Some(
+                DefId(0:27 ~ fx[2d6d]::{impl#4}),
+            ),
+            parent_count: 0,
+            own_params: [],
+        },
+    ),
+    fn(&DebruijnIndex(0)BoundRegion { var: 0, kind: Named(DefId(0:35 ~ fx[2d6d]::{impl#4}::clone::'_)) } Fx) -> Fx,
+)

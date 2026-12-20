@@ -1,0 +1,30 @@
+# One crate of fixed-point kernels that Flux checks, for `cargo warrant prove`
+# (M3c-3). It is its own workspace, excluded from the one at the repo root,
+# like `fixtures/shop`.
+#
+# `cargo-warrant/tests/flux/` holds what Flux wrote when `cargo warrant prove`
+# ran on it (`WARRANT_PROVE_RECORD`), which the tests read instead of running
+# Flux (`WARRANT_PROVE_REPLAY`), so they need no Flux. `warrant/fx.lib.proofs`
+# is what `prove` wrote then, and `warrant-lint/tests/prove.rs` requires
+# `prove` to write it again, byte for byte, from the recording.
+#
+# Flux reads the `flux::` attributes, which plain builds and the lint skip:
+# `cfg(flux)` is only set by Flux's driver.
+
+[workspace]
+resolver = "3"
+
+[package]
+name = "fx"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+warrant-macros = { path = "../../warrant-macros" }
+
+[package.metadata.flux]
+enabled = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(flux)", 'cfg(dylint_lib, values(any()))'] }

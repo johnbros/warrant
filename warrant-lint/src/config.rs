@@ -126,6 +126,17 @@ const WIDTHS: &str = "pointer_widths";
 /// Only the user's `dylint.toml` may set it.
 const VERIFIER: &str = "verifier";
 
+/// The key of `verifier`'s table form that names the verifier.
+const VERIFIER_NAME: &str = "name";
+
+/// The key of `verifier`'s table form that pins the commit the verifier is
+/// built from, for `cargo warrant prove` (M3c-3).
+const VERIFIER_COMMIT: &str = "commit";
+
+/// What a `verifier` naming another verifier says.
+const NO_SUCH_VERIFIER: &str =
+    "names no verifier Warrant reads proofs from; the one it reads is `flux`";
+
 /// The key for the built-in table's deliberate decisions (#71): only the
 /// built-in table may set it.
 const WITHHELD: &str = "withheld";
@@ -696,23 +707,57 @@ impl Config {
         Some(module.to_owned())
     }
 
-    /// Reads `verifier = "flux"`: the verifier whose proofs files are read
-    /// (M3c), which needs the snapshot directory they are in.
+    /// Reads `verifier = "flux"`, or `verifier = { name = "flux", commit =
+    /// "<commit>" }`: the verifier whose proofs files are read (M3c), which
+    /// needs the snapshot directory they are in. The table's `commit` pins
+    /// the Flux `cargo warrant prove` must run (M3c-3): the lint only checks
+    /// that it is a full commit, since what proved an entry is the proofs
+    /// file's header, not this.
     fn set_verifier(&mut self, value: &toml::Value, origin: Origin) {
-        let problem = match value.as_str() {
-            _ if origin != Origin::DylintToml => "can only be set in `dylint.toml`",
-            None => "must be a string naming a verifier",
-            Some(name) => match Verifier::from_name(name) {
+        let problem = match value {
+            _ if origin != Origin::DylintToml => "can only be set in `dylint.toml`".to_owned(),
+            toml::Value::String(name) => match Verifier::from_name(name) {
                 Some(verifier) => {
                     self.verifier = Some(verifier);
                     return;
                 }
-                None => "names no verifier Warrant reads proofs from; the one it reads is `flux`",
+                None => NO_SUCH_VERIFIER.to_owned(),
             },
+            toml::Value::Table(table) => {
+                let name = table.get(VERIFIER_NAME).map(|name| name.as_str());
+                let commit = table.get(VERIFIER_COMMIT).map(|commit| commit.as_str());
+                let other = table
+                    .keys()
+                    .find(|key| *key != VERIFIER_NAME && *key != VERIFIER_COMMIT);
+                match (name, commit, other) {
+                    (_, _, Some(key)) => format!(
+                        "has a key `{key}`; it takes `{VERIFIER_NAME}` and `{VERIFIER_COMMIT}`"
+                    ),
+                    (None, ..) => format!("has no `{VERIFIER_NAME}`"),
+                    (Some(None), ..) => format!("has a `{VERIFIER_NAME}` that is not a string"),
+                    (_, Some(commit), _)
+                        if !commit.is_some_and(warrant_core::proofs::is_commit) =>
+                    {
+                        format!(
+                            "has a `{VERIFIER_COMMIT}` that is not a full git commit, 40 or 64 \
+                             lowercase hex digits"
+                        )
+                    }
+                    (Some(Some(name)), ..) => match Verifier::from_name(name) {
+                        Some(verifier) => {
+                            self.verifier = Some(verifier);
+                            return;
+                        }
+                        None => NO_SUCH_VERIFIER.to_owned(),
+                    },
+                }
+            }
+            _ => "must be a string or a table naming a verifier".to_owned(),
         };
         self.errors.push(format!(
-            "in {origin}, `{SECTION}.{VERIFIER}` {problem}, e.g. `{VERIFIER} = \"flux\"`; \
-             found `{value}`"
+            "in {origin}, `{SECTION}.{VERIFIER}` {problem}, e.g. `{VERIFIER} = \"flux\"`, or \
+             `{VERIFIER} = {{ {VERIFIER_NAME} = \"flux\", {VERIFIER_COMMIT} = \"<the commit Flux \
+             is built from>\" }}` for `cargo warrant prove`; found `{value}`"
         ));
     }
 
@@ -932,8 +977,9 @@ mod tests {
         assert_eq!(config.snapshot, None);
     }
 
-    /// `verifier` (M3c): unset by default; `"flux"` when set; anything
-    /// else, or set outside `dylint.toml`, is an error.
+    /// `verifier` (M3c): unset by default; `"flux"` when set, as a string or
+    /// as a table with a pinned commit (M3c-3); anything else, or set
+    /// outside `dylint.toml`, is an error.
     #[test]
     fn verifier_is_unset_by_default_and_flux_when_set() {
         let mut config = Config::default();
@@ -944,38 +990,86 @@ mod tests {
             config.add_section(&section(text), origin);
             (config.verifier, config.errors)
         };
+        let commit = "94a22733fc198adc88b5f84855c2846dea4874d6";
         assert_eq!(
             read("[warrant_lint]\nverifier = \"flux\"\n", Origin::DylintToml),
             (Some(Verifier::Flux), Vec::new())
         );
         assert_eq!(
+            read(
+                &format!(
+                    "[warrant_lint]\nverifier = {{ name = \"flux\", commit = \"{commit}\" }}\n"
+                ),
+                Origin::DylintToml
+            ),
+            (Some(Verifier::Flux), Vec::new())
+        );
+        // Without a commit, the table reads as the string does: only
+        // `cargo warrant prove` needs the pin.
+        assert_eq!(
+            read(
+                "[warrant_lint]\nverifier = { name = \"flux\" }\n",
+                Origin::DylintToml
+            ),
+            (Some(Verifier::Flux), Vec::new())
+        );
+        let help = "e.g. `verifier = \"flux\"`, or `verifier = { name = \"flux\", commit = \"<the \
+                    commit Flux is built from>\" }` for `cargo warrant prove`";
+        assert_eq!(
             read("[warrant_lint]\nverifier = \"kani\"\n", Origin::DylintToml),
             (
                 None,
-                vec![
+                vec![format!(
                     "in `dylint.toml`, `warrant_lint.verifier` names no verifier Warrant reads \
-                     proofs from; the one it reads is `flux`, e.g. `verifier = \"flux\"`; found \
-                     `\"kani\"`"
-                        .to_owned()
-                ]
+                     proofs from; the one it reads is `flux`, {help}; found `\"kani\"`"
+                )]
             )
         );
         assert_eq!(
             read("[warrant_lint]\nverifier = 1\n", Origin::DylintToml).1,
-            [
-                "in `dylint.toml`, `warrant_lint.verifier` must be a string naming a verifier, \
-                 e.g. `verifier = \"flux\"`; found `1`"
-            ]
+            [format!(
+                "in `dylint.toml`, `warrant_lint.verifier` must be a string or a table naming a \
+                 verifier, {help}; found `1`"
+            )]
         );
+        for (table, problem) in [
+            (
+                "{ name = \"flux\", commit = \"94a2273\" }",
+                "has a `commit` that is not a full git commit, 40 or 64 lowercase hex digits",
+            ),
+            (
+                "{ name = \"flux\", commit = 1 }",
+                "has a `commit` that is not a full git commit, 40 or 64 lowercase hex digits",
+            ),
+            ("{ commit = \"x\" }", "has no `name`"),
+            ("{ name = 1 }", "has a `name` that is not a string"),
+            (
+                "{ name = \"flux\", rev = \"x\" }",
+                "has a key `rev`; it takes `name` and `commit`",
+            ),
+        ] {
+            let (verifier, errors) = read(
+                &format!("[warrant_lint]\nverifier = {table}\n"),
+                Origin::DylintToml,
+            );
+            assert_eq!(verifier, None, "{table}");
+            assert_eq!(errors.len(), 1, "{table}");
+            assert!(
+                errors[0].starts_with(&format!(
+                    "in `dylint.toml`, `warrant_lint.verifier` {problem}, {help}; found `"
+                )),
+                "{table}: {}",
+                errors[0]
+            );
+        }
         assert_eq!(
             read("[warrant_lint]\nverifier = \"flux\"\n", Origin::Builtin),
             (
                 None,
-                vec![
+                vec![format!(
                     "in the built-in table, `warrant_lint.verifier` can only be set in \
-                     `dylint.toml`, e.g. `verifier = \"flux\"`; found `\"flux\"`"
-                        .to_owned()
-                ]
+                     `dylint.toml`, {help}; found `\"flux\"`"
+                )]
             )
         );
     }

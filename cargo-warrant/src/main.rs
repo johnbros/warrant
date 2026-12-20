@@ -35,6 +35,10 @@
 //! `--since <base>` (#59) it checks only the members that changed since
 //! `<base>` or could hold claims, and what they depend on ([`since`]).
 //!
+//! `cargo warrant prove` (M3c-3) runs Flux, at the commit `dylint.toml`
+//! pins, on the members that enable it and writes each unit's proofs file,
+//! or with `--check` compares them with the committed ones ([`prove`]).
+//!
 //! `cargo warrant --version` (#84) prints the commit the binary was built
 //! from ([`version`]), and the commands that read the lint's facts note
 //! when the workspace pins the lint at another commit.
@@ -44,6 +48,7 @@
 //! something is, 2 when the diff or check could not be made.
 
 mod collect;
+mod prove;
 mod since;
 mod version;
 
@@ -66,6 +71,7 @@ Usage: cargo warrant diff [--dir <dir>] [--fail-on <class>] [--format <format>]
        cargo warrant risk [--dir <dir>] [--format <format>] [<rev>]
        cargo warrant check [--since <base>] [-- <dylint args>...]
        cargo warrant facts [-- <dylint args>...]
+       cargo warrant prove [--check] [-p <package>]... [-- <dylint args>...]
        cargo warrant --version
 
 `diff` compares the claims snapshots committed at git revision <base> with
@@ -126,6 +132,15 @@ path: a debugging aid. Each function's line among the items is followed by its
 fingerprint (`fp`), the digest of its own source tokens and of everything it
 reaches in its crate, which a proofs entry is honoured against.
 
+`prove` runs Flux on the members that enable it (`[package.metadata.flux]
+enabled = true`), or those named with `-p`, and writes each one's proofs file
+in the snapshot directory: an entry for each function Flux verified or took on
+trust, with the fingerprint the lint computes. `dylint.toml` must pin the Flux
+commit (`[warrant_lint] verifier = { name = \"flux\", commit = \"<commit>\" }`),
+and `cargo flux -Vv` must name that commit. It runs `cargo dylint` first, as
+`check` does, without printing its diagnostics. With `--check`, it writes
+nothing and lists each entry that differs from the committed file.
+
 `check`, `facts` and `diff --consumers` read facts the lint writes, so they
 note on stderr when the workspace has Dylint build warrant-lint from a git
 `rev` (`[workspace.metadata.dylint]`) other than the commit this binary was
@@ -150,6 +165,10 @@ Options:
   --since <base>
                 For `check`: check what changed since <base> and what may hold
                 claims (see above).
+  --check       For `prove`: compare with the committed proofs files instead of
+                writing them.
+  -p, --package <package>
+                For `prove`: prove this member only (repeatable).
   -h, --help    Print this help.
   -V, --version Print the version and the commit this binary was built from,
                 e.g. `cargo-warrant 0.0.0 (db0d429 2026-12-10)` (`-dirty` after
@@ -157,13 +176,19 @@ Options:
                 unknown` if it was not built from a git checkout).
 
 Exit status: 0 when nothing is voided (for `check`, nothing found; with
-`--fail-on weakened`, nothing voided or weakened; for `risk`, always), 1 when
-something is, 2 when the diff, check or risk map could not be made.
+`--fail-on weakened`, nothing voided or weakened; for `risk`, always; for
+`prove`, every unit proven and, with `--check`, every file as committed), 1
+when something is, 2 when the diff, check, risk map or proofs could not be
+made.
 ";
 
 fn main() -> ExitCode {
     // Run as `cargo warrant ...`, cargo calls `cargo-warrant warrant ...`.
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `prove` runs Flux with this binary wrapping rustc.
+    if let Some(log) = std::env::var_os(prove::WRAP_LOG) {
+        return prove::wrap(Path::new(&log), &args);
+    }
     if args.first().map(String::as_str) == Some("warrant") {
         args.remove(0);
     }
@@ -215,6 +240,12 @@ fn main() -> ExitCode {
             print!("{text}");
             Exit::Code(ExitCode::SUCCESS)
         }),
+        Subcommand::Prove(command) => workspace_root()
+            .and_then(|root| prove::prove(&root, command))
+            .map(|outcome| {
+                print!("{}", outcome.report);
+                Exit::Code(outcome.code)
+            }),
         Subcommand::Version => {
             println!("{}", version::version());
             Ok(Exit::Code(ExitCode::SUCCESS))
@@ -268,6 +299,8 @@ enum Subcommand {
     Facts {
         dylint: Vec<String>,
     },
+    /// `cargo warrant prove` (M3c-3).
+    Prove(prove::Prove),
     /// `cargo warrant --version` (#84).
     Version,
 }
@@ -320,6 +353,39 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
             };
         }
         "diff" | "risk" => {}
+        "prove" => {
+            let mut check = false;
+            let mut packages = Vec::new();
+            let mut rest = rest.iter();
+            while let Some(arg) = rest.next() {
+                let package = if arg == "-p" || arg == "--package" {
+                    Some(
+                        rest.next()
+                            .ok_or(format!("`{arg}` needs a package"))?
+                            .clone(),
+                    )
+                } else {
+                    arg.strip_prefix("--package=").map(str::to_owned)
+                };
+                if let Some(package) = package {
+                    packages.push(package);
+                } else if arg == "--check" {
+                    if check {
+                        return Err("`--check` given twice".to_owned());
+                    }
+                    check = true;
+                } else if arg == "-h" || arg == "--help" {
+                    return Ok(None);
+                } else {
+                    return Err(format!("unexpected argument `{arg}`"));
+                }
+            }
+            return Ok(Some(Subcommand::Prove(prove::Prove {
+                check,
+                packages,
+                dylint: dylint.unwrap_or_default(),
+            })));
+        }
         "check" | "facts" => {
             let mut since = None;
             let mut rest = rest.iter();
@@ -1190,6 +1256,48 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn prove_arguments() {
+        assert_eq!(
+            parse(&["prove"]),
+            Ok(Some(Subcommand::Prove(prove::Prove {
+                check: false,
+                packages: Vec::new(),
+                dylint: Vec::new(),
+            })))
+        );
+        assert_eq!(
+            parse(&[
+                "prove",
+                "--check",
+                "-p",
+                "a",
+                "--package=b",
+                "--",
+                "--path",
+                "lint"
+            ]),
+            Ok(Some(Subcommand::Prove(prove::Prove {
+                check: true,
+                packages: strings(&["a", "b"]),
+                dylint: strings(&["--path", "lint"]),
+            })))
+        );
+        assert_eq!(parse(&["prove", "--help"]), Ok(None));
+        assert_eq!(
+            parse(&["prove", "-p"]),
+            Err("`-p` needs a package".to_owned())
+        );
+        assert_eq!(
+            parse(&["prove", "--check", "--check"]),
+            Err("`--check` given twice".to_owned())
+        );
+        assert_eq!(
+            parse(&["prove", "main"]),
+            Err("unexpected argument `main`".to_owned())
+        );
     }
 
     #[test]

@@ -87,6 +87,9 @@ pub(crate) struct Member {
     pub(crate) proc_macro: bool,
     /// The root source file of each of its targets, of every kind.
     pub(crate) sources: Vec<PathBuf>,
+    /// Whether Flux checks it: `[package.metadata.flux] enabled = true`
+    /// (`cargo warrant prove`, M3c).
+    pub(crate) flux: bool,
 }
 
 /// What the arguments given for `cargo dylint` say about which packages to
@@ -223,6 +226,17 @@ enum Read {
 /// stderr if the workspace pins warrant-lint at another commit
 /// (`crate::version::rev_note`).
 pub fn collect(root: &Path, dylint_args: &[String]) -> Result<Collected, String> {
+    collect_printing(root, dylint_args, true)
+}
+
+/// [`collect`], without printing the lint's diagnostics (they are still
+/// counted): for `cargo warrant prove`, which wants only the facts, and to
+/// which the lint's findings before the proofs are written are noise.
+pub fn collect_quietly(root: &Path, dylint_args: &[String]) -> Result<Collected, String> {
+    collect_printing(root, dylint_args, false)
+}
+
+fn collect_printing(root: &Path, dylint_args: &[String], print: bool) -> Result<Collected, String> {
     // The facts are the lint's: say if the lint Dylint builds is at another
     // commit than this binary (#84).
     if let Some(note) = crate::version::rev_note(root, dylint_args) {
@@ -242,6 +256,7 @@ pub fn collect(root: &Path, dylint_args: &[String]) -> Result<Collected, String>
         &workspace,
         &expected,
         &run_dir,
+        print,
     );
     let _ = std::fs::remove_dir_all(&run_dir);
     result
@@ -254,6 +269,7 @@ fn collect_in(
     workspace: &Workspace,
     expected: &BTreeSet<(String, String)>,
     run_dir: &Path,
+    print: bool,
 ) -> Result<Collected, String> {
     let (mut units, mut diagnostics, mut status) =
         run(root, dylint_args, packages, workspace, run_dir)?;
@@ -275,8 +291,10 @@ fn collect_in(
         (units, diagnostics, status) = run(root, dylint_args, packages, workspace, run_dir)?;
         read = read_all(&units)?;
     }
-    for (rendered, _) in &diagnostics {
-        eprint!("{rendered}");
+    if print {
+        for (rendered, _) in &diagnostics {
+            eprint!("{rendered}");
+        }
     }
     let errors = diagnostics.iter().filter(|(_, error)| *error).count();
     let mut facts = Vec::new();
@@ -372,6 +390,7 @@ impl Workspace {
                 targets: Vec::new(),
                 proc_macro: false,
                 sources: Vec::new(),
+                flux: package["metadata"]["flux"]["enabled"].as_bool() == Some(true),
             };
             for target in package["targets"].as_array().ok_or_else(unreadable)? {
                 let kinds: Vec<&str> = target["kind"]
@@ -1050,6 +1069,7 @@ mod tests {
             targets: Vec::new(),
             proc_macro: false,
             sources: Vec::new(),
+            flux: false,
         };
         let workspace = Workspace {
             members: BTreeMap::from([

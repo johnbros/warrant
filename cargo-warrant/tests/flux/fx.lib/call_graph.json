@@ -1,0 +1,151 @@
+[
+  {
+    "deps": [],
+    "path": "nth",
+    "span": {
+      "end_col": 42,
+      "end_line": 100,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 100
+    },
+    "uid": 0
+  },
+  {
+    "deps": [],
+    "path": "table::get",
+    "span": {
+      "end_col": 43,
+      "end_line": 92,
+      "file": "src/lib.rs",
+      "start_col": 5,
+      "start_line": 92
+    },
+    "uid": 1
+  },
+  {
+    "deps": [],
+    "path": "Pair::<T>::first",
+    "span": {
+      "end_col": 29,
+      "end_line": 81,
+      "file": "src/lib.rs",
+      "start_col": 5,
+      "start_line": 81
+    },
+    "uid": 2
+  },
+  {
+    "deps": [],
+    "path": "<Fx as std::ops::Add>::add",
+    "span": {
+      "end_col": 34,
+      "end_line": 70,
+      "file": "src/lib.rs",
+      "start_col": 5,
+      "start_line": 70
+    },
+    "uid": 3
+  },
+  {
+    "deps": [],
+    "path": "Fx::half",
+    "span": {
+      "end_col": 28,
+      "end_line": 61,
+      "file": "src/lib.rs",
+      "start_col": 5,
+      "start_line": 61
+    },
+    "uid": 4
+  },
+  {
+    "deps": [],
+    "path": "<Fx as std::clone::Clone>::clone",
+    "span": {
+      "end_col": 15,
+      "end_line": 55,
+      "file": "src/lib.rs",
+      "start_col": 10,
+      "start_line": 55
+    },
+    "uid": 5
+  },
+  {
+    "deps": [],
+    "path": "isqrt",
+    "span": {
+      "end_col": 28,
+      "end_line": 50,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 50
+    },
+    "uid": 6
+  },
+  {
+    "deps": [],
+    "path": "div_or_zero",
+    "span": {
+      "end_col": 42,
+      "end_line": 42,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 42
+    },
+    "uid": 7
+  },
+  {
+    "deps": [],
+    "path": "mul24",
+    "span": {
+      "end_col": 36,
+      "end_line": 11,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 11
+    },
+    "uid": 8
+  },
+  {
+    "deps": [],
+    "path": "clamp24",
+    "span": {
+      "end_col": 30,
+      "end_line": 18,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 18
+    },
+    "uid": 9
+  },
+  {
+    "deps": [
+      8
+    ],
+    "path": "mul24_unclamped",
+    "span": {
+      "end_col": 46,
+      "end_line": 36,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 36
+    },
+    "uid": 10
+  },
+  {
+    "deps": [
+      8,
+      9
+    ],
+    "path": "mul24_clamped",
+    "span": {
+      "end_col": 44,
+      "end_line": 30,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 30
+    },
+    "uid": 11
+  }
+]

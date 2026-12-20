@@ -32,6 +32,8 @@
 //!   and a function's over everything it reaches (M3c): [`fingerprint`].
 //! - The proofs file: which functions a verifier (Flux) proved free of
 //!   panics, each with its fingerprint (M3c): [`proofs`].
+//! - What `cargo warrant prove` makes of a Flux run: each function's
+//!   verdict, and the proofs file (M3c): [`prove`].
 
 pub mod check;
 pub mod consumers;
@@ -42,6 +44,7 @@ pub mod fingerprint;
 mod grammar;
 pub mod implicit;
 pub mod proofs;
+pub mod prove;
 pub mod risk;
 pub mod since;
 mod snapshot;

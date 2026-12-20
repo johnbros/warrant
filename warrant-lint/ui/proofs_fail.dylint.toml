@@ -3,4 +3,6 @@
 [warrant_lint]
 implicit_panics = ["bounds", "division", "overflow"]
 snapshot = "ui/proofs"
-verifier = "flux"
+# The table form, with the commit `cargo warrant prove` pins Flux at: the
+# lint reads it as `verifier = "flux"`.
+verifier = { name = "flux", commit = "94a22733fc198adc88b5f84855c2846dea4874d6" }

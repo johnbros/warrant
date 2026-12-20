@@ -40,10 +40,18 @@ Don't start later milestones without being asked.
   in place on a difference, to review and commit); `--version` (#84)
   prints the commit `cargo-warrant/build.rs` asks `git` for
   (`cargo-warrant/src/version.rs`, with the note that the workspace pins
-  the lint at another rev). Proofs files from Flux (M3c-2) are read, never
-  written yet: `warrant-core/src/proofs.rs` is the format, `check` reports
-  stale ones (`check::stale_proofs`, from the lint's `fp` facts records),
-  and `diff` and `risk` read their `by(..)` marks and headers. Stable, no rustc
+  the lint at another rev). Proofs files from Flux (M3c-2) are read:
+  `warrant-core/src/proofs.rs` is the format, `check` reports stale ones
+  (`check::stale_proofs`, from the lint's `fp` facts records), and `diff`
+  and `risk` read their `by(..)` marks and headers. `prove` (M3c-3) writes
+  them: it runs `cargo dylint` for the `fp` and `site` records, then Flux,
+  at the commit `[warrant_lint] verifier = { name = "flux", commit = ... }`
+  pins, with `cargo-warrant` as rustc wrapper (`cargo-warrant/src/prove.rs`;
+  Flux's output read in `prove/flux.rs`, judged in
+  `warrant-core/src/prove.rs`); `--check` compares instead.
+  `WARRANT_PROVE_REPLAY=<dir>` reads a recording of Flux's output instead of
+  running it, and `WARRANT_PROVE_RECORD=<dir>` writes one after a real run;
+  `cargo-warrant/tests/flux/` is Flux's output on `fixtures/fx`. Stable, no rustc
   dependency, a member of the root workspace; the parsing, diff, risk and
   join logic it calls live in `warrant-core`.
 - `warrant-lint/`: the Dylint library. Its own workspace, on the nightly pinned
@@ -109,6 +117,18 @@ Don't start later milestones without being asked.
   `warrant-lint/tests/fingerprint.rs` runs `cargo warrant facts` on a
   temporary one-crate codec and its edits, and checks which move a
   function's fingerprint (the design's F1).
+- `fixtures/fx/`: a one-crate workspace of fixed-point kernels that Flux
+  checks (`[package.metadata.flux] enabled = true`, `flux::` attributes
+  behind `cfg(flux)`), with its claims snapshot and the proofs file
+  `cargo warrant prove` wrote for it. `warrant-lint/tests/prove.rs` runs
+  `check`, `prove` and `prove --check` on a temporary copy with the
+  recording in `cargo-warrant/tests/flux/` (no Flux needed): `prove` must
+  write the committed proofs file byte for byte, and a change to `mul24`
+  must make it stale. Its `prove_with_flux` is `#[ignore]`d and runs the
+  real Flux. When the fixture or the Flux pin changes, rerun `cargo warrant
+  prove` in a copy with Flux at the pin and `WARRANT_PROVE_RECORD` set to
+  `cargo-warrant/tests/flux`, and review and commit the recording and the
+  fixture's `warrant/` files.
 
 ## Commands
 

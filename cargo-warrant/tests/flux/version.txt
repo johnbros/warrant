@@ -1,0 +1,2 @@
+cargo-flux 94a22733fc198adc88b5f84855c2846dea4874d6 (2026-12-17)
+toolchain: nightly-2026-11-23-x86_64-unknown-linux-gnu

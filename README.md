@@ -640,22 +640,28 @@ Like `diff`, it reads the snapshot directory that revision's `dylint.toml` names
 
 ## Proofs from Flux
 
-Some functions are charged `may_panic` only because their callers bound their arguments: a fixed-point `(a * b) >> 24`, a `square(t)` whose callers clamp `t`. Whether such a call can panic is a property of values, which the lint does not reason about (#47); [Flux](https://github.com/flux-rs/flux), a refinement-type checker for Rust, can prove it. Warrant reads Flux's verdicts from a committed **proofs file** beside the snapshot, so builds and `cargo warrant check` never run Flux (M3c, provisional; [design](docs/DESIGN.md#milestone-3-warrant-metadata-design)). `cargo warrant prove`, which runs Flux and writes the files, is the next slice and not built yet; everything that reads them is.
+Some functions are charged `may_panic` only because their callers bound their arguments: a fixed-point `(a * b) >> 24`, a `square(t)` whose callers clamp `t`. Whether such a call can panic is a property of values, which the lint does not reason about (#47); [Flux](https://github.com/flux-rs/flux), a refinement-type checker for Rust, can prove it. Warrant reads Flux's verdicts from a committed **proofs file** beside the snapshot, so builds and `cargo warrant check` never run Flux; [`cargo warrant prove`](#running-flux-cargo-warrant-prove) runs it and writes the files (M3c, provisional; [design](docs/DESIGN.md#milestone-3-warrant-metadata-design)).
 
 ```toml
 [warrant_lint]
 snapshot = "warrant"
-verifier = "flux"   # read warrant/<crate>.<lib|bin>.proofs
+# read warrant/<crate>.<lib|bin>.proofs; `prove` runs only the Flux built from `commit`
+verifier = { name = "flux", commit = "94a22733fc198adc88b5f84855c2846dea4874d6" }
 ```
+
+`verifier = "flux"` is enough for the lint and `check`, which only read the files; `prove` needs the commit. On `fixtures/fx/`, a crate of fixed-point kernels:
 
 ```text
 # warrant proofs v1: crate `fx` (lib). Written by cargo warrant prove; do not edit.
-# verifier: flux 0123456789abcdef0123456789abcdef01234567
-# settings: check-overflow=strict, no-panic
+# verifier: flux 94a22733fc198adc88b5f84855c2846dea4874d6
+# settings: check-overflow=strict, no-panic, std-extern-specs
 # pointer width: 64
-lerp = verified  # fp 1f2e3d4c5b6a7980
-mul_fx = verified, requires  # fp 6561cdd6d92b0638
-raw::read_table = trusted  # fp 0a1b2c3d4e5f6071
+<Fx as std::clone::Clone>::clone = verified  # fp 0f4ef10b2e4de0ae
+...
+isqrt = trusted  # fp fbddf1660aa44bb7
+mul24 = verified, requires  # fp c21c614a9d1d3f2d
+mul24_clamped = verified  # fp acc64919a0571d05
+table::get = verified  # fp 3fb3fefb352e3023
 ```
 
 The header pins the Flux commit, its settings and the target's pointer width. Each entry is a function, by its snapshot path, with its [fingerprint](docs/DESIGN.md#fingerprints-design): the digest of its tokens and of everything it reaches in its crate (`cargo warrant facts` prints it). The lint honours an entry only while the fingerprint is the function's:
@@ -666,6 +672,54 @@ The header pins the Flux commit, its settings and the target's pointer width. Ea
 - A **stale** entry (the code changed since the proof) discharges nothing: the panics come back, each with a note naming the entry and both fingerprints, and `cargo warrant check` fails with ``stale proofs: 1 entry in `warrant/store.lib.proofs` no longer matches the code of `store (lib)` ``. So does an entry for a function the crate no longer has.
 
 `cargo warrant diff` reads proofs files with the snapshots: a `by(flux)` mark appearing is *warrant weakened* (`may_panic: checked -> proven by flux`), one with `requires` is *voided* for callers, a mark gone is *strengthened*, and a proofs file whose header got weaker (a setting dropped, `check-overflow` lowered, another pointer width) voids every line it marks.
+
+### Running Flux: `cargo warrant prove`
+
+`cargo warrant prove` (M3c-3, provisional) runs Flux on the workspace members that enable it (`[package.metadata.flux] enabled = true` in their `Cargo.toml`), or on those named with `-p`, and writes each unit's proofs file. It needs `cargo-dylint`, as `check` does, and Flux, built from the commit `dylint.toml` pins.
+
+Install Flux at the pinned commit from source (Flux's daily releases are deleted after 30 days, so a release is no pin; the build needs `rustup`, which installs the nightly Flux's own `rust-toolchain` file names, and takes a few minutes):
+
+```sh
+git clone https://github.com/flux-rs/flux && cd flux
+git checkout 94a22733fc198adc88b5f84855c2846dea4874d6   # the commit dylint.toml pins
+cargo xtask install --bundle-solvers                    # cargo-flux, its sysroot and Z3
+cargo flux -Vv                                          # cargo-flux 94a22733fc19... (2026-12-17)
+```
+
+While the pinned commit is that day's release, Flux's `install.sh` (or the release tarball's `cargo-flux flux self install`) installs the same binaries. `prove` asks `cargo flux -Vv` for the commit and refuses any other, or a Flux built from a tree with changes (`<commit>*`). To move the pin, install the new Flux, set `commit`, and run `prove`: the header of every proofs file changes, which `diff` notes.
+
+Flux reads its own attributes, behind `cfg(flux)`, which only Flux's driver sets, so plain builds and the lint need no Flux dependency:
+
+```rust
+#[warrant(pure)]
+#[cfg_attr(flux, flux::spec(fn(a: i64{0 <= a && a <= 16777216}, b: i64{0 <= b && b <= 16777216}) -> i64))]
+pub fn mul24(a: i64, b: i64) -> i64 {
+    (a * b) >> 24
+}
+```
+
+(declare it with `unexpected_cfgs = { level = "warn", check-cfg = ["cfg(flux)"] }` under `[lints.rust]`). `prove` runs `cargo warrant check`'s `cargo dylint` first, for each function's fingerprint and where it is, then cleans Flux's build of those members, so it checks every function again, and runs `cargo flux check` with `no-panic`, strict overflow checks, std's specs and the host's pointer width, whatever `[package.metadata.flux]` says (a function's own `#[flux::opts(...)]` can still weaken them, and `prove` does not see it yet):
+
+```text
+$ cargo warrant prove
+Flux 94a22733fc198adc88b5f84855c2846dea4874d6 (2026-12-17), with check-overflow=strict, no-panic, std-extern-specs, for 64-bit targets
+fx (lib): 8 verified (1 under their `requires`), 1 trusted, 3 failed; wrote `warrant/fx.lib.proofs`
+  verified: <Fx as std::clone::Clone>::clone, <Fx as std::ops::Add>::add, Fx::half, Pair::first, clamp24, mul24_clamped, table::get
+  verified, requires: mul24
+  trusted: isqrt
+  failed: div_or_zero
+    assertion might fail: possible division with overflow (src/lib.rs:43:17)
+  failed: mul24_unclamped
+    refinement type error: a precondition cannot be proved (src/lib.rs:37:5)
+  failed: nth
+    call to alloc[2c3a]::vec::{impl#16}::index may panic: MightPanic(Transitive) (src/lib.rs:101:23)
+note: warrant-lint reported 2 errors before these proofs (not shown); `cargo warrant check` reports what remains once they are written
+next: `cargo warrant check` checks the workspace with these proofs, writing the `by(flux)` marks they make into the claims snapshots; commit both
+```
+
+Every function Flux verified gets an entry, `verified, requires` when its Flux signature refines an argument or has a `requires`, and every function it took on trust (`#[flux::trusted]`) a `trusted` one. A function Flux rejected gets none, and its errors are listed. A unit with an error `prove` can't attribute to a function, or that Flux did not finish, is not proven at all: its file is left as it is, and `prove` exits 1. A unit with no entries has no file.
+
+`cargo warrant prove --check` runs the same, writes nothing, and exits 1 if a proofs file is not what Flux proves now, listing the entries that differ (`- mul24 = verified, requires  # fp c21c614a9d1d3f2d`, then the `+` line). `check` already fails on a stale file without Flux; `prove --check` is for a job that has Flux, to catch a proof Flux no longer makes. Both exit 2 when they can't run (no pin, another Flux, no member that enables Flux).
 
 ## Checking in CI
 
@@ -694,7 +748,7 @@ It reports an error for each of these, in the lint's style, then `check failed: 
 - a crate cargo did not get to (because one it depends on failed), since its claims are unchecked;
 - a function with claims that relies on an impl with no `#[warrant]` in another crate of the workspace, which the lint takes the trait's table entry's word for, while that crate's own check found the impl does more than the entry: the hole that `cargo dylint` alone can't see, since only markers cross crates (#34);
 - a snapshot file that is not what the lint computed (a claim changed and the file was not committed, or the file was edited by hand), a missing one, and one that belongs to no crate (a crate removed or renamed). The files are compared as they were before the run, so a stale committed file fails even where the run rewrote it.
-- with `verifier = "flux"` in `dylint.toml`, a [proofs file](#proofs-from-flux) with an entry whose fingerprint is no longer the function's, or for a function the crate does not have, or one that can't be read or belongs to no crate. Without it, proofs files are not read, and a note says they are there.
+- with a verifier named in `dylint.toml` (`verifier = "flux"`, or the table that pins its commit), a [proofs file](#proofs-from-flux) with an entry whose fingerprint is no longer the function's, or for a function the crate does not have, or one that can't be read or belongs to no crate. Without it, proofs files are not read, and a note says they are there.
 
 On stderr come cargo's progress lines as the build goes (not its progress bar), then the diagnostics, then the report on stdout. When the lint fails a crate, that reads:
 
@@ -859,7 +913,7 @@ The report stops at 60,000 characters, so it fits a comment (65,536) with the ma
 | `warrant-core` | claim vocabulary and grammar, the marker format, claims tables, the snapshot and proofs file formats, the fingerprint, the contract diff, the risk map and `check`'s join | stable |
 | `warrant-macros` | the `#[warrant(...)]` attribute | stable |
 | `warrant-lint` | the [Dylint](https://github.com/trailofbits/dylint) library that checks claims | pinned nightly |
-| `cargo-warrant` | the command line, `cargo warrant diff`, `cargo warrant risk` and `cargo warrant check` (`check` and `--consumers` run `cargo dylint`) | stable |
+| `cargo-warrant` | the command line, `cargo warrant diff`, `cargo warrant risk`, `cargo warrant check` and `cargo warrant prove` (`check`, `prove` and `--consumers` run `cargo dylint`; `prove` runs Flux too) | stable |
 
 ## Development
 
@@ -872,13 +926,13 @@ cargo install --locked cargo-dylint@6.4.0 dylint-link@6.4.0
 cd warrant-lint && cargo test
 ```
 
-`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` (and the other fixtures with a `*.dylint.toml`) run with the `*.dylint.toml` next to them; `proofs_pass.rs` and `proofs_fail.rs` read hand-written proofs files in `warrant-lint/ui/proofs/`, and their snapshots there must stay as committed. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status, and `cargo-warrant/tests/risk.rs` does the same for `cargo warrant risk` and checks the risk map of `fixtures/shop/` against `cargo-warrant/tests/shop_risk.txt` (on a difference it writes the new one in place, to review with `git diff`); they need `git`. `cargo-warrant/tests/version.rs` checks the line `cargo warrant --version` prints. `warrant-lint/tests/fingerprint.rs` runs `cargo warrant facts` on the edits of a small codec the fingerprint's design lists and checks which move a function's fingerprint. `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with the lint: it checks `cargo warrant facts` on `fixtures/shop/` against `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new one in place, to review with `git diff`), `cargo warrant diff --consumers` on a voiding change to a temporary copy of the shop, `cargo warrant check` on the shop and on a copy with impls in `store` that do more than their entries, used from `app`, with stale snapshot files, and with a type error and then a failing build script in `app` (where `cargo dylint`'s error block is dropped, then kept, and its command file removed), `cargo warrant check --since` on a copy in a git repository with a crate that has no claims, and `cargo warrant check` on a copy with a proofs file, fresh, then stale.
+`warrant-lint` picks up its nightly from `warrant-lint/rust-toolchain.toml`. Fixtures are in `warrant-lint/ui/`: the `*_pass.rs` files (and `pass.rs`) must produce no diagnostics, and every other fixture must produce exactly its `.stderr`; `config.rs` and `bad_config.rs` (and the other fixtures with a `*.dylint.toml`) run with the `*.dylint.toml` next to them; `proofs_pass.rs` and `proofs_fail.rs` read hand-written proofs files in `warrant-lint/ui/proofs/`, and their snapshots there must stay as committed. `warrant-lint/tests/shop.rs` runs `cargo dylint` on `fixtures/shop/` twice and checks that both runs report exactly the expected diagnostics and write exactly the committed snapshot in `fixtures/shop/warrant/`. `cargo-warrant/tests/diff.rs` commits snapshot files to a temporary git repository and checks `cargo warrant diff`'s output and exit status, and `cargo-warrant/tests/risk.rs` does the same for `cargo warrant risk` and checks the risk map of `fixtures/shop/` against `cargo-warrant/tests/shop_risk.txt` (on a difference it writes the new one in place, to review with `git diff`); they need `git`. `cargo-warrant/tests/version.rs` checks the line `cargo warrant --version` prints. `warrant-lint/tests/fingerprint.rs` runs `cargo warrant facts` on the edits of a small codec the fingerprint's design lists and checks which move a function's fingerprint. `warrant-lint/tests/consumers.rs` builds `cargo-warrant` and runs it with the lint: it checks `cargo warrant facts` on `fixtures/shop/` against `warrant-lint/tests/shop_facts.txt` (on a difference it writes the new one in place, to review with `git diff`), `cargo warrant diff --consumers` on a voiding change to a temporary copy of the shop, `cargo warrant check` on the shop and on a copy with impls in `store` that do more than their entries, used from `app`, with stale snapshot files, and with a type error and then a failing build script in `app` (where `cargo dylint`'s error block is dropped, then kept, and its command file removed), `cargo warrant check --since` on a copy in a git repository with a crate that has no claims, and `cargo warrant check` on a copy with a proofs file, fresh, then stale. `warrant-lint/tests/prove.rs` runs `cargo warrant prove` on a copy of `fixtures/fx/` with no Flux, reading what Flux wrote when it ran on the fixture, recorded in `cargo-warrant/tests/flux/` (`WARRANT_PROVE_REPLAY`): `prove` must write the committed `fixtures/fx/warrant/fx.lib.proofs`, and `check` and `prove --check` must pass, then fail once `mul24` changes; with Flux installed at the pinned commit, `cargo test --test prove -- --ignored` runs the real one. To record again after a Flux upgrade, run `WARRANT_PROVE_RECORD=<repo>/cargo-warrant/tests/flux cargo warrant prove` in the fixture.
 
 ## Roadmap
 
 1. **Effects within one crate** (done)
 2. **Contract diff** between two git revisions: which warrants are voided, which consumers are affected (done: [`cargo warrant diff`](#contract-diff), with [`--consumers`](#who-a-voided-claim-affects), and [`cargo warrant check`](#checking-in-ci))
-3. **Warrant metadata**: proven / asserted / silenced per claim (tested and monitored stay reserved for later levels, #62), and the risk map of unwarranted claims (built: [`cargo warrant risk`](#risk-map), and reading [proofs from Flux](#proofs-from-flux), #47; `cargo warrant prove` is next; [design](docs/DESIGN.md#milestone-3-warrant-metadata-design))
+3. **Warrant metadata**: proven / asserted / silenced per claim (tested and monitored stay reserved for later levels, #62), and the risk map of unwarranted claims (built: [`cargo warrant risk`](#risk-map), reading [proofs from Flux](#proofs-from-flux), #47, and writing them, [`cargo warrant prove`](#running-flux-cargo-warrant-prove); [design](docs/DESIGN.md#milestone-3-warrant-metadata-design))
 4. **Edges**: claims that survive serialization, for any codec: a change to what a codec writes or reads needs a version bump, proven by a fingerprint of its code (shared with the Flux proofs, [design](docs/DESIGN.md#fingerprints-design)); round trip and canonical form as claims backed by tests; value claims of serde types later (designed, not started; [design](docs/DESIGN.md#milestone-4-edges-design))
 5. Agents open the follow-up PRs on affected consumers
 

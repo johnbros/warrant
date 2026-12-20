@@ -54,7 +54,8 @@ const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
 /// calls into (#66), with the lints of what was found there. `reached` are
 /// the impls a check found a function with claims reaches through generic
 /// code (v9), and `function_fps` each function's fingerprint, when
-/// `dylint.toml` names a verifier (v9, M3c).
+/// `dylint.toml` names a verifier (v9, M3c), with `sites`, where each is
+/// defined (v10).
 /// `fingerprints` are the items a fingerprint covers, what each reaches in
 /// the workspace, and their ends (M3c, see [`crate::fingerprint`]); a
 /// `uses` edge already a `call` edge is left out. A file that can't be
@@ -66,6 +67,7 @@ pub fn write(
     edges: &[(DefId, DefId)],
     reached: &[(DefId, DefId)],
     function_fps: &[(DefId, warrant_core::fingerprint::Digest)],
+    sites: Vec<warrant_core::facts::Site>,
     exceeds: Vec<Exceeds>,
     vouched: &[VouchedAt],
     follows: &[(DefId, DefId, Vec<String>)],
@@ -122,6 +124,7 @@ pub fn write(
         .iter()
         .map(|&(function, digest)| (hash(tcx, function), digest))
         .collect();
+    facts.sites = sites;
     facts.exceeds = exceeds;
     facts.vouched = vouched
         .iter()
