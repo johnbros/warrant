@@ -450,13 +450,13 @@ LL |     fn partial_cmp(&self, other: &Level) -> Option<std::cmp::Ordering> {
    = note: the claims on `std::cmp::PartialOrd::partial_cmp` come from the built-in table: `"std::cmp::PartialOrd::partial_cmp" = "pure, deterministic"`
 
 warning: `<Beacon as std::iter::Iterator>::next` has no `#[warrant]` claim, and does more than the claims the table gives `std::iter::Iterator::next`
-  --> $DIR/traits_table_fail.rs:490:5
+  --> $DIR/traits_table_fail.rs:493:5
    |
 LL |     fn next(&mut self) -> Option<u32> {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `ping`, which calls `send`, which has effect `network`
-  --> $DIR/traits_table_fail.rs:491:14
+  --> $DIR/traits_table_fail.rs:494:14
    |
 LL |         Some(ping(self.0))
    |              ^^^^^^^^^^^^
@@ -465,7 +465,7 @@ LL |         Some(ping(self.0))
    = help: declare what `<Beacon as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 error: `beacon` is declared `pure` but calls `<Beacon as std::iter::Iterator>::next`, which has no `#[warrant]` claim and does more than the claims the table gives `std::iter::Iterator::next`
-  --> $DIR/traits_table_fail.rs:497:5
+  --> $DIR/traits_table_fail.rs:500:5
    |
 LL |     beacon.next()
    |     ^^^^^^^^^^^^^
@@ -477,13 +477,13 @@ LL |     beacon.next()
    = help: otherwise, if `beacon` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 warning: `<Shown as std::fmt::Display>::fmt` has no `#[warrant]` claim, and does more than the claims the table gives `std::fmt::Display::fmt`
-  --> $DIR/traits_table_fail.rs:510:5
+  --> $DIR/traits_table_fail.rs:513:5
    |
 LL |     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls `frame`, which may call `<Loud as std::fmt::Display>::fmt`, which has effect `console`
-  --> $DIR/traits_table_fail.rs:511:9
+  --> $DIR/traits_table_fail.rs:514:9
    |
 LL |         frame(f, &self.0)
    |         ^^^^^^^^^^^^^^^^^
@@ -492,7 +492,7 @@ LL |         frame(f, &self.0)
    = help: declare what `<Shown as std::fmt::Display>::fmt` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 error: `shown_text` is declared `pure` but calls `std::string::ToString::to_string`, which may call `<Shown as std::fmt::Display>::fmt`, which has no `#[warrant]` claim and does more than the claims the table gives `std::fmt::Display::fmt`
-  --> $DIR/traits_table_fail.rs:517:5
+  --> $DIR/traits_table_fail.rs:520:5
    |
 LL |     shown.to_string()
    |     ^^^^^^^^^^^^^^^^^
@@ -504,13 +504,13 @@ LL |     shown.to_string()
    = help: otherwise, if `shown_text` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 warning: `<Polled as std::iter::Iterator>::next` has no `#[warrant]` claim, and calls a function value of type `fn() -> u32`, whose claims are unknown, so it may do more than the claims the table gives `std::iter::Iterator::next`
-  --> $DIR/traits_table_fail.rs:540:5
+  --> $DIR/traits_table_fail.rs:543:5
    |
 LL |     fn next(&mut self) -> Option<u32> {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: here it calls a function value of type `fn() -> u32`, whose effects are unknown
-  --> $DIR/traits_table_fail.rs:541:14
+  --> $DIR/traits_table_fail.rs:544:14
    |
 LL |         Some((self.0)())
    |              ^^^^^^^^^^
@@ -519,7 +519,7 @@ LL |         Some((self.0)())
    = help: declare what `<Polled as std::iter::Iterator>::next` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
 
 error: `poll_once` is declared `pure` but calls `<Polled as std::iter::Iterator>::next`, which has no `#[warrant]` claim and may do more than the claims the table gives `std::iter::Iterator::next`
-  --> $DIR/traits_table_fail.rs:547:5
+  --> $DIR/traits_table_fail.rs:550:5
    |
 LL |     polled.next()
    |     ^^^^^^^^^^^^^
@@ -531,7 +531,7 @@ LL |     polled.next()
    = help: otherwise, if `poll_once` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
 error: `poll_all` is declared `pure` but calls `std::iter::Iterator::count`, which may call `<Polled as std::iter::Iterator>::next`, which has no `#[warrant]` claim and may do more than the claims the table gives `std::iter::Iterator::next`
-  --> $DIR/traits_table_fail.rs:552:5
+  --> $DIR/traits_table_fail.rs:555:5
    |
 LL |     polled.count()
    |     ^^^^^^^^^^^^^^
@@ -542,5 +542,60 @@ LL |     polled.count()
    = help: add a `#[warrant(...)]` claim to `<Polled as std::iter::Iterator>::next` saying what it does
    = help: otherwise, if `poll_all` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
 
-error: aborting due to 34 previous errors; 6 warnings emitted
+error: `sum_meters` is declared `pure` but calls `sum_all`, which may call `<Meters as std::ops::Add<&Meters>>::add`, which has effect `console`
+  --> $DIR/traits_table_fail.rs:589:5
+   |
+LL |     sum_all(first, rest)
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Meters as std::ops::Add<&Meters>>::add` is declared here
+  --> $DIR/traits_table_fail.rs:572:5
+   |
+LL |     fn add(self, other: &Meters) -> Meters {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Meters` is passed to `sum_all`, whose claims hold for implementations of `std::ops::Add::add` that keep to the table's; `<Meters as std::ops::Add<&Meters>>::add` declares `effects(console)`
+   = note: the claims on `std::ops::Add::add` come from the built-in table: `"std::ops::Add::add" = "pure, deterministic"`
+
+error: `sum_two_meters` is declared `pure` but calls `sum_two`, which may call `<Meters as std::ops::Add<&Meters>>::add`, which has effect `console`
+  --> $DIR/traits_table_fail.rs:603:5
+   |
+LL |     sum_two(first, second)
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `<Meters as std::ops::Add<&Meters>>::add` is declared here
+  --> $DIR/traits_table_fail.rs:572:5
+   |
+LL |     fn add(self, other: &Meters) -> Meters {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `Meters` is passed to `sum_two`, whose claims hold for implementations of `std::ops::Add::add` that keep to the table's; `<Meters as std::ops::Add<&Meters>>::add` declares `effects(console)`
+   = note: the claims on `std::ops::Add::add` come from the built-in table: `"std::ops::Add::add" = "pure, deterministic"`
+
+warning: `<Grams as std::ops::Add<&Grams>>::add` has no `#[warrant]` claim, and does more than the claims the table gives `std::ops::Add::add`
+  --> $DIR/traits_table_fail.rs:613:5
+   |
+LL |     fn add(self, other: &Grams) -> Grams {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: here it calls `std::io::_print`, which has effect `console`
+  --> $DIR/traits_table_fail.rs:614:9
+   |
+LL |         println!("adding {}", other.0);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: the claims on `std::ops::Add::add` come from the built-in table: `"std::ops::Add::add" = "pure, deterministic"`
+   = note: code with a claim in this crate that calls `<Grams as std::ops::Add<&Grams>>::add` on a known type, passes the type to generic code, or converts it to `dyn`, is told the call's claims are unknown; crates that depend on this one don't check its body and assume the table's claims for it, as do calls here where the lint can't see the type (inside std, or through a `dyn` made elsewhere)
+   = help: declare what `<Grams as std::ops::Add<&Grams>>::add` does with `#[warrant(...)]`; it may claim more than the table does, and code that calls it is then checked against that
+
+error: `sum_grams` is declared `pure` but calls `sum_all`, which may call `<Grams as std::ops::Add<&Grams>>::add`, which has no `#[warrant]` claim and does more than the claims the table gives `std::ops::Add::add`
+  --> $DIR/traits_table_fail.rs:621:5
+   |
+LL |     sum_all(first, rest)
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `Grams` is passed to `sum_all`, whose claims hold for implementations of `std::ops::Add::add` that keep to the table's; `<Grams as std::ops::Add<&Grams>>::add` has no `#[warrant]` claim and does more (see the warning on it)
+   = note: the claims on `std::ops::Add::add` come from the built-in table: `"std::ops::Add::add" = "pure, deterministic"`
+   = note: `pure` is checked against every call in the body, so a call with unknown effects leaves it unverified
+   = help: add a `#[warrant(...)]` claim to `<Grams as std::ops::Add<&Grams>>::add` saying what it does
+   = help: otherwise, if `sum_grams` can't keep the claim, weaken it: declare the `effects(...)` it has instead of `pure`
+
+error: aborting due to 37 previous errors; 7 warnings emitted
 

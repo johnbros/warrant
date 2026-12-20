@@ -313,6 +313,7 @@ fn main() {
     let _ = label_text(&Label("a".into()));
     let _ = framed_text(&Framed(Label("b".into())));
     let _ = fresh_level();
+    let _ = sum_steps(Steps(1), &[Steps(2)]);
 }
 
 // --- Local helpers with no claims (#54) ---------------------------------------
@@ -380,4 +381,35 @@ impl Default for Level {
 #[warrant(pure, deterministic)]
 fn fresh_level() -> Level {
     Level::default()
+}
+
+// A bound reached through a blanket impl over a higher-ranked bound (#88),
+// as serde's `DeserializeOwned` is: `Steps`'s `add` keeps to the entry for
+// `Add::add`, so a `pure` caller that hands it on passes.
+trait Summable: for<'a> std::ops::Add<&'a Self, Output = Self> + Sized {}
+
+impl<T> Summable for T where T: for<'a> std::ops::Add<&'a T, Output = T> {}
+
+struct Steps(u32);
+
+impl<'a> std::ops::Add<&'a Steps> for Steps {
+    type Output = Steps;
+
+    fn add(self, other: &Steps) -> Steps {
+        Steps(self.0.wrapping_add(other.0))
+    }
+}
+
+#[warrant(pure, deterministic)]
+fn sum_all<T: Summable>(first: T, rest: &[T]) -> T {
+    let mut total = first;
+    for item in rest {
+        total = total + item;
+    }
+    total
+}
+
+#[warrant(pure, deterministic)]
+fn sum_steps(first: Steps, rest: &[Steps]) -> Steps {
+    sum_all(first, rest)
 }

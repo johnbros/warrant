@@ -90,7 +90,9 @@ Don't start later milestones without being asked.
   shop and on a temporary copy with impls in `store` that do more than their
   table entries and stale snapshot files, and `check --since` on a copy in a
   git repository with an unclaimed `viewer` crate added, never changing the
-  fixture itself.
+  fixture itself; `facts` and `check` also run on a temporary workspace of
+  its own that decodes through a facade crate re-exporting another's traits,
+  the shape of serde and `serde_core` (#87, #88).
 
 ## Commands
 

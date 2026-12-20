@@ -53,7 +53,7 @@ LL |     for line in BufReader::new(file).lines() {
    = note: `std::fs::File` is passed to `std::iter::Iterator::next`, whose claims hold for implementations of `std::io::Read::read` that keep to the table's; `<std::fs::File as std::io::Read>::read` has `effects(fs)` from the table, under `std::fs::File::read`
    = note: the claims on `std::fs::File::read` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Read::read" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
 
-error: `reads_shared` is declared `pure` but calls `std::io::Read::read`, which may call `<std::fs::File as std::io::Read>::read`, which has effect `fs`
+error: `reads_shared` is declared `pure` but calls `std::io::Read::read`, which may call `<std::fs::File as std::io::Read>::read` and `<&std::fs::File as std::io::Read>::read`, which have effect `fs`
   --> $DIR/io_fail.rs:72:5
    |
 LL |     file.read(&mut [0u8; 4]).unwrap_or(0)
@@ -61,6 +61,7 @@ LL |     file.read(&mut [0u8; 4]).unwrap_or(0)
    |
    = note: `std::fs::File` is passed to `std::io::Read::read`, whose claims hold for implementations of `std::io::Read::read` that keep to the table's; `<std::fs::File as std::io::Read>::read` has `effects(fs)` from the table, under `std::fs::File::read`
    = note: the claims on `std::fs::File::read` combine two entries in the built-in table, `"std::fs::*" = "effects(fs)"` for its type and `"std::io::Read::read" = "pure, deterministic"` for the trait method: neither names this method on this type, so it has the effects of both and only the properties both give
+   = note: `&std::fs::File` is passed to `std::io::Read::read`, whose claims hold for implementations of `std::io::Read::read` that keep to the table's; `<&std::fs::File as std::io::Read>::read` has `effects(fs)` from the table, under `std::fs::File::read`
 
 error: `copies` is declared `pure` but calls `std::io::copy`, which may call `<std::fs::File as std::io::Read>::read`, which has effect `fs`
   --> $DIR/io_fail.rs:78:13

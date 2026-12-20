@@ -469,6 +469,9 @@ fn main() {
     let mut polled = Polled(|| 1);
     let _ = poll_once(&mut polled);
     let _ = poll_all(polled);
+    let _ = sum_meters(Meters(1), &[Meters(2)]);
+    let _ = sum_two_meters(Meters(1), &Meters(2));
+    let _ = sum_grams(Grams(1), &[Grams(2)]);
 }
 
 // --- Local helpers with no claims (#54) ---------------------------------------
@@ -550,4 +553,70 @@ fn poll_once(polled: &mut Polled) -> Option<u32> {
 #[warrant(pure)]
 fn poll_all(polled: Polled) -> usize {
     polled.count()
+}
+
+// A bound reached through a blanket impl over a higher-ranked bound (#88),
+// as serde's `DeserializeOwned` is implemented for every `T: for<'de>
+// Deserialize<'de>`: `T: Summable` is `T: for<'a> Add<&'a T>`, which selects
+// `Meters`'s impl, whose `add` prints, at every lifetime alike.
+trait Summable: for<'a> std::ops::Add<&'a Self, Output = Self> + Sized {}
+
+impl<T> Summable for T where T: for<'a> std::ops::Add<&'a T, Output = T> {}
+
+struct Meters(u32);
+
+impl<'a> std::ops::Add<&'a Meters> for Meters {
+    type Output = Meters;
+
+    #[warrant(effects(console))]
+    fn add(self, other: &Meters) -> Meters {
+        println!("adding {}", other.0);
+        Meters(self.0 + other.0)
+    }
+}
+
+#[warrant(pure)]
+fn sum_all<T: Summable>(first: T, rest: &[T]) -> T {
+    let mut total = first;
+    for item in rest {
+        total = total + item;
+    }
+    total
+}
+
+#[warrant(pure)]
+fn sum_meters(first: Meters, rest: &[Meters]) -> Meters {
+    sum_all(first, rest)
+}
+
+// The higher-ranked bound written out, with no trait in between.
+#[warrant(pure)]
+fn sum_two<T>(first: T, second: &T) -> T
+where
+    T: for<'a> std::ops::Add<&'a T, Output = T>,
+{
+    first + second
+}
+
+#[warrant(pure)]
+fn sum_two_meters(first: Meters, second: &Meters) -> Meters {
+    sum_two(first, second)
+}
+
+// An impl with no claim that does more than the entry, reached the same
+// way: what it does is unknown.
+struct Grams(u32);
+
+impl<'a> std::ops::Add<&'a Grams> for Grams {
+    type Output = Grams;
+
+    fn add(self, other: &Grams) -> Grams {
+        println!("adding {}", other.0);
+        Grams(self.0 + other.0)
+    }
+}
+
+#[warrant(pure)]
+fn sum_grams(first: Grams, rest: &[Grams]) -> Grams {
+    sum_all(first, rest)
 }
