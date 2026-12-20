@@ -1095,7 +1095,7 @@ This is recorded as experience, not as a decision. What it suggests for Warrant,
 - Which levels deserve dedicated syntax, and which belong in generic attributes?
 
 ## For agents working on this repo
-- **Current scope is Milestone 3**, as designed in *Milestone 3: warrant metadata* above; Milestone 1 (effects declared via `#[warrant(...)]` in `warrant-macros`, checked by a Dylint lint in `warrant-lint`, proven by fixtures) and Milestone 2 (`cargo warrant diff`, `--consumers` and `check` in `cargo-warrant`) are closed. Milestone 4 is designed (*Milestone 4: edges* above), not started. Don't start later milestones without being asked.
+- **Current scope is Milestone 4**, as designed in *Milestone 4: edges* above, starting with M4a (the version-bump check). Milestone 1 (effects declared via `#[warrant(...)]` in `warrant-macros`, checked by a Dylint lint in `warrant-lint`, proven by fixtures), Milestone 2 (`cargo warrant diff`, `--consumers` and `check` in `cargo-warrant`) and Milestone 3 (warrant levels, `cargo warrant risk`, and proofs from Flux with `cargo warrant prove`) are closed. Don't start later milestones without being asked.
 - **Effects vocabulary for M1:** `pure`, `idempotent`, `deterministic`, `clock`, `console`, `db_read`, `db_write`, `env`, `fs`, `may_panic`, `network`, `process`, `random`. A function's effects are the union of its own declared effects and those of everything it calls. Undeclared functions are treated as unknown and reported, not silently assumed pure.
 - **Determinism is a requirement.** Same code in, same diagnostics out. No LLM calls inside the tool.
 - **Pin the nightly toolchain** in `rust-toolchain.toml` for `warrant-lint`; `warrant-macros` must build on stable.

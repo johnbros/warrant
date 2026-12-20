@@ -6,13 +6,15 @@ decision gets in the way, raise it instead of working around it.
 
 ## Scope
 
-Current scope is **Milestone 3**, as designed in `docs/DESIGN.md`'s
-"Milestone 3: warrant metadata (design)": a warrant for each claim item
-(proven, conditional, asserted, silenced) and `cargo warrant risk`, the risk
-map read from the committed snapshots and `dylint.toml`, built in the slices
-M3a, M3b and M3c listed there. Milestone 1 (effects declared with
-`#[warrant(...)]`, checked by the Dylint lint, proven by fixtures) and
-Milestone 2 (`cargo warrant diff`, `--consumers` and `check`) are closed.
+Current scope is **Milestone 4**, as designed in `docs/DESIGN.md`'s
+"Milestone 4: edges (design)": a version-bump check for any codec
+(`#[warrant(wire(version = CONST))]`, a fingerprint per version group,
+`cargo warrant wire`), then round-trip and canonical-form claims backed by
+tests, built in the slices M4a, M4b and M4c listed there. Milestone 1
+(effects declared with `#[warrant(...)]`, checked by the Dylint lint, proven
+by fixtures), Milestone 2 (`cargo warrant diff`, `--consumers` and `check`)
+and Milestone 3 (warrant levels, `cargo warrant risk`, and proofs from Flux
+with `cargo warrant prove`) are closed.
 Don't start later milestones without being asked.
 
 ## Layout

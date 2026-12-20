@@ -946,8 +946,8 @@ cd warrant-lint && cargo test
 
 1. **Effects within one crate** (done)
 2. **Contract diff** between two git revisions: which warrants are voided, which consumers are affected (done: [`cargo warrant diff`](#contract-diff), with [`--consumers`](#who-a-voided-claim-affects), and [`cargo warrant check`](#checking-in-ci))
-3. **Warrant metadata**: proven / asserted / silenced per claim (tested and monitored stay reserved for later levels, #62), and the risk map of unwarranted claims (built: [`cargo warrant risk`](#risk-map), reading [proofs from Flux](#proofs-from-flux), #47, and writing them, [`cargo warrant prove`](#running-flux-cargo-warrant-prove); [design](docs/DESIGN.md#milestone-3-warrant-metadata-design))
-4. **Edges**: claims that survive serialization, for any codec: a change to what a codec writes or reads needs a version bump, proven by a fingerprint of its code (shared with the Flux proofs, [design](docs/DESIGN.md#fingerprints-design)); round trip and canonical form as claims backed by tests; value claims of serde types later (designed, not started; [design](docs/DESIGN.md#milestone-4-edges-design))
+3. **Warrant metadata**: proven / asserted / silenced per claim (tested and monitored stay reserved for later levels, #62), and the risk map of unwarranted claims (done: [`cargo warrant risk`](#risk-map), reading [proofs from Flux](#proofs-from-flux), #47, and writing them, [`cargo warrant prove`](#running-flux-cargo-warrant-prove); [design](docs/DESIGN.md#milestone-3-warrant-metadata-design))
+4. **Edges**: claims that survive serialization, for any codec: a change to what a codec writes or reads needs a version bump, proven by a fingerprint of its code (shared with the Flux proofs, [design](docs/DESIGN.md#fingerprints-design)); round trip and canonical form as claims backed by tests; value claims of serde types later (in progress, M4a next; [design](docs/DESIGN.md#milestone-4-edges-design))
 5. Agents open the follow-up PRs on affected consumers
 
 ## License
