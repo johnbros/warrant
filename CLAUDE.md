@@ -103,7 +103,8 @@ Don't start later milestones without being asked.
   `warrant-lint/src/lib.rs`. `pass.rs` and the `*_pass.rs` files must produce
   no diagnostics (their `.stderr` is empty); every other fixture must produce
   exactly its `.stderr`. `config.rs`, `bad_config.rs`, `default_*.rs`,
-  `implicit_*.rs`, `det_width_*.rs`, `proofs_*.rs` and `consts_pass.rs` run
+  `implicit_*.rs`, `det_width_*.rs`, `proofs_*.rs`, `consts_pass.rs` and
+  `capped_fail.rs` (no snapshot is written under a lint cap, #110) run
   with the `*.dylint.toml` next to
   them, through `ui_with_config`. Grouped by topic: plain calls (`pass`/`fail`), the
   standard library's claims table (`std_*`; calls whose only panic an
@@ -177,14 +178,16 @@ Don't start later milestones without being asked.
   the evidence lines as tests stop covering a claim, a test target breaks
   and the claims are removed; and in `also_on_a_copy`, the `also`
   constants raised, lowered and removed, and an inner bump.
-- `fixtures/fx/`: a one-crate workspace of fixed-point kernels that Flux
+- `fixtures/fx/`: a one-package workspace of fixed-point kernels that Flux
   checks (`[package.metadata.flux] enabled = true`, `flux::` attributes
-  behind `cfg(flux)`), with its claims snapshot and the proofs file
-  `cargo warrant prove` wrote for it. `warrant-lint/tests/prove.rs` runs
+  behind `cfg(flux)`), a lib and a bin (`src/main.rs`) calling verified,
+  failed and unrecorded lib functions (#110), with their claims snapshots
+  and the proofs files `cargo warrant prove` wrote for them. `warrant-lint/tests/prove.rs` runs
   `check`, `prove` and `prove --check` on a temporary copy with the
   recording in `cargo-warrant/tests/flux/` (no Flux needed): `prove` must
   write the committed proofs file byte for byte, and a change to `mul24`
-  must make it stale. Its `prove_with_flux` is `#[ignore]`d and runs the
+  must make it stale; `a_unit_not_checked` replays it without the bin's
+  further run (exit 2, and 1 with `--lib`). Its `prove_with_flux` is `#[ignore]`d and runs the
   real Flux. When the fixture or the Flux pin changes, rerun `cargo warrant
   prove` in a copy with Flux at the pin and `WARRANT_PROVE_RECORD` set to
   `cargo-warrant/tests/flux`, and review and commit the recording and the
