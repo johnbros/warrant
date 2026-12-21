@@ -40,6 +40,14 @@
 //!
 //! [`Failure`] implements [`std::error::Error`], so `?` turns it into a
 //! failed case inside `proptest!`.
+//!
+//! [`golden`] (M4c) compares the encodings of chosen values with a
+//! committed file of hex lines, and rewrites the file when they differ, for
+//! review. A test that calls it with an encode closure reaching a root of
+//! a wire group is evidence for that group's kept fingerprint: a change
+//! kept under the same version (`cargo warrant wire --keep`) whose golden
+//! file did not change in the same diff reads as coverage, not as a
+//! weakened warrant. It covers only the values in the file.
 
 use std::fmt;
 
@@ -110,7 +118,28 @@ pub enum Failure {
         /// What the encoder writes for that value.
         again: Vec<u8>,
     },
+    /// Golden bytes (M4c): the encodings are not what the committed file
+    /// holds, or there is no file to compare them with. The file is
+    /// rewritten with the encodings as they are now.
+    Golden {
+        /// The file, as given to [`golden`].
+        path: String,
+        /// How many values there are now.
+        values: usize,
+        /// Why the file was not compared line by line: it is missing, or
+        /// is not a golden file (and why); `None` when it was.
+        unread: Option<String>,
+        /// Each index whose line differs, in order.
+        differs: Vec<GoldenDifference>,
+        /// Why the file could not be rewritten; `None` when it was.
+        unwritten: Option<String>,
+    },
 }
+
+/// One value whose golden line differs (M4c): `(index, the file's bytes,
+/// the encoding now)`, `None` where the file has no line for it or there is
+/// no such value now.
+pub type GoldenDifference = (usize, Option<Vec<u8>>, Option<Vec<u8>>);
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -164,8 +193,93 @@ impl fmt::Display for Failure {
                     difference(bytes, again)
                 )
             }
+            Failure::Golden {
+                path,
+                values,
+                unread,
+                differs,
+                unwritten,
+            } => {
+                match unread {
+                    Some(why) => write!(f, "golden bytes: `{path}` {why}")?,
+                    None => {
+                        write!(
+                            f,
+                            "golden bytes: {} of {} differ from `{path}`: ",
+                            differs.len(),
+                            plural(*values, "value", "values")
+                        )?;
+                        for (index, (at, was, now)) in
+                            differs.iter().take(SHOWN_DIFFERS).enumerate()
+                        {
+                            if index > 0 {
+                                f.write_str("; ")?;
+                            }
+                            write_difference(f, *at, was.as_deref(), now.as_deref())?;
+                        }
+                        if differs.len() > SHOWN_DIFFERS {
+                            write!(f, "; and {} more", differs.len() - SHOWN_DIFFERS)?;
+                        }
+                    }
+                }
+                let encodings = plural(*values, "encoding", "encodings");
+                match unwritten {
+                    None if unread.as_deref() == Some(MISSING) => write!(
+                        f,
+                        "; it is written with the {encodings} as they are now: review them, and \
+                         commit it"
+                    ),
+                    None => write!(
+                        f,
+                        "; it is rewritten with the {encodings} as they are now: review the \
+                         change, and commit it if the bytes are meant to change"
+                    ),
+                    Some(error) => write!(f, "; it could not be written: {error}"),
+                }
+            }
         }
     }
+}
+
+/// How many of a golden file's differing values a [`Failure::Golden`]
+/// shows.
+const SHOWN_DIFFERS: usize = 8;
+
+/// One golden value that differs: ``value 2 encodes to [f1 00], and the
+/// file holds [f0 00]``, or that only one side has.
+fn write_difference(
+    f: &mut fmt::Formatter<'_>,
+    index: usize,
+    was: Option<&[u8]>,
+    now: Option<&[u8]>,
+) -> fmt::Result {
+    match (was, now) {
+        (Some(was), Some(now)) => {
+            let at = first_difference(was, now);
+            write!(
+                f,
+                "value {index} encodes to {}, and the file holds {} ({})",
+                Hex::new(now, at),
+                Hex::new(was, at),
+                difference(now, was)
+            )
+        }
+        (None, Some(now)) => write!(
+            f,
+            "value {index} encodes to {}, and the file has no line for it",
+            Hex::new(now, None)
+        ),
+        (Some(was), None) => write!(
+            f,
+            "the file holds {} for value {index}, and there is no such value",
+            Hex::new(was, None)
+        ),
+        (None, None) => Ok(()),
+    }
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// As `Display`, field by field: the bytes in hex, abbreviated as there.
@@ -218,6 +332,8 @@ impl fmt::Debug for Failure {
                     .field("again", &Hex::new(again, at))
                     .finish()
             }
+            // Its `Display` already says each value's bytes in hex.
+            Failure::Golden { .. } => write!(f, "Golden({:?})", self.to_string()),
         }
     }
 }
@@ -458,6 +574,156 @@ impl Iterator for Mutations {
 }
 
 impl ExactSizeIterator for Mutations {}
+
+/// The first line of a golden file. `warrant-core`'s reader of the file
+/// (`warrant_core::golden`) expects the same.
+pub const GOLDEN_HEADER: &str = "# warrant golden v1: one line per value, `<index> <hex>`. \
+    Written by warrant-testing; review a change before committing it.";
+
+/// What a golden file writes for an encoding with no bytes.
+const EMPTY: &str = "-";
+
+/// Why a golden file was not compared, when there is none.
+const MISSING: &str = "does not exist";
+
+/// Compares the encodings of `values` with the committed file at `path`,
+/// one line per value, `<index> <hex>` after a header line, and rewrites
+/// the file when they differ or there is none, so the difference can be
+/// reviewed with `git diff` and committed. Fails then, saying which values
+/// differ, their bytes in hex (a long one abbreviated as [`Failure`]
+/// abbreviates bytes). An encoding with no bytes is written `-`.
+///
+/// `path` is relative to the package's directory: `CARGO_MANIFEST_DIR` as
+/// cargo sets it when it runs a test, else the current directory, which is
+/// the package's under `cargo test` too. `encode` takes each value as
+/// `values` yields it and returns the bytes:
+///
+/// ```no_run
+/// # fn encode_frame(frame: &u16, out: &mut Vec<u8>) { out.extend(frame.to_le_bytes()) }
+/// let frames = [0u16, 1, 0x1234];
+/// warrant_testing::golden("golden/frames.hex", &frames, |frame| {
+///     let mut out = Vec::new();
+///     encode_frame(frame, &mut out);
+///     out
+/// })
+/// .unwrap();
+/// ```
+///
+/// Calling this in a test is evidence for the wire group (a
+/// `wire(version = ...)` claim) of each root its encode argument reaches,
+/// when `path` is a string literal: `cargo warrant wire` records the file
+/// and its count of values under the group, and `cargo warrant diff`
+/// counts a fingerprint kept under the same version as covered when the
+/// file did not change. It covers only the values in the file: a change to
+/// a variant none of them use passes.
+pub fn golden<V, B>(
+    path: &str,
+    values: impl IntoIterator<Item = V>,
+    mut encode: impl FnMut(V) -> B,
+) -> Result<(), Failure>
+where
+    B: AsRef<[u8]>,
+{
+    let encodings: Vec<Vec<u8>> = values
+        .into_iter()
+        .map(|value| encode(value).as_ref().to_vec())
+        .collect();
+    let file = match std::env::var_os("CARGO_MANIFEST_DIR") {
+        Some(dir) => std::path::Path::new(&dir).join(path),
+        None => std::path::PathBuf::from(path),
+    };
+    let (unread, differs) = match std::fs::read_to_string(&file) {
+        Ok(text) => match read_golden(&text) {
+            Ok(was) => {
+                let differs = golden_differences(&was, &encodings);
+                if differs.is_empty() {
+                    return Ok(());
+                }
+                (None, differs)
+            }
+            Err(why) => (Some(format!("is not a golden file: {why}")), Vec::new()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            (Some(MISSING.to_owned()), Vec::new())
+        }
+        Err(error) => (Some(format!("can't be read: {error}")), Vec::new()),
+    };
+    let text = render_golden(&encodings);
+    let written = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&file, text));
+    Err(Failure::Golden {
+        path: path.to_owned(),
+        values: encodings.len(),
+        unread,
+        differs,
+        unwritten: written.err().map(|error| error.to_string()),
+    })
+}
+
+/// A golden file's text for `encodings`.
+fn render_golden(encodings: &[Vec<u8>]) -> String {
+    let mut text = format!("{GOLDEN_HEADER}\n");
+    for (index, bytes) in encodings.iter().enumerate() {
+        text.push_str(&index.to_string());
+        text.push(' ');
+        if bytes.is_empty() {
+            text.push_str(EMPTY);
+        }
+        for byte in bytes {
+            text.push_str(&format!("{byte:02x}"));
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// The encodings a golden file holds, in order, or why it is not one: a
+/// header other than [`GOLDEN_HEADER`], or a line that is not the next
+/// index and its bytes in hex.
+fn read_golden(text: &str) -> Result<Vec<Vec<u8>>, String> {
+    let mut lines = text.lines();
+    if lines.next() != Some(GOLDEN_HEADER) {
+        return Err("its first line is not the header".to_owned());
+    }
+    let mut encodings = Vec::new();
+    for (index, line) in lines.enumerate() {
+        let bad = || format!("line {} is not `{index} <hex>`", index + 2);
+        let (at, hex) = line.split_once(' ').ok_or_else(bad)?;
+        if at != index.to_string() {
+            return Err(bad());
+        }
+        if hex == EMPTY {
+            encodings.push(Vec::new());
+            continue;
+        }
+        if hex.is_empty() || hex.len() % 2 != 0 {
+            return Err(bad());
+        }
+        let bytes: Option<Vec<u8>> = (0..hex.len())
+            .step_by(2)
+            .map(|at| {
+                let pair = hex.get(at..at + 2)?;
+                pair.bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                    .then(|| u8::from_str_radix(pair, 16).ok())?
+            })
+            .collect();
+        encodings.push(bytes.ok_or_else(bad)?);
+    }
+    Ok(encodings)
+}
+
+/// Each index at which `was` and `now` differ, with each side's bytes.
+fn golden_differences(was: &[Vec<u8>], now: &[Vec<u8>]) -> Vec<GoldenDifference> {
+    (0..was.len().max(now.len()))
+        .filter_map(|index| {
+            let (old, new) = (was.get(index), now.get(index));
+            (old != new).then(|| (index, old.cloned(), new.cloned()))
+        })
+        .collect()
+}
 
 #[cfg(test)]
 mod tests {

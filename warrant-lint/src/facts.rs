@@ -9,7 +9,8 @@
 //! `.rmeta`, so cargo's fingerprint for the unit is the facts'. Not for a
 //! build script, which has no snapshot either. A test harness build (an
 //! integration test, or a crate built with its tests) gets a file of kind
-//! `test` holding only its `tested` records (v14, M4b, [`write_tested`]).
+//! `test` holding only its `tested` and `golden` records (v14, M4b; v17,
+//! M4c; [`write_tested`]).
 //!
 //! A unit that fails its checks emits no `compiler-artifact` message, which
 //! is how `cargo-warrant` finds every other unit's facts. So when
@@ -179,15 +180,20 @@ pub fn write(
     write_file(tcx, &facts);
 }
 
-/// Writes the facts of a test harness build (v14, M4b): its `tested`
-/// records (see [`crate::tested`]), and nothing else.
-pub fn write_tested(cx: &LateContext<'_>, tested: Vec<warrant_core::facts::Tested>) {
+/// Writes the facts of a test harness build (v14, M4b): its `tested` and
+/// `golden` (v17, M4c) records (see [`crate::tested`]), and nothing else.
+pub fn write_tested(
+    cx: &LateContext<'_>,
+    tested: Vec<warrant_core::facts::Tested>,
+    golden: Vec<warrant_core::facts::Golden>,
+) {
     let tcx = cx.tcx;
     let facts = Facts {
         lint_version: env!("CARGO_PKG_VERSION").to_owned(),
         crate_name: tcx.crate_name(LOCAL_CRATE).to_string(),
         kind: "test".to_owned(),
         tested,
+        golden,
         ..Facts::default()
     };
     write_file(tcx, &facts);

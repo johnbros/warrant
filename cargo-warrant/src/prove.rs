@@ -1502,6 +1502,7 @@ fx (lib): 10 verified (2 under their `requires`), 1 trusted, 5 failed, 4 not rec
             flux: true,
             flux_ignore: false,
             depends_on: on.iter().map(|id| format!("{id}-id")).collect(),
+            testing: false,
         };
         // `app` (a library and two binaries) depends on `kern`, which
         // depends on `base`.

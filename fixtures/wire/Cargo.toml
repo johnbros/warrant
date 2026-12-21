@@ -28,6 +28,12 @@
 # log's encoder claims a round trip no test backs. `cargo warrant wire`
 # writes an evidence line for each claim into `warrant/codec.lib.wire`.
 #
+# From M4c, the protocol's and the action log's tests also compare the
+# bytes of chosen values with golden files committed in `codec/golden/`
+# (`codec::tests::golden_log` and `frames::golden_frames`, through
+# `warrant_testing::golden`), and `cargo warrant wire` writes a golden line
+# for each group into `warrant/codec.lib.wire`.
+#
 # The document's format has two version constants, its layout's and its
 # rules', both written in its header: its roots name the second with
 # `also` (#106), and its decoder, which reads any `impl Read`, is named by

@@ -455,6 +455,7 @@ mod tests {
             flux: false,
             flux_ignore: false,
             depends_on: Vec::new(),
+            testing: false,
         };
         let workspace = Workspace {
             members: BTreeMap::from([

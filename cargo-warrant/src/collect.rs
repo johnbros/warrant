@@ -72,6 +72,19 @@ pub struct Collected {
     pub succeeded: bool,
 }
 
+/// The package whose checks the lint links to claims (M4b, M4c).
+const TESTING_PACKAGE: &str = "warrant-testing";
+
+/// Whether a member of the workspace at `root` depends on
+/// `warrant-testing` (M4c): whether a test may link golden bytes to a wire
+/// group, so that the test targets need checking for them.
+pub fn uses_warrant_testing(root: &Path) -> Result<bool, String> {
+    Ok(Workspace::read(root)?
+        .members
+        .values()
+        .any(|member| member.testing))
+}
+
 /// What `cargo metadata` says about the workspace.
 pub(crate) struct Workspace {
     /// Member package ids to members.
@@ -104,6 +117,9 @@ pub(crate) struct Member {
     /// The members it depends on, normally or to build, by package id
     /// (#110): path dependencies on a member's directory.
     pub(crate) depends_on: Vec<String>,
+    /// Whether it depends on `warrant-testing`, of any kind (M4c): only
+    /// then can its tests call `warrant_testing::golden`.
+    pub(crate) testing: bool,
 }
 
 /// What the arguments given for `cargo dylint` say about which packages to
@@ -543,8 +559,10 @@ impl Workspace {
                 flux_ignore: package["metadata"]["flux"]["ignore"]["default"].as_bool()
                     == Some(true),
                 depends_on: Vec::new(),
+                testing: false,
             };
             for dependency in package["dependencies"].as_array().into_iter().flatten() {
+                member.testing |= dependency["name"].as_str() == Some(TESTING_PACKAGE);
                 if dependency["kind"].as_str() == Some("dev") {
                     continue;
                 }
@@ -1262,6 +1280,7 @@ mod tests {
             flux: false,
             flux_ignore: false,
             depends_on: Vec::new(),
+            testing: false,
         };
         let workspace = Workspace {
             members: BTreeMap::from([

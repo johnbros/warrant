@@ -467,10 +467,12 @@ declare_lint! {
     ///
     /// In a test harness build (`cargo check --tests`, which `cargo
     /// warrant check` and `wire` run when the workspace makes a
-    /// `roundtrip(...)` or `canonical(...)` claim, M4b), reports at each
-    /// call to `warrant_testing::roundtrip` or `warrant_testing::canonical`
-    /// in a test which encoder and decoder it is evidence for, or, when
-    /// none, what its encode and decode arguments reach.
+    /// `roundtrip(...)` or `canonical(...)` claim, M4b, or may check golden
+    /// bytes, M4c), reports at each call to `warrant_testing::roundtrip` or
+    /// `warrant_testing::canonical` in a test which encoder and decoder it
+    /// is evidence for, and at each call to `warrant_testing::golden` which
+    /// wire groups' roots it is evidence for, or, when none, what its
+    /// arguments reach.
     ///
     /// ### Why is this bad?
     ///
@@ -752,13 +754,14 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         self.flush(cx, None);
         self.check_default_keys(cx);
         // A test harness build writes only the evidence for codec claims
-        // (M4b): no snapshot, and none of the other records, which are the
-        // crate's own build's.
+        // (M4b) and golden bytes (M4c): no snapshot, and none of the other
+        // records, which are the crate's own build's.
         if cx.tcx.sess.opts.test {
-            let tested = tested::records(cx, &|def_id| self.in_workspace(cx, def_id), &|def_id| {
-                claims_of(cx, def_id).is_some()
-            });
-            facts::write_tested(cx, tested);
+            let (tested, golden) =
+                tested::records(cx, &|def_id| self.in_workspace(cx, def_id), &|def_id| {
+                    claims_of(cx, def_id).is_some()
+                });
+            facts::write_tested(cx, tested, golden);
             return;
         }
         let wire::Roots {
@@ -9846,10 +9849,11 @@ mod tests {
     }
 
     /// Fixtures built as test harnesses (`--test`): the evidence for codec
-    /// claims in tests (M4b), seen through `warrant_tested`.
+    /// claims in tests (M4b) and golden bytes for wire groups (M4c), seen
+    /// through `warrant_tested`.
     #[test]
     fn ui_tests() {
-        for example in ["tested_evidence", "tested_one_side"] {
+        for example in ["tested_evidence", "tested_one_side", "tested_golden"] {
             Test::example(NAME, example).rustc_flags(["--test"]).run();
         }
     }

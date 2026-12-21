@@ -688,12 +688,23 @@ fn run(command: &Diff) -> Result<Exit, String> {
         None => None,
     };
     let (head_dir, head_files) = head.snapshot_files(&root, command.dir.as_deref())?;
-    let mut report = warrant_core::diff::diff_with_settings(
+    // The golden files the wire files name (M4c), at both sides.
+    let mut golden = warrant_core::diff::GoldenBytes::default();
+    let paths: std::collections::BTreeSet<String> = warrant_core::diff::golden_paths(&base_files)
+        .into_iter()
+        .chain(warrant_core::diff::golden_paths(&head_files))
+        .collect();
+    for path in paths {
+        golden.base.insert(path.clone(), base.file(&root, &path)?);
+        golden.head.insert(path.clone(), head.file(&root, &path)?);
+    }
+    let mut report = warrant_core::diff::diff_with_golden(
         base_files,
         head_files.clone(),
         &base_settings,
         &head_settings,
         &builtin()?,
+        &golden,
     )
     .map_err(|error| named(error, &head_dir))?;
     if let Some(collected) = graph {
@@ -834,9 +845,19 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
                 &after,
                 &unchecked,
             ));
-            // The evidence of the codec claims (M4b), from the test pass,
-            // when a claim or a wire file asks for it.
-            let evidence = match evidence_pass(&root, dylint, &collected, &wire_before)? {
+            // The wire groups (M4a), when there are wire files or a claim
+            // asks for one.
+            let wired =
+                !wire_before.is_empty() || collected.units.iter().any(|unit| !unit.wire.is_empty());
+            let groups = if wired {
+                wire_groups(&root, &collected.units)
+            } else {
+                Vec::new()
+            };
+            // The evidence of the codec claims (M4b) and the golden bytes
+            // (M4c), from the test pass, when a claim or a wire file asks
+            // for it.
+            let evidence = match evidence_pass(&root, dylint, &collected, &wire_before, &groups)? {
                 Evidence::None => None,
                 Evidence::Gathered(evidence) => Some(evidence),
                 Evidence::NotCompared(note) => {
@@ -859,17 +880,13 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
             // The wire files (M4a), when there are any or a claim asks for
             // one. A group naming a crate the run did not check is not
             // compared.
-            if !wire_before.is_empty()
-                || evidence.is_some()
-                || collected.units.iter().any(|unit| !unit.wire.is_empty())
-            {
+            if wired || evidence.is_some() {
                 let left_out: Vec<&String> = collected
                     .unchecked_targets
                     .iter()
                     .chain(&collected.unselected_targets)
                     .map(|(name, _)| name)
                     .collect();
-                let groups = wire_groups(&root, &collected.units);
                 found.extend(warrant_core::wire::check(
                     &groups,
                     evidence.as_ref(),
@@ -929,25 +946,45 @@ const TEST_PASS_FAILED: &str = "`cargo dylint` reported errors in the test targe
 
 /// Why the test pass ran, under [`TEST_PASS_FAILED`].
 const TEST_PASS_NOTE: &str = "the test targets are checked for the evidence of the \
-    `roundtrip(...)` and `canonical(...)` claims, which is not compared until they pass";
+    `roundtrip(...)` and `canonical(...)` claims and for golden bytes, which is not compared \
+    until they pass";
 
-/// The evidence of the workspace's codec claims (M4b): when the first run's
-/// units make a `roundtrip(...)` or `canonical(...)` claim, or a wire file
-/// read before the run has an evidence line, the test targets are checked
-/// (`--tests`, [`collect::collect_tests`]) and their `tested` records
-/// joined with the claims. Only after a first run that passed and checked
-/// every target: a claim of any crate may be tested from any other.
+/// Whether the test targets need checking for evidence (M4b, M4c): the
+/// first run's units make a `roundtrip(...)` or `canonical(...)` claim, a
+/// wire file read before the run has an evidence or golden line, or the
+/// units have wire roots and a member depends on `warrant-testing`, so a
+/// test may check golden bytes against them.
+fn wants_test_pass(
+    root: &Path,
+    units: &[warrant_core::facts::Facts],
+    wire_before: &[(String, String)],
+) -> Result<bool, String> {
+    let claimed = units.iter().any(|unit| !unit.codec.is_empty());
+    let recorded = wire_before.iter().any(|(_, text)| {
+        warrant_core::wire::WireFile::parse(text)
+            .is_ok_and(|file| !file.evidence.is_empty() || !file.golden.is_empty())
+    });
+    if claimed || recorded {
+        return Ok(true);
+    }
+    Ok(units.iter().any(|unit| !unit.wire.is_empty()) && collect::uses_warrant_testing(root)?)
+}
+
+/// The evidence of the workspace's codec claims (M4b) and the golden bytes
+/// of its wire groups `groups` (M4c): when [`wants_test_pass`] says so, the
+/// test targets are checked (`--tests`, [`collect::collect_tests`]), their
+/// `tested` records joined with the claims and their `golden` records with
+/// the groups' roots, each golden file read from the working tree for its
+/// count of values. Only after a first run that passed and checked every
+/// target: a claim of any crate may be tested from any other.
 fn evidence_pass(
     root: &Path,
     dylint: &[String],
     collected: &collect::Collected,
     wire_before: &[(String, String)],
+    groups: &[warrant_core::wire::Group],
 ) -> Result<Evidence, String> {
-    let claimed = collected.units.iter().any(|unit| !unit.codec.is_empty());
-    let recorded = wire_before.iter().any(|(_, text)| {
-        warrant_core::wire::WireFile::parse(text).is_ok_and(|file| !file.evidence.is_empty())
-    });
-    if !claimed && !recorded {
+    if !wants_test_pass(root, &collected.units, wire_before)? {
         return Ok(Evidence::None);
     }
     if collected.errors > 0 || !collected.succeeded {
@@ -972,10 +1009,10 @@ fn evidence_pass(
         }
         return Ok(Evidence::Failed(errors));
     }
-    Ok(Evidence::Gathered(warrant_core::wire::evidence(
-        &collected.units,
-        &tests.units,
-    )))
+    let mut evidence = warrant_core::wire::evidence(&collected.units, &tests.units);
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).ok();
+    evidence.golden = warrant_core::wire::golden(groups, &collected.units, &tests.units, &read);
+    Ok(Evidence::Gathered(evidence))
 }
 
 /// The wire groups of a run's units (M4a), with the workspace's crates and
@@ -1030,7 +1067,8 @@ fn wire(keep: &[String], dylint: &[String]) -> Result<(String, bool), String> {
             left_out.join(", ")
         ));
     }
-    let evidence = match evidence_pass(&root, dylint, &collected, &existing)? {
+    let groups = wire_groups(&root, &collected.units);
+    let evidence = match evidence_pass(&root, dylint, &collected, &existing, &groups)? {
         Evidence::None => warrant_core::wire::Evidences::new(),
         Evidence::Gathered(evidence) => evidence,
         // Refused above already: a run that failed, or left a target out.
@@ -1045,7 +1083,6 @@ fn wire(keep: &[String], dylint: &[String]) -> Result<(String, bool), String> {
             ));
         }
     };
-    let groups = wire_groups(&root, &collected.units);
     let written = warrant_core::wire::write(&groups, &evidence, &existing, &dir, keep)?;
     let dir_path = root.join(&dir);
     for (name, text) in &written.files {
@@ -1083,12 +1120,10 @@ fn facts(dylint: &[String]) -> Result<String, String> {
         text.push_str(&format!("note: {NOT_SELECTED}{name} ({kind})\n"));
     }
     let packages = collect::packages(&root);
-    // The test units (M4b), when a codec claim asks for them.
+    // The test units (M4b), when a codec claim or a wire root asks for
+    // them (M4c).
     let mut units = collected.units;
-    if units.iter().any(|unit| !unit.codec.is_empty())
-        && collected.errors == 0
-        && collected.succeeded
-    {
+    if collected.errors == 0 && collected.succeeded && wants_test_pass(&root, &units, &[])? {
         let tests = collect::collect_tests(&root, dylint)?;
         for error in &tests.errors {
             text.push_str(&format!("warning: the test pass: {error}"));
@@ -1240,6 +1275,32 @@ impl Side {
         };
         files.sort();
         Ok((dir.to_owned(), files))
+    }
+
+    /// The file at `path` from the workspace root as this side holds it,
+    /// `None` if it holds none there (M4c: a golden file a wire file
+    /// names).
+    fn file(&self, root: &Path, path: &str) -> Result<Option<Vec<u8>>, String> {
+        match self {
+            Side::Revision { commit, .. } => match object(root, commit, path)? {
+                Some(blob) if git(root, &["cat-file", "-t", &blob])?.trim_ascii() == b"blob" => {
+                    Ok(Some(git(root, &["cat-file", "blob", &blob])?))
+                }
+                _ => Ok(None),
+            },
+            Side::WorkingTree => match std::fs::read(root.join(path)) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::IsADirectory
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Err(error) => Err(format!("could not read `{path}`: {error}")),
+            },
+        }
     }
 
     /// The snapshot directory this side's `dylint.toml` names.

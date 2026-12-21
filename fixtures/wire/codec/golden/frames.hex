@@ -1,0 +1,4 @@
+# warrant golden v1: one line per value, `<index> <hex>`. Written by warrant-testing; review a change before committing it.
+0 f00000000000000000
+1 ffffffffff01000000
+2 f704030201ffffffff

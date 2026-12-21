@@ -52,8 +52,10 @@
 //! their evidence lines (M4b), one per `roundtrip(...)` or
 //! `canonical(...)` claim, each *tested* (a test runs Warrant's check over
 //! both functions; listed after the conditional sections) or *asserted*
-//! (none does). Between them, the levels go proven, conditional, tested,
-//! asserted, silenced.
+//! (none does). A kept block is *tested* rather than *asserted* when its
+//! file has a golden line for it that counts values (M4c): a test compares
+//! the encodings of chosen values with committed bytes. Between them, the
+//! levels go proven, conditional, tested, asserted, silenced.
 //!
 //! Nothing is built: the items and their warrants follow from the lines'
 //! claims and marks alone. The text depends only on the files and the
@@ -65,7 +67,7 @@ use std::fmt;
 use crate::diff::markdown::{code, text};
 use crate::diff::{Builtin, Settings, beyond, without_generic_args};
 use crate::proofs::{PROOFS_EXTENSION, ProofsFile, ProofsHeader, Verdict, Verifier};
-use crate::wire::{Block, Evidence, Level as WireLevel, WIRE_EXTENSION, WireFile};
+use crate::wire::{Block, Evidence, GoldenEvidence, Level as WireLevel, WIRE_EXTENSION, WireFile};
 use crate::{
     Claims, ImplicitPanics, PanicKind, PointerWidths, Property, ReadError, SnapshotFile,
     SnapshotLine,
@@ -374,8 +376,9 @@ pub struct Report {
     /// The functions proofs files mark `trusted`: `(crate heading, path)`.
     trusted: Vec<(String, String)>,
     /// The wire files' blocks (M4a), each with its file's crate heading,
-    /// by file, then constant.
-    wire: Vec<(String, Block)>,
+    /// its level ([`WireFile::level`]) and its file's golden lines for it
+    /// (M4c), by file, then constant.
+    wire: Vec<(String, Block, WireLevel, Vec<GoldenEvidence>)>,
     /// How many wire files there are.
     wire_files: usize,
     /// The wire files' evidence lines (M4b), one per codec claim, each with
@@ -446,14 +449,17 @@ pub fn risk(
                     let heading = format!("{} ({})", read.crate_name, read.kind);
                     codec.extend(
                         read.evidence
-                            .into_iter()
-                            .map(|line| (heading.clone(), line)),
+                            .iter()
+                            .map(|line| (heading.clone(), line.clone())),
                     );
-                    wire.extend(
-                        read.blocks
+                    wire.extend(read.blocks.iter().map(|block| {
+                        let golden = read
+                            .golden_of(&block.constant)
                             .into_iter()
-                            .map(|block| (heading.clone(), block)),
-                    );
+                            .cloned()
+                            .collect();
+                        (heading.clone(), block.clone(), read.level(block), golden)
+                    }));
                 }
                 Err(error) => {
                     return Err(RiskError {
@@ -804,12 +810,13 @@ impl Report {
         let count = |level: WireLevel| {
             self.wire
                 .iter()
-                .filter(|(_, block)| block.level() == level)
+                .filter(|(_, _, at, _)| *at == level)
                 .count()
         };
         let mut levels = vec![format!("{} proven", count(WireLevel::Proven))];
         for (level, word) in [
             (WireLevel::Conditional, "conditional"),
+            (WireLevel::Tested, "tested (kept, golden bytes)"),
             (WireLevel::Asserted, "asserted (kept)"),
         ] {
             let n = count(level);
@@ -859,31 +866,59 @@ impl Report {
                 conditional.2,
                 self.listed_wire(conditional.0),
             ),
-            (CODEC_TESTED.0, CODEC_TESTED.1, self.listed_codec(true)),
+            (CODEC_TESTED.0, CODEC_TESTED.1, self.listed_tested()),
         ]
         .into_iter()
         .filter(|(.., listed)| !listed.is_empty())
         .collect()
     }
 
+    /// The `tested` section's lines: the kept wire blocks golden bytes
+    /// back (M4c), then the tested codec claims (M4b), grouped by crate
+    /// heading in file order.
+    fn listed_tested(&self) -> Vec<(&str, Vec<WireLine>)> {
+        let mut groups: Vec<(&str, Vec<WireLine>)> = Vec::new();
+        for (heading, lines) in self
+            .listed_wire(WireLevel::Tested)
+            .into_iter()
+            .chain(self.listed_codec(true))
+        {
+            match groups.iter_mut().find(|(known, _)| *known == heading) {
+                Some((_, list)) => list.extend(lines),
+                None => groups.push((heading, lines)),
+            }
+        }
+        groups
+    }
+
     /// The wire blocks at `level`, grouped by crate heading, each as its
     /// line and the lines under it: for a kept block, the fingerprint it
-    /// was kept from; for one with open ends, each open end.
+    /// was kept from, and, when tested, its golden lines (M4c); for one
+    /// with open ends, each open end.
     fn listed_wire(&self, level: WireLevel) -> Vec<(&str, Vec<WireLine>)> {
         let mut groups: Vec<(&str, Vec<WireLine>)> = Vec::new();
-        for (heading, block) in self.wire.iter().filter(|(_, b)| b.level() == level) {
+        for (heading, block, _, golden) in self.wire.iter().filter(|(_, _, at, _)| *at == level) {
             let line = format!("{} = {}", block.constant, block.version_text());
-            let details = match level {
-                WireLevel::Asserted => vec![format!(
-                    "kept from fp {}",
-                    block.kept_from.expect("a kept block")
-                )],
-                _ => block
-                    .open
-                    .iter()
-                    .map(|open| format!("open end {open}"))
+            let details =
+                match level {
+                    WireLevel::Asserted => vec![format!(
+                        "kept from fp {}",
+                        block.kept_from.expect("a kept block")
+                    )],
+                    WireLevel::Tested => std::iter::once(format!(
+                        "kept from fp {}",
+                        block.kept_from.expect("a kept block")
+                    ))
+                    .chain(golden.iter().map(|golden| {
+                        format!("golden bytes `{}`: {}", golden.path, golden.state())
+                    }))
                     .collect(),
-            };
+                    _ => block
+                        .open
+                        .iter()
+                        .map(|open| format!("open end {open}"))
+                        .collect(),
+                };
             match groups.last_mut() {
                 Some((last, list)) if *last == heading => list.push((line, details)),
                 _ => groups.push((heading, vec![(line, details)])),
@@ -1225,10 +1260,14 @@ const CODEC_ASSERTED: (&str, &str) = (
     "a `roundtrip(...)` or `canonical(...)` claim no test runs Warrant's check over",
 );
 
-/// The section of the codec claims a test backs (M4b), after the
-/// conditional ones: title, meaning. Whether the tests pass is `cargo
-/// test`'s answer.
-const CODEC_TESTED: (&str, &str) = ("tested", "a test runs Warrant's check over both functions");
+/// The section of the codec claims a test backs (M4b), and of the kept
+/// wire groups golden bytes back (M4c), after the conditional ones: title,
+/// meaning. Whether the tests pass is `cargo test`'s answer.
+const CODEC_TESTED: (&str, &str) = (
+    "tested",
+    "a test runs Warrant's check over both functions of a codec claim, or compares a kept wire \
+     group's encodings of chosen values with committed golden bytes",
+);
 
 #[cfg(test)]
 mod tests {
@@ -1754,6 +1793,62 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
         assert_eq!(error.file, "codec.lib.wire");
     }
 
+    /// Golden bytes (M4c): a kept group with a golden line that counts
+    /// values is tested, listed with the codec claims a test backs, with
+    /// the fingerprint it was kept from and its files; one whose golden
+    /// file was missing when `wire` read it stays asserted.
+    #[test]
+    fn golden_bytes() {
+        let header =
+            "# warrant wire v1: crate `codec` (lib). Written by cargo-warrant; do not edit.\n";
+        let fp = "0123456789abcdef";
+        let block = |name: &str| {
+            format!(
+                "version codec::{name} = 3, fp {fp}\n  roots: codec::encode\n  fn codec::encode \
+                 {fp}\n  # kept from fp fedcba9876543210\n"
+            )
+        };
+        let wire = format!(
+            "{header}{}\n{}\n\
+             roundtrip codec::encode -> codec::decode: tested by `frames::t`\n\
+             golden codec::A `codec/golden/a.hex`: 3 values, by `codec::tests::g`, `frames::g`\n\
+             golden codec::B `codec/golden/b.hex`: no file, by `frames::g`\n",
+            block("A"),
+            block("B"),
+        );
+        let files = [
+            file("store.lib", "a = pure\n"),
+            ("codec.lib.wire".to_owned(), wire),
+        ];
+        let report = report(&files, &settings(&[], &[]));
+        let text = report.to_string();
+        let (header, rest) = text.split_once("\n\n").unwrap();
+        assert_eq!(
+            header.lines().last(),
+            Some(
+                "wire: 2 versions in 1 file: 0 proven, 1 tested (kept, golden bytes), 1 asserted \
+                 (kept); 1 codec claim: 1 tested; std is trusted by the pinned toolchain, and each \
+                 dependency by its version"
+            )
+        );
+        let sections = rest.split_once("\nwire, asserted").unwrap().1;
+        assert!(
+            sections
+                .contains("  codec (lib)\n    codec::B = 3\n      kept from fp fedcba9876543210\n"),
+            "{sections}"
+        );
+        assert!(
+            sections.ends_with(
+                "\ntested: a test runs Warrant's check over both functions of a codec claim, or \
+                 compares a kept wire group's encodings of chosen values with committed golden \
+                 bytes\n  codec (lib)\n    codec::A = 3\n      kept from fp fedcba9876543210\n      \
+                 golden bytes `codec/golden/a.hex`: 3 values, by `codec::tests::g`, `frames::g`\n    \
+                 roundtrip codec::encode -> codec::decode\n      by `frames::t`\n"
+            ),
+            "{sections}"
+        );
+    }
+
     /// Codec claims (M4b): counted in the header's wire line, and listed
     /// as asserted when no test backs them, as tested after the
     /// conditional section when one does.
@@ -1796,7 +1891,9 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
              wire, conditional: the encoding changes only with its version, apart from open \
              ends the fingerprint can't see into\n  codec (lib)\n    codec::V = 3\n      \
              open end types::Sink::write: dynamic dispatch\n\n\
-             tested: a test runs Warrant's check over both functions\n  codec (lib)\n    \
+             tested: a test runs Warrant's check over both functions of a codec claim, or \
+             compares a kept wire group's encodings of chosen values with committed golden \
+             bytes\n  codec (lib)\n    \
              roundtrip codec::encode_frame -> codec::decode_frame\n      by `codec::tests::a`\n      \
              by `frames::b`\n  log (lib)\n    roundtrip log::encode -> log::decode\n      by \
              `log::tests::t`\n"

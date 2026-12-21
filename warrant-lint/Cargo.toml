@@ -93,6 +93,10 @@ name = "tested_one_side"
 path = "ui/tested_one_side.rs"
 
 [[example]]
+name = "tested_golden"
+path = "ui/tested_golden.rs"
+
+[[example]]
 name = "traits_pass"
 path = "ui/traits_pass.rs"
 

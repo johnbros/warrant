@@ -91,7 +91,7 @@ use std::fmt;
 
 use crate::fingerprint::Digest;
 use crate::proofs::{PROOFS_EXTENSION, ProofsFile};
-use crate::wire::{Block, Evidence, WIRE_EXTENSION, WireFile};
+use crate::wire::{Block, Evidence, GoldenEvidence, WIRE_EXTENSION, WireFile};
 use crate::{
     Claims, Defaults, Effect, Marks, Property, ReadError, SnapshotFile, SnapshotLine, Table,
 };
@@ -705,12 +705,67 @@ pub fn diff(
 
 /// [`diff`], also comparing each side's `dylint.toml` [`Settings`]; the
 /// project's entries are compared with warrant-lint's `builtin` table.
+/// No golden files are given: a kept wire block is warrant weakened.
 pub fn diff_with_settings(
     base: impl IntoIterator<Item = (String, String)>,
     head: impl IntoIterator<Item = (String, String)>,
     base_settings: &Settings,
     head_settings: &Settings,
     builtin: &Builtin,
+) -> Result<Report, DiffError> {
+    diff_with_golden(
+        base,
+        head,
+        base_settings,
+        head_settings,
+        builtin,
+        &GoldenBytes::default(),
+    )
+}
+
+/// The golden files the wire files of two revisions name (M4c), as each
+/// revision holds them: by path from the workspace root, `None` for a file
+/// it does not hold. A path not given is read as `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GoldenBytes {
+    /// At the base.
+    pub base: BTreeMap<String, Option<Vec<u8>>>,
+    /// At the head.
+    pub head: BTreeMap<String, Option<Vec<u8>>>,
+}
+
+impl GoldenBytes {
+    /// Whether the file at `path` is the same, and there, at both sides.
+    fn unchanged(&self, path: &str) -> bool {
+        match (self.base.get(path), self.head.get(path)) {
+            (Some(Some(base)), Some(Some(head))) => base == head,
+            _ => false,
+        }
+    }
+}
+
+/// The golden files the wire files among `files`, a side's `(file name,
+/// text)`, name (M4c), sorted: what [`diff_with_golden`] needs read at both
+/// sides. A file that does not read names none (`diff` reports it).
+pub fn golden_paths(files: &[(String, String)]) -> BTreeSet<String> {
+    files
+        .iter()
+        .filter(|(name, _)| name.ends_with(&format!(".{WIRE_EXTENSION}")))
+        .filter_map(|(_, text)| WireFile::parse(text).ok())
+        .flat_map(|file| file.golden.into_iter().map(|golden| golden.path))
+        .collect()
+}
+
+/// [`diff_with_settings`], with the golden files the wire files name at
+/// each side (M4c): a kept wire block whose golden files are byte-identical
+/// at both sides, and named at both, is coverage.
+pub fn diff_with_golden(
+    base: impl IntoIterator<Item = (String, String)>,
+    head: impl IntoIterator<Item = (String, String)>,
+    base_settings: &Settings,
+    head_settings: &Settings,
+    builtin: &Builtin,
+    golden: &GoldenBytes,
 ) -> Result<Report, DiffError> {
     let (base, base_proofs, base_wire) = read_all(base, Side::Base)?;
     let (head, head_proofs, head_wire) = read_all(head, Side::Head)?;
@@ -733,7 +788,7 @@ pub fn diff_with_settings(
         }
     }
     // The wire files, after the crate files (M4a).
-    files.extend(wire_files(&base_wire, &head_wire));
+    files.extend(wire_files(&base_wire, &head_wire, golden));
     let mut config: Vec<Entry> = implicit_panics_entry(&base, &head, base_settings, head_settings)
         .into_iter()
         .chain(pointer_widths_entry(
@@ -1271,9 +1326,16 @@ pub(crate) fn read_all(
 ///   claim withdrawn);
 /// - tested -> not tested: warrant weakened; not tested -> tested:
 ///   strengthened; other tests, still tested: coverage.
+///
+/// So are golden lines (M4c), by group and file: added, coverage;
+/// removed, or no longer holding values, warrant weakened; fewer values,
+/// warrant weakened; values where there were none, strengthened; more
+/// values or other tests, coverage. A kept block ([`kept_change`]) is
+/// coverage when its golden files did not change.
 fn wire_files(
     base: &BTreeMap<String, WireFile>,
     head: &BTreeMap<String, WireFile>,
+    golden: &GoldenBytes,
 ) -> Vec<FileReport> {
     let names: BTreeSet<&String> = base.keys().chain(head.keys()).collect();
     let mut reports = Vec::new();
@@ -1288,7 +1350,8 @@ fn wire_files(
         for constant in constants {
             let old = old_file.and_then(|file| file.block(constant));
             let new = new_file.and_then(|file| file.block(constant));
-            if let Some(entry) = wire_entry(constant, old, new) {
+            let kept = || kept_change(constant, old_file, new_file, golden);
+            if let Some(entry) = wire_entry(constant, old, new, &kept) {
                 entries.push(entry);
             }
         }
@@ -1303,6 +1366,21 @@ fn wire_files(
         for subject in subjects {
             if let Some(entry) =
                 evidence_entry(subject, old_lines.get(subject), new_lines.get(subject))
+            {
+                entries.push(entry);
+            }
+        }
+        let golden_lines = |file: Option<&WireFile>| -> BTreeMap<String, GoldenEvidence> {
+            file.into_iter()
+                .flat_map(|file| &file.golden)
+                .map(|line| (line.subject(), line.clone()))
+                .collect()
+        };
+        let (old_golden, new_golden) = (golden_lines(old_file), golden_lines(new_file));
+        let subjects: BTreeSet<&String> = old_golden.keys().chain(new_golden.keys()).collect();
+        for subject in subjects {
+            if let Some(entry) =
+                golden_entry(subject, old_golden.get(subject), new_golden.get(subject))
             {
                 entries.push(entry);
             }
@@ -1338,8 +1416,78 @@ fn side_text((version, also, fp): &WireSide) -> String {
     format!("{version} (also {}), fp {fp}", also.join(", "))
 }
 
+/// What a fingerprint changed and kept under the same version is in a
+/// diff (M4c): coverage when the head's golden lines for the group name
+/// files with values that the base's lines named too, and every golden
+/// file either side names for the group is byte-identical at both;
+/// otherwise warrant weakened, saying why.
+fn kept_change(
+    constant: &str,
+    old_file: Option<&WireFile>,
+    new_file: Option<&WireFile>,
+    golden: &GoldenBytes,
+) -> Change {
+    let lines = |file: Option<&WireFile>| -> Vec<GoldenEvidence> {
+        file.map(|file| file.golden_of(constant).into_iter().cloned().collect())
+            .unwrap_or_default()
+    };
+    let (old_lines, new_lines) = (lines(old_file), lines(new_file));
+    let paths: BTreeSet<&str> = old_lines
+        .iter()
+        .chain(&new_lines)
+        .map(|line| line.path.as_str())
+        .collect();
+    let quoted = |paths: &[&str]| -> String {
+        paths
+            .iter()
+            .map(|path| format!("`{path}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let changed: Vec<&str> = paths
+        .iter()
+        .copied()
+        .filter(|path| !golden.unchanged(path))
+        .collect();
+    let kept = "kept: a person says the bytes did not change";
+    if !changed.is_empty() {
+        return Change::new(
+            Some(Class::Weakened),
+            format!("{kept}, and golden bytes changed: {}", quoted(&changed)),
+        );
+    }
+    let covered: Vec<&str> = new_lines
+        .iter()
+        .filter(|line| line.values.backs() && old_lines.iter().any(|old| old.path == line.path))
+        .map(|line| line.path.as_str())
+        .collect();
+    if !covered.is_empty() {
+        return Change::new(
+            Some(Class::Coverage),
+            format!("kept; golden bytes unchanged: {}", quoted(&covered)),
+        );
+    }
+    if new_lines.iter().any(|line| line.values.backs()) {
+        return Change::new(
+            Some(Class::Weakened),
+            format!(
+                "{kept}; its golden bytes were first recorded in this change, so they say \
+                 nothing of the bytes before it"
+            ),
+        );
+    }
+    Change::new(Some(Class::Weakened), kept.to_owned())
+}
+
 /// The entry for one constant's block, `None` if it did not change.
-fn wire_entry(constant: &str, old: Option<&Block>, new: Option<&Block>) -> Option<Entry> {
+/// `kept` says what a fingerprint changed and kept under the same version
+/// is ([`kept_change`]).
+fn wire_entry(
+    constant: &str,
+    old: Option<&Block>,
+    new: Option<&Block>,
+    kept: &dyn Fn() -> Change,
+) -> Option<Entry> {
     let pair = |block: &Block| (block.version.clone(), block.also.clone(), block.fingerprint);
     let mut changes = Vec::new();
     match (old, new) {
@@ -1419,11 +1567,12 @@ fn wire_entry(constant: &str, old: Option<&Block>, new: Option<&Block>) -> Optio
             }
             if versioning.lowered.is_empty() && !versioning.bumped() && !same_fp {
                 if new.kept_from.is_some() {
+                    let kept = kept();
                     changes.push(Change::new(
-                        Some(Class::Weakened),
+                        kept.class,
                         format!(
-                            "fingerprint changed under version {}, kept: a person says the bytes did not change",
-                            new.version
+                            "fingerprint changed under version {}, {}",
+                            new.version, kept.text
                         ),
                     ))
                 } else {
@@ -1504,6 +1653,62 @@ fn evidence_entry(subject: &str, old: Option<&Evidence>, new: Option<&Evidence>)
             subject: subject.to_owned(),
             old: old.map(Evidence::state),
             new: new.map(Evidence::state),
+        },
+        changes: vec![Change::new(Some(class), change)],
+        consumers: None,
+    })
+}
+
+/// The entry for one golden line (M4c), `None` if it did not change.
+fn golden_entry(
+    subject: &str,
+    old: Option<&GoldenEvidence>,
+    new: Option<&GoldenEvidence>,
+) -> Option<Entry> {
+    use crate::wire::GoldenValues::Count;
+    let (class, change) = match (old, new) {
+        (None, None) => return None,
+        (None, Some(new)) => (
+            Class::Coverage,
+            format!("golden bytes recorded for the group, {}", new.state()),
+        ),
+        (Some(_), None) => (
+            Class::Weakened,
+            "no test checks these golden bytes against the group any more".to_owned(),
+        ),
+        (Some(old), Some(new)) if old == new => return None,
+        (Some(old), Some(new)) => match (old.values.backs(), new.values.backs()) {
+            (true, false) => (
+                Class::Weakened,
+                format!(
+                    "the golden file holds no values a test checks now ({})",
+                    new.values
+                ),
+            ),
+            (false, true) => (
+                Class::Strengthened,
+                "the golden file holds values a test checks now".to_owned(),
+            ),
+            _ => match (old.values, new.values) {
+                (Count(was), Count(is)) if is < was => (
+                    Class::Weakened,
+                    format!("fewer golden values: {was} -> {is}"),
+                ),
+                (Count(was), Count(is)) if is > was => (
+                    Class::Coverage,
+                    format!("more golden values: {was} -> {is}"),
+                ),
+                _ => (Class::Coverage, "other tests check them".to_owned()),
+            },
+        },
+    };
+    Some(Entry {
+        class,
+        key: (WIRE_EVIDENCE, subject.to_owned()),
+        what: What::Evidence {
+            subject: subject.to_owned(),
+            old: old.map(GoldenEvidence::state),
+            new: new.map(GoldenEvidence::state),
         },
         changes: vec![Change::new(Some(class), change)],
         consumers: None,
@@ -2454,6 +2659,109 @@ store (lib)
                  edit.\n{blocks}"
             ),
         )
+    }
+
+    /// Golden bytes (M4c): a kept change is coverage when the group's
+    /// golden files, named at both sides, are byte-identical; weakened
+    /// when one changed, when the golden line is new in the same diff, and
+    /// when there is none. Golden lines added, removed and changed are
+    /// classed on their own.
+    #[test]
+    fn golden_bytes_for_kept_blocks() {
+        let (a, b) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb");
+        let block = |constant: &str, fp: &str, kept: bool| {
+            format!(
+                "version codec::{constant} = 7, fp {fp}\n  roots: codec::encode\n  \
+                 fn codec::encode 1111111111111111\n{}\n",
+                if kept {
+                    "  # kept from fp aaaaaaaaaaaaaaaa\n"
+                } else {
+                    ""
+                }
+            )
+        };
+        let line = |constant: &str, path: &str, values: &str| {
+            format!("golden codec::{constant} `{path}`: {values}, by `frames::g`\n")
+        };
+        let blocks = |fp: &str, kept: bool| {
+            ["CHANGED", "COVERED", "FRESH", "NONE"]
+                .map(|constant| block(constant, fp, kept))
+                .concat()
+        };
+        let base = wire(&format!(
+            "{}{}{}{}{}{}{}",
+            blocks(a, false),
+            line("CHANGED", "c.hex", "2 values"),
+            line("COVERED", "a.hex", "3 values"),
+            line("COVERED", "b.hex", "1 value"),
+            line("GONE", "g.hex", "1 value"),
+            line("LESS", "l.hex", "3 values"),
+            line("MORE", "m.hex", "3 values"),
+        ));
+        let head = wire(&format!(
+            "{}{}{}{}{}{}{}",
+            blocks(b, true),
+            line("CHANGED", "c.hex", "2 values"),
+            line("COVERED", "a.hex", "3 values"),
+            line("COVERED", "b.hex", "1 value"),
+            line("FRESH", "f.hex", "1 value"),
+            line("LESS", "l.hex", "2 values"),
+            line("MORE", "m.hex", "no file"),
+        ));
+        let bytes = |text: &str| Some(Some(text.as_bytes().to_vec()));
+        let mut golden = GoldenBytes::default();
+        for (path, base, head) in [
+            ("a.hex", "a", "a"),
+            ("b.hex", "b", "b"),
+            ("c.hex", "c", "c changed"),
+            ("f.hex", "f", "f"),
+        ] {
+            golden.base.insert(path.to_owned(), bytes(base).unwrap());
+            golden.head.insert(path.to_owned(), bytes(head).unwrap());
+        }
+        assert_eq!(
+            golden_paths(std::slice::from_ref(&head)),
+            ["a.hex", "b.hex", "c.hex", "f.hex", "l.hex", "m.hex"]
+                .map(str::to_owned)
+                .into_iter()
+                .collect()
+        );
+        let golden_report = diff_with_golden(
+            [base.clone()],
+            [head.clone()],
+            &Settings::default(),
+            &Settings::default(),
+            &Builtin::default(),
+            &golden,
+        )
+        .unwrap();
+        assert_eq!(
+            golden_report.to_string(),
+            "\
+wire codec.lib.wire
+  warrant weakened:
+    version codec::CHANGED = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      fingerprint changed under version 7, kept: a person says the bytes did not change, and golden bytes changed: `c.hex`
+    version codec::FRESH = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      fingerprint changed under version 7, kept: a person says the bytes did not change; its golden bytes were first recorded in this change, so they say nothing of the bytes before it
+    version codec::NONE = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      fingerprint changed under version 7, kept: a person says the bytes did not change
+    removed: golden codec::GONE `g.hex`: 1 value, by `frames::g`
+      no test checks these golden bytes against the group any more
+    golden codec::LESS `l.hex`: 3 values, by `frames::g` -> 2 values, by `frames::g`
+      fewer golden values: 3 -> 2
+    golden codec::MORE `m.hex`: 3 values, by `frames::g` -> no file, by `frames::g`
+      the golden file holds no values a test checks now (no file)
+  coverage:
+    version codec::COVERED = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      fingerprint changed under version 7, kept; golden bytes unchanged: `a.hex`, `b.hex`
+    added: golden codec::FRESH `f.hex`: 1 value, by `frames::g`
+      golden bytes recorded for the group, 1 value, by `frames::g`
+"
+        );
+        // Without the golden files' bytes, no kept change is covered.
+        let report = report(&[base], &[head]);
+        assert_eq!(report.count(Class::Weakened), 7);
     }
 
     /// Each class of a wire block's change (M4a), under the file's heading

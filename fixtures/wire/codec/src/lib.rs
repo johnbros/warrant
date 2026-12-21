@@ -6,7 +6,10 @@
 //! check (M4b); the action log's claims a round trip no test checks. The
 //! document's header carries a second version, its rules', named with
 //! `also` (#106), and its decoder reads from any `impl Read`, named by a
-//! plain path in the encoder's round-trip claim (#107).
+//! plain path in the encoder's round-trip claim (#107). The protocol's and
+//! the action log's bytes for chosen values are committed as golden bytes,
+//! `golden/frames.hex` and `golden/log.hex`, which the tests here and in
+//! `tests/frames.rs` compare them with (M4c).
 
 use std::collections::BTreeMap;
 
@@ -168,7 +171,7 @@ pub fn read_doc(r: &mut impl std::io::Read) -> std::io::Result<Doc> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use warrant_testing::roundtrip;
+    use warrant_testing::{golden, roundtrip};
 
     /// A hand-written list: the round trip of each frame.
     #[test]
@@ -202,5 +205,18 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    /// The action log's bytes for chosen entries, compared with the
+    /// committed `golden/log.hex` (M4c).
+    #[test]
+    fn golden_log() {
+        let entries = [(0, 0), (1, 7), (u32::MAX, 255)];
+        golden("golden/log.hex", entries, |(tick, action)| {
+            let mut out = Vec::new();
+            encode_log(Entry { tick, action }, &mut out).unwrap();
+            out
+        })
+        .unwrap();
     }
 }

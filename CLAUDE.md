@@ -11,7 +11,8 @@ Current scope is **Milestone 4**, as designed in `docs/DESIGN.md`'s
 (`#[warrant(wire(version = CONST))]`, a fingerprint per version group,
 `cargo warrant wire`), then round-trip and canonical-form claims backed by
 tests, built in the slices M4a, M4b and M4c listed there. M4a, the
-version-bump check, and M4b, round trip and canonical form, are built.
+version-bump check, M4b, round trip and canonical form, and M4c, golden
+bytes for kept fingerprints, are built.
 Milestone 1
 (effects declared with `#[warrant(...)]`, checked by the Dylint lint, proven
 by fixtures), Milestone 2 (`cargo warrant diff`, `--consumers` and `check`)
@@ -25,7 +26,8 @@ Don't start later milestones without being asked.
   only place the vocabulary is defined. `warrant-core/src/fingerprint.rs` is
   the fingerprint (M3c-1): SHA-256, the lexer, the item digest and the
   closure over the facts' `item`, `uses` and `end` records, which
-  `warrant-lint/src/fingerprint.rs` writes.
+  `warrant-lint/src/fingerprint.rs` writes. `warrant-core/src/golden.rs`
+  reads golden files (M4c), the format `warrant-testing` writes.
 - `warrant-macros/`: the `#[warrant(...)]` attribute. Must build on stable.
   A `wire(version = PATH)` claim (M4a) writes no marker; it inserts a
   `__WARRANT_WIRE` constant naming `PATH` at the top of the body, which the
@@ -36,8 +38,11 @@ Don't start later milestones without being asked.
   of a `wire(...)` claim (#106) inserts `__WARRANT_WIRE_ALSO`.
 - `warrant-testing/`: the round-trip and canonical-form checks
   (`roundtrip`, `canonical`, `mutations`, M4b) whose calls in tests the
-  lint links to codec claims. Stable, no dependencies, a member of the root
-  workspace; `tests/faults.rs` runs them on codecs with known faults.
+  lint links to codec claims, and `golden` (M4c), which compares encodings
+  with a committed hex file and rewrites it on a difference, linked to wire
+  groups. Stable, no dependencies, a member of the root workspace;
+  `tests/faults.rs` runs the checks on codecs with known faults,
+  `tests/golden.rs` runs `golden`.
 - `cargo-warrant/`: the CLI. `cargo warrant diff` (M2a) compares committed
   snapshots between two revisions; `--consumers` (M2b) runs `cargo dylint`
   and joins the facts files the lint writes beside each unit's output in
@@ -77,7 +82,14 @@ Don't start later milestones without being asked.
   passed and checked every target (`collect::collect_tests`,
   `main.rs`'s `evidence_pass`), and join the test units' `tested` records
   with the `codec` records into the wire files' evidence lines
-  (`warrant_core::wire::evidence`). The lint and `check` honour a proofs file
+  (`warrant_core::wire::evidence`). Golden lines (M4c) join the test
+  units' `golden` records with the groups' roots
+  (`warrant_core::wire::golden`), counting each golden file's values; the
+  test pass also runs for them, and when a unit has a wire root and a
+  member depends on `warrant-testing`. `diff` reads both revisions' golden
+  files from git (`warrant_core::diff::GoldenBytes`), and a kept group
+  whose golden files did not change is coverage; `risk` lists a kept group
+  with golden bytes as tested. The lint and `check` honour a proofs file
   only if its header matches the pin, `prove`'s settings and the widths
   (#102).
   `WARRANT_PROVE_REPLAY=<dir>` reads a recording of Flux's output instead of
@@ -97,7 +109,9 @@ Don't start later milestones without being asked.
   test unit (a `--test` build) only `tested` records: the
   `warrant_testing` checks whose arguments reach an encoder and its
   decoder (`src/tested.rs`), reported under `warrant_tested`, allowed by
-  default.
+  default, and `golden` records: the `warrant_testing::golden` calls whose
+  encode argument reaches a wire root, with the file's path from the
+  workspace root (M4c).
 - `warrant-lint/ui/`: UI fixtures, each an example target in
   `warrant-lint/Cargo.toml` and listed in the tests at the bottom of
   `warrant-lint/src/lib.rs`. `pass.rs` and the `*_pass.rs` files must produce
@@ -133,7 +147,8 @@ Don't start later milestones without being asked.
   committed), `wire(version = PATH)` claims and `warrant_wire`
   (`wire_*`, M4a), codec claims (`codec_*`, M4b), and the evidence for
   them in test harnesses (`tested_*`, built with `--test`, listed in
-  `ui_tests` at the bottom of `src/lib.rs`).
+  `ui_tests` at the bottom of `src/lib.rs`; golden bytes in
+  `tested_golden`, M4c).
 - `fixtures/shop/`: a two-crate workspace (plus `labels`, a proc-macro crate
   `app` uses, and `sim`, a crate covered by a default claim and called from
   `app`) that `warrant-lint/tests/shop.rs`
@@ -166,6 +181,8 @@ Don't start later milestones without being asked.
   dependency outside the workspace) for the version-bump check (M4a),
   with codec claims on `encode_frame` and `encode_log` and their tests
   (a unit test over a list, `codec/tests/frames.rs` with proptest, M4b),
+  golden tests for the protocol's and the action log's groups, whose files
+  are committed in `codec/golden/` (M4c),
   a document format under two constants (`wire(version = DOC_FORMAT, also
   = DOC_RULES)`, its decoder generic through `impl Read`) and `relay`'s
   bundle, an envelope naming `codec::DOC_FORMAT` with `also`, whose group
@@ -176,8 +193,13 @@ Don't start later milestones without being asked.
   diff` and commit them), then `check`, `wire`, `wire --keep`, `diff` and
   `risk` on a temporary copy in a git repository; in `evidence_on_a_copy`,
   the evidence lines as tests stop covering a claim, a test target breaks
-  and the claims are removed; and in `also_on_a_copy`, the `also`
-  constants raised, lowered and removed, and an inner bump.
+  and the claims are removed; in `golden_on_a_copy`, kept fingerprints
+  with and without golden bytes (it runs the fixture's golden tests with
+  `cargo test`); and in `also_on_a_copy`, the `also` constants raised,
+  lowered and removed, and an inner bump. `wire_files` also runs the
+  fixture's tests, which must leave `codec/golden/` as committed (on a
+  difference the new files are copied into the fixture, to review and
+  commit).
 - `fixtures/fx/`: a one-package workspace of fixed-point kernels that Flux
   checks (`[package.metadata.flux] enabled = true`, `flux::` attributes
   behind `cfg(flux)`), a lib and a bin (`src/main.rs`) calling verified,

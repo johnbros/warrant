@@ -75,6 +75,18 @@ pub fn items(tcx: TyCtxt<'_>) -> HashSet<LocalDefId> {
     found
 }
 
+/// The functions of the crate with a `wire(...)` claim: the roots (M4a),
+/// for the `golden` records of a test unit (M4c, [`crate::tested`]).
+pub fn root_functions(tcx: TyCtxt<'_>) -> HashSet<LocalDefId> {
+    tcx.hir_crate_items(())
+        .owners()
+        .map(|owner| owner.def_id)
+        .filter(|def_id| is_inserted(tcx, *def_id))
+        .map(|def_id| tcx.local_parent(tcx.local_parent(def_id)))
+        .filter(|root| matches!(tcx.def_kind(*root), DefKind::Fn | DefKind::AssocFn))
+        .collect()
+}
+
 /// Whether `def_id` is a `__WARRANT_WIRE` constant.
 fn is_inserted(tcx: TyCtxt<'_>, def_id: LocalDefId) -> bool {
     is_named(tcx, def_id, WIRE_ITEM)
@@ -320,6 +332,7 @@ fn read_constant(
         crate_name,
         path,
         value,
+        key: crate::codec::key(tcx, root.to_def_id()),
     })
 }
 

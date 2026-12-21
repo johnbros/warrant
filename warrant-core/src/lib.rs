@@ -42,6 +42,7 @@ pub mod diff;
 pub mod facts;
 pub mod fingerprint;
 pub mod flux;
+pub mod golden;
 mod grammar;
 pub mod implicit;
 pub mod proofs;

@@ -65,6 +65,24 @@
 //! tests are named by their crate (the test target's) and path, sorted.
 //! Whether they pass is `cargo test`'s answer ([`evidence`]).
 //!
+//! From M4c, after those, *golden lines*, one for each golden file a test
+//! links to a group, sorted by constant, then file:
+//!
+//! ```text
+//! golden codec::PROTOCOL_VERSION `codec/golden/frames.hex`: 3 values, by `frames::golden_frames`
+//! ```
+//!
+//! A test links a golden file to a group when it runs
+//! `warrant_testing::golden` with a string literal for the file and an
+//! encode closure that reaches one of the group's roots (the facts'
+//! `golden` records); the file is named by its path from the workspace
+//! root, with how many values it holds as `cargo warrant wire` read it
+//! (`no file`, `not a golden file` when it could not), and the tests by
+//! their crate and path ([`golden`]). A kept block with a golden line that
+//! counts values is *tested* rather than *asserted* ([`WireFile::level`]),
+//! and `diff` counts a kept change as covered when such a file is
+//! byte-identical at both revisions.
+//!
 //! `cargo warrant wire` writes the files ([`write`]), `cargo warrant check`
 //! compares them with what the code is now ([`check`]), and `diff` and
 //! `risk` read them at a revision ([`WireFile::parse`]). The text depends
@@ -75,7 +93,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::check::Diagnostic;
-use crate::facts::{CodecProperty, DefHash, Facts};
+use crate::facts::{CodecProperty, DefHash, Facts, Keyed};
 use crate::fingerprint::{Digest, Joined, Kind, NO_CRATE, Origins, WideClosure};
 
 /// The highest version in a wire file's first line this reader reads, and
@@ -140,6 +158,8 @@ pub struct WireFile {
     pub blocks: Vec<Block>,
     /// Its evidence lines, sorted by encoder, decoder, then property.
     pub evidence: Vec<Evidence>,
+    /// Its golden lines (M4c), sorted by constant, then file.
+    pub golden: Vec<GoldenEvidence>,
 }
 
 /// One codec claim's evidence line (M4b): the claim, and the tests that
@@ -157,9 +177,176 @@ pub struct Evidence {
     pub tests: Vec<String>,
 }
 
-/// Each file's evidence lines, by file name (`codec.lib.wire`), as
-/// [`evidence`] computes them.
-pub type Evidences = BTreeMap<String, Vec<Evidence>>;
+/// One golden file's line (M4c): the group whose roots a test's
+/// `warrant_testing::golden` call reaches, the file, how many values it
+/// holds, and the tests.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GoldenEvidence {
+    /// The group's version constant, by crate and path.
+    pub constant: String,
+    /// The golden file, by its path from the workspace root.
+    pub path: String,
+    /// What the file held when `cargo warrant wire` read it.
+    pub values: GoldenValues,
+    /// The tests, by their test target's crate and path, sorted; at least
+    /// one.
+    pub tests: Vec<String>,
+}
+
+/// What a golden file held when it was read (M4c).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GoldenValues {
+    /// A golden file with this many values.
+    Count(usize),
+    /// No file at the path.
+    Missing,
+    /// A file that is not a golden file.
+    Unread,
+}
+
+impl fmt::Display for GoldenValues {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GoldenValues::Count(1) => f.write_str("1 value"),
+            GoldenValues::Count(count) => write!(f, "{count} values"),
+            GoldenValues::Missing => f.write_str(GOLDEN_MISSING),
+            GoldenValues::Unread => f.write_str(GOLDEN_UNREAD),
+        }
+    }
+}
+
+impl GoldenValues {
+    /// Reads [`GoldenValues`]'s `Display`.
+    fn parse(text: &str) -> Option<GoldenValues> {
+        match text {
+            GOLDEN_MISSING => Some(GoldenValues::Missing),
+            GOLDEN_UNREAD => Some(GoldenValues::Unread),
+            "1 value" => Some(GoldenValues::Count(1)),
+            _ => {
+                let count: usize = text.strip_suffix(" values")?.parse().ok()?;
+                (count != 1 && count.to_string() == text[..text.len() - 7])
+                    .then_some(GoldenValues::Count(count))
+            }
+        }
+    }
+
+    /// What a file's text says: its count of values, or that it is not a
+    /// golden file; [`GoldenValues::Missing`] for `None`.
+    pub fn of(text: Option<&str>) -> GoldenValues {
+        match text.map(crate::golden::values) {
+            None => GoldenValues::Missing,
+            Some(Ok(count)) => GoldenValues::Count(count),
+            Some(Err(_)) => GoldenValues::Unread,
+        }
+    }
+
+    /// Whether it backs a kept fingerprint: a golden file with values.
+    pub fn backs(self) -> bool {
+        matches!(self, GoldenValues::Count(count) if count > 0)
+    }
+}
+
+/// What a golden line says of a path with no file.
+const GOLDEN_MISSING: &str = "no file";
+
+/// What a golden line says of a file that is not a golden file.
+const GOLDEN_UNREAD: &str = "not a golden file";
+
+impl GoldenEvidence {
+    /// What the line is about: ``golden codec::PROTOCOL_VERSION
+    /// `codec/golden/frames.hex` ``.
+    pub fn subject(&self) -> String {
+        format!("golden {} `{}`", self.constant, self.path)
+    }
+
+    /// The line named in prose: `` `codec/golden/frames.hex` under
+    /// `codec::PROTOCOL_VERSION` ``.
+    pub fn named(&self) -> String {
+        format!("`{}` under `{}`", self.path, self.constant)
+    }
+
+    /// What the file held and who checks it: ``3 values, by
+    /// `frames::golden_frames` ``.
+    pub fn state(&self) -> String {
+        let tests: Vec<String> = self.tests.iter().map(|test| format!("`{test}`")).collect();
+        format!("{}, by {}", self.values, tests.join(", "))
+    }
+
+    /// The line, without its newline.
+    pub fn render(&self) -> String {
+        format!("{}: {}", self.subject(), self.state())
+    }
+
+    /// The order lines are sorted in, and what identifies a line.
+    fn key(&self) -> (&str, &str) {
+        (&self.constant, &self.path)
+    }
+
+    /// Reads a line [`GoldenEvidence::render`] wrote; `None` if it is not
+    /// one.
+    fn parse(line: &str) -> Option<GoldenEvidence> {
+        let rest = line.strip_prefix("golden ")?;
+        let (constant, rest) = rest.split_once(" `")?;
+        let (path, rest) = rest.split_once("`: ")?;
+        let (values, tests) = rest.split_once(", by ")?;
+        let values = GoldenValues::parse(values)?;
+        let tests: Option<Vec<String>> = tests
+            .split(", ")
+            .map(|test| {
+                let test = test.strip_prefix('`')?.strip_suffix('`')?;
+                (!test.is_empty()).then(|| test.to_owned())
+            })
+            .collect();
+        let tests = tests?;
+        let mut sorted = tests.clone();
+        sorted.sort();
+        sorted.dedup();
+        (!constant.is_empty() && is_golden_path(path) && sorted == tests).then(|| GoldenEvidence {
+            constant: constant.to_owned(),
+            path: path.to_owned(),
+            values,
+            tests,
+        })
+    }
+}
+
+/// Whether `path` can name a golden file in a golden line: a path from the
+/// workspace root, its parts between `/`, none of them empty, `.` or `..`,
+/// and no backquote.
+pub fn is_golden_path(path: &str) -> bool {
+    !path.contains('`')
+        && !path.contains('\\')
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// Each file's evidence lines (M4b) and golden lines (M4c), by file name
+/// (`codec.lib.wire`), as [`evidence`] and [`golden`] compute them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Evidences {
+    /// The codec claims' evidence lines.
+    pub codec: BTreeMap<String, Vec<Evidence>>,
+    /// The golden lines.
+    pub golden: BTreeMap<String, Vec<GoldenEvidence>>,
+}
+
+impl Evidences {
+    /// None at all.
+    pub fn new() -> Evidences {
+        Evidences::default()
+    }
+
+    /// Whether there are no lines.
+    pub fn is_empty(&self) -> bool {
+        self.codec.is_empty() && self.golden.is_empty()
+    }
+
+    /// The files with lines.
+    fn files(&self) -> BTreeSet<&String> {
+        self.codec.keys().chain(self.golden.keys()).collect()
+    }
+}
 
 impl Evidence {
     /// What the line is about: `roundtrip codec::encode_frame ->
@@ -261,7 +448,10 @@ pub enum WireErrorKind {
     /// A line that starts with `roundtrip` or `canonical` and is not an
     /// evidence line (M4b).
     NotEvidence,
-    /// Two evidence lines for one claim (M4b).
+    /// A line that starts with `golden` and is not a golden line (M4c).
+    NotGolden,
+    /// Two evidence lines for one claim (M4b), or golden lines for one
+    /// group and file (M4c).
     RepeatedEvidence(String),
 }
 
@@ -294,6 +484,10 @@ impl fmt::Display for WireErrorKind {
             WireErrorKind::NotEvidence => f.write_str(
                 "an evidence line reads ``<roundtrip|canonical> <encoder> -> <decoder>: tested by \
                  `<test>`, ...`` or `...: not tested`, its tests sorted",
+            ),
+            WireErrorKind::NotGolden => f.write_str(
+                "a golden line reads ``golden <constant> `<file>`: <n> values, by `<test>`, ...``, \
+                 its tests sorted, or `no file` or `not a golden file` for the count",
             ),
             WireErrorKind::RepeatedEvidence(subject) => {
                 write!(f, "a second evidence line for `{subject}`")
@@ -588,8 +782,8 @@ impl WireFile {
     }
 
     /// The file's text: the header, then each block, with a blank line
-    /// between blocks, then the evidence lines (M4b), after a blank line if
-    /// there are blocks. Ends with a newline.
+    /// between blocks, then the evidence lines (M4b) and the golden lines
+    /// (M4c), after a blank line if there are blocks. Ends with a newline.
     pub fn render(&self) -> String {
         let version = if self.blocks.iter().any(|block| !block.also.is_empty()) {
             WIRE_VERSION
@@ -606,11 +800,15 @@ impl WireFile {
             }
             text.push_str(&block.render());
         }
-        if !self.blocks.is_empty() && !self.evidence.is_empty() {
+        if !self.blocks.is_empty() && !(self.evidence.is_empty() && self.golden.is_empty()) {
             text.push('\n');
         }
         for evidence in &self.evidence {
             text.push_str(&evidence.render());
+            text.push('\n');
+        }
+        for golden in &self.golden {
+            text.push_str(&golden.render());
             text.push('\n');
         }
         text
@@ -646,6 +844,7 @@ impl WireFile {
             kind: kind.to_owned(),
             blocks: Vec::new(),
             evidence: Vec::new(),
+            golden: Vec::new(),
         };
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut lines = lines.peekable();
@@ -663,6 +862,18 @@ impl WireFile {
                     ));
                 }
                 file.evidence.push(evidence);
+                continue;
+            }
+            if line.starts_with("golden ") {
+                let golden = GoldenEvidence::parse(line)
+                    .ok_or_else(|| error(number, WireErrorKind::NotGolden))?;
+                if file.golden.iter().any(|g| g.key() == golden.key()) {
+                    return Err(error(
+                        number,
+                        WireErrorKind::RepeatedEvidence(golden.subject()),
+                    ));
+                }
+                file.golden.push(golden);
                 continue;
             }
             let (constant, version, also, fingerprint) = Block::parse_title(line)
@@ -721,12 +932,37 @@ impl WireFile {
         }
         file.blocks.sort_by(|a, b| a.constant.cmp(&b.constant));
         file.evidence.sort_by(|a, b| a.key().cmp(&b.key()));
+        file.golden.sort_by(|a, b| a.key().cmp(&b.key()));
         Ok(file)
     }
 
     /// The block for `constant`, if the file has one.
     pub fn block(&self, constant: &str) -> Option<&Block> {
         self.blocks.iter().find(|block| block.constant == constant)
+    }
+
+    /// The golden lines of `constant`'s group (M4c).
+    pub fn golden_of(&self, constant: &str) -> Vec<&GoldenEvidence> {
+        self.golden
+            .iter()
+            .filter(|golden| golden.constant == constant)
+            .collect()
+    }
+
+    /// The level of `block`, one of this file's, in the risk map: a kept
+    /// block with a golden line that counts values is *tested* (M4c);
+    /// otherwise as [`Block::level`] says.
+    pub fn level(&self, block: &Block) -> Level {
+        if block.kept_from.is_some()
+            && self
+                .golden_of(&block.constant)
+                .iter()
+                .any(|golden| golden.values.backs())
+        {
+            Level::Tested
+        } else {
+            block.level()
+        }
     }
 }
 
@@ -890,7 +1126,7 @@ pub fn evidence(units: &[Facts], tests: &[Facts]) -> Evidences {
                 .or_insert((&unit.crate_name, &function.path));
         }
     }
-    let mut found: Evidences = BTreeMap::new();
+    let mut found: BTreeMap<String, Vec<Evidence>> = BTreeMap::new();
     for unit in units.iter().filter(|unit| unit.kind != "test") {
         for claim in &unit.codec {
             let encoder = match paths.get(&claim.encoder) {
@@ -930,7 +1166,69 @@ pub fn evidence(units: &[Facts], tests: &[Facts]) -> Evidences {
         lines.sort_by(|a, b| a.key().cmp(&b.key()));
         lines.dedup_by(|a, b| a.key() == b.key());
     }
-    found
+    Evidences {
+        codec: found,
+        golden: BTreeMap::new(),
+    }
+}
+
+/// The golden lines of a run (M4c): for each group of `groups` and each
+/// golden file the `golden` records of `tests` (the test units of the
+/// run's test pass) link to one of its roots, matched by crate and key to
+/// the `wire` records of `units`, the file with what `read` says it holds
+/// (its path from the workspace root in, its text out, `None` if there is
+/// no file) and the tests, by their test target's crate and path. Each in
+/// the wire file of the group's constant; a group with no file is left
+/// out (`write` refuses it).
+pub fn golden(
+    groups: &[Group],
+    units: &[Facts],
+    tests: &[Facts],
+    read: &dyn Fn(&str) -> Option<String>,
+) -> BTreeMap<String, Vec<GoldenEvidence>> {
+    let mut roots: BTreeMap<Keyed, BTreeSet<DefHash>> = BTreeMap::new();
+    for unit in units.iter().filter(|unit| unit.kind != "test") {
+        for root in &unit.wire {
+            roots
+                .entry(Keyed {
+                    crate_name: unit.crate_name.clone(),
+                    key: root.key.clone(),
+                })
+                .or_default()
+                .insert(root.constant);
+        }
+    }
+    let mut found: BTreeMap<(String, String, String), BTreeSet<String>> = BTreeMap::new();
+    for test in tests {
+        for record in &test.golden {
+            for constant in roots.get(&record.root).into_iter().flatten() {
+                for group in groups.iter().filter(|group| group.hash == *constant) {
+                    let Some(file) = &group.file else {
+                        continue;
+                    };
+                    found
+                        .entry((
+                            file.clone(),
+                            group.block.constant.clone(),
+                            record.path.clone(),
+                        ))
+                        .or_default()
+                        .insert(name(&test.crate_name, &record.test));
+                }
+            }
+        }
+    }
+    let mut lines: BTreeMap<String, Vec<GoldenEvidence>> = BTreeMap::new();
+    for ((file, constant, path), tests) in found {
+        let values = GoldenValues::of(read(&path).as_deref());
+        lines.entry(file).or_default().push(GoldenEvidence {
+            constant,
+            path,
+            values,
+            tests: tests.into_iter().collect(),
+        });
+    }
+    lines
 }
 
 /// How a group's versions moved from a block a file holds to the block of
@@ -1208,6 +1506,8 @@ pub struct Written {
     /// now (as the file had it, when removed), and the outcome. By file,
     /// then line.
     pub evidence: Vec<(String, Evidence, EvidenceOutcome)>,
+    /// What happened to each golden line (M4c), as for `evidence`.
+    pub golden: Vec<(String, GoldenEvidence, EvidenceOutcome)>,
     /// Notes: a `--keep` that kept nothing.
     pub notes: Vec<String>,
 }
@@ -1224,8 +1524,8 @@ impl Written {
 /// What `cargo warrant wire` writes, against the files it is about to
 /// replace (`existing`, `(file name, text)` in the snapshot directory
 /// `dir`), keeping the changed fingerprints of the constants in `keep`,
-/// with the evidence lines `evidence` (M4b), which are written as they are:
-/// there is nothing to refuse. Fails on a file that does not read, a
+/// with the evidence lines and golden lines `evidence` (M4b, M4c), which
+/// are written as they are: there is nothing to refuse. Fails on a file that does not read, a
 /// `keep` naming no group, or a group whose constant is no item of a unit
 /// of the run (all before anything is decided).
 pub fn write(
@@ -1356,9 +1656,34 @@ pub fn write(
         .outcomes
         .sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     // The evidence lines, as they are now, against the file's.
-    for name in files.keys().chain(evidence.keys()).collect::<BTreeSet<_>>() {
+    let all: BTreeSet<&String> = files.keys().chain(evidence.files()).collect();
+    for name in &all {
+        let name = *name;
+        let old: &[GoldenEvidence] = files.get(name).map_or(&[], |file| &file.golden);
+        let new: &[GoldenEvidence] = evidence.golden.get(name).map_or(&[], Vec::as_slice);
+        for line in new {
+            let outcome = match old.iter().find(|o| o.key() == line.key()) {
+                None => EvidenceOutcome::Added,
+                Some(o) if o == line => EvidenceOutcome::Unchanged,
+                Some(o) => EvidenceOutcome::Changed { was: o.state() },
+            };
+            written.golden.push((name.clone(), line.clone(), outcome));
+        }
+        for line in old
+            .iter()
+            .filter(|o| !new.iter().any(|n| n.key() == o.key()))
+        {
+            written
+                .golden
+                .push((name.clone(), line.clone(), EvidenceOutcome::Removed));
+        }
+    }
+    written
+        .golden
+        .sort_by(|a, b| (&a.0, a.1.key()).cmp(&(&b.0, b.1.key())));
+    for name in all {
         let old: &[Evidence] = files.get(name).map_or(&[], |file| &file.evidence);
-        let new: &[Evidence] = evidence.get(name).map_or(&[], Vec::as_slice);
+        let new: &[Evidence] = evidence.codec.get(name).map_or(&[], Vec::as_slice);
         for line in new {
             let outcome = match old.iter().find(|o| o.key() == line.key()) {
                 None => EvidenceOutcome::Added,
@@ -1382,12 +1707,13 @@ pub fn write(
     let names: BTreeSet<&String> = files
         .keys()
         .chain(new_files.keys())
-        .chain(evidence.keys())
+        .chain(evidence.files())
         .collect();
     for name in names {
         let blocks = new_files.get(name).cloned().unwrap_or_default();
-        let lines = evidence.get(name).cloned().unwrap_or_default();
-        let text = (!blocks.is_empty() || !lines.is_empty()).then(|| {
+        let lines = evidence.codec.get(name).cloned().unwrap_or_default();
+        let golden = evidence.golden.get(name).cloned().unwrap_or_default();
+        let text = (!blocks.is_empty() || !lines.is_empty() || !golden.is_empty()).then(|| {
             let (crate_name, kind) = name
                 .strip_suffix(&format!(".{WIRE_EXTENSION}"))
                 .and_then(|stem| stem.rsplit_once('.'))
@@ -1395,11 +1721,14 @@ pub fn write(
                 .unwrap_or_default();
             let mut blocks = blocks;
             blocks.sort_by(|a, b| a.constant.cmp(&b.constant));
+            let mut golden = golden;
+            golden.sort_by(|a, b| a.key().cmp(&b.key()));
             WireFile {
                 crate_name,
                 kind,
                 blocks,
                 evidence: lines,
+                golden,
             }
             .render()
         });
@@ -1446,6 +1775,22 @@ impl fmt::Display for Written {
                 EvidenceOutcome::Removed => {
                     writeln!(f, "{file}: {subject}: removed: no claim makes it any more")?
                 }
+            }
+        }
+        for (file, line, outcome) in &self.golden {
+            let subject = line.subject();
+            match outcome {
+                EvidenceOutcome::Unchanged => writeln!(f, "{file}: {subject}: unchanged")?,
+                EvidenceOutcome::Added => {
+                    writeln!(f, "{file}: {subject}: added, {}", line.state())?
+                }
+                EvidenceOutcome::Changed { was } => {
+                    writeln!(f, "{file}: {subject}: {} (was {was})", line.state())?
+                }
+                EvidenceOutcome::Removed => writeln!(
+                    f,
+                    "{file}: {subject}: removed: no test checks it against the group any more"
+                )?,
             }
         }
         for (.., outcome) in &self.outcomes {
@@ -1600,7 +1945,7 @@ fn check_evidence(
     let names: BTreeSet<&str> = read
         .keys()
         .copied()
-        .chain(evidence.keys().map(String::as_str))
+        .chain(evidence.files().into_iter().map(String::as_str))
         .collect();
     for name in names {
         if files.iter().any(|(file, _)| file == name) && !read.contains_key(name) {
@@ -1609,8 +1954,10 @@ fn check_evidence(
         }
         let place = format!("{dir}/{name}");
         let help = vec![format!("run `cargo warrant wire`, and commit `{place}`")];
+        let old_golden: &[GoldenEvidence] = read.get(name).map_or(&[], |file| &file.golden);
+        let new_golden: &[GoldenEvidence] = evidence.golden.get(name).map_or(&[], Vec::as_slice);
         let old: &[Evidence] = read.get(name).map_or(&[], |file| &file.evidence);
-        let new: &[Evidence] = evidence.get(name).map_or(&[], Vec::as_slice);
+        let new: &[Evidence] = evidence.codec.get(name).map_or(&[], Vec::as_slice);
         for line in new {
             match old.iter().find(|o| o.key() == line.key()) {
                 None => found.push(Diagnostic {
@@ -1651,16 +1998,60 @@ fn check_evidence(
                 helps: help.clone(),
             });
         }
+        for line in new_golden {
+            match old_golden.iter().find(|o| o.key() == line.key()) {
+                None => found.push(Diagnostic {
+                    message: format!(
+                        "`{place}` has no golden line for {}, which a test checks",
+                        line.named()
+                    ),
+                    at: None,
+                    notes: vec![format!("now: {}", line.state())],
+                    helps: help.clone(),
+                }),
+                Some(o) if o == line => {}
+                Some(o) => found.push(Diagnostic {
+                    message: format!(
+                        "`{place}` is stale: the golden line for {} changed",
+                        line.named()
+                    ),
+                    at: None,
+                    notes: vec![
+                        format!("the file records: {}", o.state()),
+                        format!("now: {}", line.state()),
+                    ],
+                    helps: help.clone(),
+                }),
+            }
+        }
+        for line in old_golden
+            .iter()
+            .filter(|o| !new_golden.iter().any(|n| n.key() == o.key()))
+        {
+            found.push(Diagnostic {
+                message: format!(
+                    "`{place}` is stale: it has a golden line for {}, which no test checks",
+                    line.named()
+                ),
+                at: None,
+                notes: Vec::new(),
+                helps: help.clone(),
+            });
+        }
     }
     found
 }
 
 /// The level of a block in the risk map: *asserted* when kept, else
-/// *conditional* with open ends, else *proven*.
+/// *conditional* with open ends, else *proven*; *tested* when kept with
+/// golden lines, which only the file can say ([`WireFile::level`], M4c).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
     /// Kept: a person said the bytes did not change.
     Asserted,
+    /// Kept, and a test compares the encodings of chosen values with a
+    /// committed golden file (M4c): tested, for those values.
+    Tested,
     /// Proven apart from its open ends.
     Conditional,
     /// The fingerprint covers all of it.
@@ -1715,6 +2106,12 @@ mod tests {
             crate_name: "codec".to_owned(),
             path: path.to_owned(),
             value: value.to_owned(),
+            key: match root {
+                1 => "codec::encode_frame".to_owned(),
+                2 => "codec::decode_frame".to_owned(),
+                3 => "codec::encode_save".to_owned(),
+                _ => format!("codec::root{root}"),
+            },
         }
     }
 
@@ -2606,8 +3003,8 @@ mod tests {
             ("codec", "tests::half", CodecProperty::Canonical, "half"),
         ]);
         let found = evidence(&units, &tests);
-        assert_eq!(found.keys().collect::<Vec<_>>(), ["codec.lib.wire"]);
-        let lines: Vec<String> = found["codec.lib.wire"]
+        assert_eq!(found.codec.keys().collect::<Vec<_>>(), ["codec.lib.wire"]);
+        let lines: Vec<String> = found.codec["codec.lib.wire"]
             .iter()
             .map(Evidence::render)
             .collect();
@@ -2620,7 +3017,7 @@ mod tests {
                 "roundtrip codec::encode_save -> codec::decode_save: not tested",
             ]
         );
-        for (line, evidence) in lines.iter().zip(&found["codec.lib.wire"]) {
+        for (line, evidence) in lines.iter().zip(&found.codec["codec.lib.wire"]) {
             assert_eq!(Evidence::parse(line).as_ref(), Some(evidence));
         }
         for bad in [
@@ -2639,7 +3036,7 @@ mod tests {
         let written = write(&groups, &found, &[], "warrant", &[]).unwrap();
         let text = written.files[0].1.clone().unwrap();
         let parsed = WireFile::parse(&text).unwrap();
-        assert_eq!(parsed.evidence, found["codec.lib.wire"]);
+        assert_eq!(parsed.evidence, found.codec["codec.lib.wire"]);
         assert_eq!(parsed.blocks.len(), 2);
         assert!(
             text.ends_with(&format!("\n\n{}\n", lines.join("\n"))),
@@ -2661,7 +3058,8 @@ mod tests {
             crate_name: "codec".to_owned(),
             kind: "lib".to_owned(),
             blocks: Vec::new(),
-            evidence: found["codec.lib.wire"].clone(),
+            evidence: found.codec["codec.lib.wire"].clone(),
+            golden: Vec::new(),
         };
         assert_eq!(WireFile::parse(&only.render()).unwrap(), only);
         let written = write(&[], &found, &[], "warrant", &[]).unwrap();
@@ -2669,6 +3067,216 @@ mod tests {
             written.files,
             [("codec.lib.wire".to_owned(), Some(only.render()))]
         );
+    }
+
+    /// Golden lines (M4c): a test's `golden` record whose function is a
+    /// root of a group, matched by crate and key, is a line in the group's
+    /// file, with the file's count of values; lines render and read back;
+    /// `write` reports them, and `check` finds a line added, changed or
+    /// gone; a kept block with a line that counts values is tested.
+    #[test]
+    fn golden_lines() {
+        let units = units("3", "1");
+        let groups = groups(&units, &origins());
+        let golden_test = |krate: &str, test: &str, root: &str, path: &str| Facts {
+            crate_name: krate.to_owned(),
+            kind: "test".to_owned(),
+            golden: vec![crate::facts::Golden {
+                test: test.to_owned(),
+                root: keyed("codec", root),
+                path: path.to_owned(),
+            }],
+            ..Facts::default()
+        };
+        let tests = vec![
+            golden_test(
+                "codec",
+                "tests::golden",
+                "codec::encode_frame",
+                "codec/golden/a.hex",
+            ),
+            golden_test(
+                "frames",
+                "golden_frames",
+                "codec::decode_frame",
+                "codec/golden/a.hex",
+            ),
+            golden_test(
+                "frames",
+                "golden_save",
+                "codec::encode_save",
+                "codec/golden/save.hex",
+            ),
+            // Not a root: no line.
+            golden_test("frames", "helper", "codec::put", "codec/golden/put.hex"),
+            // A root's key, of another crate: no line.
+            golden_test(
+                "frames",
+                "other",
+                "codec::encode_frame",
+                "codec/golden/b.hex",
+            ),
+        ];
+        let mut tests = tests;
+        tests[4].golden[0].root.crate_name = "types".to_owned();
+        let header = crate::golden::GOLDEN_HEADER;
+        let read = |path: &str| match path {
+            "codec/golden/a.hex" => Some(format!("{header}\n0 f0\n1 f1\n")),
+            "codec/golden/save.hex" => Some("nonsense\n".to_owned()),
+            _ => None,
+        };
+        let mut found = evidence(&units, &tests);
+        found.golden = golden(&groups, &units, &tests, &read);
+        let lines: Vec<String> = found.golden["codec.lib.wire"]
+            .iter()
+            .map(GoldenEvidence::render)
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "golden codec::PROTOCOL_VERSION `codec/golden/a.hex`: 2 values, by \
+                 `codec::tests::golden`, `frames::golden_frames`",
+                "golden codec::SAVE_VERSION `codec/golden/save.hex`: not a golden file, by \
+                 `frames::golden_save`",
+            ]
+        );
+        for (line, golden) in lines.iter().zip(&found.golden["codec.lib.wire"]) {
+            assert_eq!(GoldenEvidence::parse(line).as_ref(), Some(golden));
+        }
+        for bad in [
+            "golden codec::V `a.hex`: 2 values",
+            "golden codec::V `a.hex`: 2 value, by `t`",
+            "golden codec::V `a.hex`: 1 values, by `t`",
+            "golden codec::V `a.hex`: 02 values, by `t`",
+            "golden codec::V `a.hex`: 2 values, by `b`, `a`",
+            "golden codec::V `a.hex`: 2 values, by t",
+            "golden codec::V a.hex: 2 values, by `t`",
+            "golden  `a.hex`: 2 values, by `t`",
+            "golden codec::V `../a.hex`: 2 values, by `t`",
+            "golden codec::V `/a.hex`: 2 values, by `t`",
+            "golden codec::V `a//b.hex`: 2 values, by `t`",
+        ] {
+            assert_eq!(GoldenEvidence::parse(bad), None, "{bad}");
+        }
+        assert_eq!(
+            GoldenEvidence::parse("golden codec::V `a.hex`: no file, by `t`").map(|g| g.values),
+            Some(GoldenValues::Missing)
+        );
+
+        // Written after the codec claims' lines, and read back.
+        let written = write(&groups, &found, &[], "warrant", &[]).unwrap();
+        let text = written.files[0].1.clone().unwrap();
+        assert!(
+            text.ends_with(
+                "\n\ngolden codec::PROTOCOL_VERSION `codec/golden/a.hex`: 2 values, by \
+                 `codec::tests::golden`, `frames::golden_frames`\n\
+                 golden codec::SAVE_VERSION `codec/golden/save.hex`: not a golden file, by \
+                 `frames::golden_save`\n"
+            ),
+            "{text}"
+        );
+        let parsed = WireFile::parse(&text).unwrap();
+        assert_eq!(parsed.golden, found.golden["codec.lib.wire"]);
+        assert_eq!(parsed.render(), text);
+        let repeated =
+            format!("{text}golden codec::SAVE_VERSION `codec/golden/save.hex`: 1 value, by `t`\n");
+        assert_eq!(
+            WireFile::parse(&repeated).unwrap_err().to_string(),
+            "line 52: a second evidence line for `golden codec::SAVE_VERSION \
+             `codec/golden/save.hex``"
+                .replace("52", &repeated.lines().count().to_string())
+        );
+        assert!(
+            written.to_string().contains(
+                "codec.lib.wire: golden codec::PROTOCOL_VERSION `codec/golden/a.hex`: \
+                           added, 2 values, by `codec::tests::golden`, `frames::golden_frames`\n"
+            ),
+            "{written}"
+        );
+        let committed = vec![("codec.lib.wire".to_owned(), text.clone())];
+        let all = |_: &str| true;
+        assert_eq!(
+            check(&groups, Some(&found), &committed, "warrant", &all),
+            []
+        );
+
+        // A value added to the file, one test gone and the save's file
+        // fixed: changed lines, stale; then a line gone.
+        let more = |path: &str| match path {
+            "codec/golden/a.hex" => Some(format!("{header}\n0 f0\n1 f1\n2 f2\n")),
+            "codec/golden/save.hex" => Some(format!("{header}\n0 00\n")),
+            _ => None,
+        };
+        let now = Evidences {
+            golden: golden(&groups, &units, &tests[1..3], &more),
+            ..found.clone()
+        };
+        let stale: Vec<String> = check(&groups, Some(&now), &committed, "warrant", &all)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            stale,
+            [
+                "error: `warrant/codec.lib.wire` is stale: the golden line for \
+                 `codec/golden/a.hex` under `codec::PROTOCOL_VERSION` changed\n  \
+                 = note: the file records: 2 values, by `codec::tests::golden`, \
+                 `frames::golden_frames`\n  \
+                 = note: now: 3 values, by `frames::golden_frames`\n  \
+                 = help: run `cargo warrant wire`, and commit `warrant/codec.lib.wire`\n",
+                "error: `warrant/codec.lib.wire` is stale: the golden line for \
+                 `codec/golden/save.hex` under `codec::SAVE_VERSION` changed\n  \
+                 = note: the file records: not a golden file, by `frames::golden_save`\n  \
+                 = note: now: 1 value, by `frames::golden_save`\n  \
+                 = help: run `cargo warrant wire`, and commit `warrant/codec.lib.wire`\n",
+            ]
+        );
+        let none = Evidences {
+            golden: golden(&groups, &units, &tests[2..3], &more),
+            ..found.clone()
+        };
+        let messages: Vec<String> = check(&groups, Some(&none), &committed, "warrant", &all)
+            .iter()
+            .map(|d| d.message.clone())
+            .collect();
+        assert_eq!(
+            messages[1],
+            "`warrant/codec.lib.wire` is stale: it has a golden line for \
+             `codec/golden/a.hex` under `codec::PROTOCOL_VERSION`, which no test checks"
+        );
+        let rewritten = write(&groups, &none, &committed, "warrant", &[]).unwrap();
+        assert_eq!(
+            rewritten
+                .to_string()
+                .lines()
+                .filter(|line| line.contains(" golden "))
+                .collect::<Vec<_>>(),
+            [
+                "codec.lib.wire: golden codec::PROTOCOL_VERSION `codec/golden/a.hex`: removed: \
+                 no test checks it against the group any more",
+                "codec.lib.wire: golden codec::SAVE_VERSION `codec/golden/save.hex`: 1 value, by \
+                 `frames::golden_save` (was not a golden file, by `frames::golden_save`)",
+            ]
+        );
+        // With no golden lines in the run, the old file's are new to it.
+        let added = check(&groups, Some(&found), &[], "warrant", &all);
+        assert!(
+            added.iter().any(|d| d.message
+                == "`warrant/codec.lib.wire` has no golden line for \
+                    `codec/golden/a.hex` under `codec::PROTOCOL_VERSION`, which a test checks"),
+            "{added:?}"
+        );
+
+        // A kept block is tested with a line that counts values, and
+        // asserted with none or one that does not.
+        let mut file = parsed.clone();
+        for block in &mut file.blocks {
+            block.kept_from = Some(Digest(1));
+        }
+        let levels: Vec<Level> = file.blocks.iter().map(|b| file.level(b)).collect();
+        assert_eq!(levels, [Level::Tested, Level::Asserted]);
+        file.golden.clear();
+        assert_eq!(file.level(&file.blocks[0]), Level::Asserted);
     }
 
     #[test]

@@ -1,13 +1,15 @@
 //! Runs `cargo-warrant` on `fixtures/wire`, a two-crate workspace with a
 //! hand-written codec, for the version-bump check (Milestone 4, M4a).
 //!
-//! `wire_files` writes the fixture's wire files afresh with `cargo warrant
-//! wire`, in a copy of the fixture so that an interrupted run changes
-//! nothing (#105), and requires its snapshot directory to equal the
-//! committed one byte for byte, then `check` to pass and a second `wire` to
-//! change nothing. When the files change on purpose, the test fails and
-//! copies the new ones into `fixtures/wire/warrant/`: review them with `git
-//! diff` and commit them.
+//! `wire_files` runs the fixture's tests in a copy of the fixture, so that
+//! an interrupted run changes nothing (#105), which must leave its golden
+//! files (`codec/golden/`, M4c) as committed; then writes its wire files
+//! afresh with `cargo warrant wire`, and requires its snapshot directory to
+//! equal the committed one byte for byte, then `check` to pass and a second
+//! `wire` to change nothing. When the files change on purpose, the test
+//! fails and copies the new ones into `fixtures/wire/warrant/` (or
+//! `fixtures/wire/codec/golden/`): review them with `git diff` and commit
+//! them.
 //!
 //! `bumps_on_a_copy` changes a temporary copy of the fixture, in a git
 //! repository, and runs `check`, `wire`, `wire --keep`, `diff` and `risk`
@@ -30,6 +32,19 @@
 //! canonical-form test removed leaves its claim not tested and the wire
 //! file stale; a unit test whose decode closure reaches another decoder
 //! is evidence for no claim. `check`, `wire`, `diff` and `risk` run on each.
+//! With the claims removed, the golden lines still have the test targets
+//! checked.
+//!
+//! `golden_on_a_copy` keeps changed fingerprints with golden bytes (M4c):
+//! a refactor of the protocol's encoder that keeps its bytes, its golden
+//! test passing, then `--keep`: `diff` reads `golden bytes unchanged` and
+//! is not weakened, and `risk` lists the group as tested; a change to its
+//! bytes with the golden file rewritten by its test in the same change,
+//! then `--keep`: weakened; a keep of the index's group, which has no
+//! golden bytes: weakened; and the protocol's golden test removed: `check`
+//! reports the wire file stale, `wire` removes the line, and the kept group
+//! is asserted again. The golden tests run with `cargo test`, in
+//! `wire_files`'s target.
 //!
 //! `also_on_a_copy` changes the document format's further version constant
 //! (#106): raised, `wire` writes the document's group and the bundle's,
@@ -75,6 +90,25 @@ fn wire_files() {
         }
     }
     copy_fixture(&copy);
+    // The golden files hold the encoders' bytes: the fixture's tests pass,
+    // and leave them as committed (M4c). A test that fails rewrites its
+    // file, which is copied into the fixture to review.
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&copy)
+        .args(["test", "--quiet", "--locked"]);
+    scrub_env(&mut command);
+    let output = command.output().expect("failed to run cargo test");
+    let golden = Path::new("codec").join("golden");
+    let differ = sync_snapshot(&copy.join(&golden), &fixture_dir().join(&golden));
+    assert!(
+        differ.is_empty() && output.status.success(),
+        "the fixture's tests failed, or rewrote its golden files ({}); the new files are in \
+         place: review them with `git diff`, and commit them if they are right\n{}{}",
+        differ.join(", "),
+        stdout(&output),
+        String::from_utf8_lossy(&output.stderr)
+    );
     for name in WIRE_FILES {
         let _ = std::fs::remove_file(copy.join("warrant").join(name));
     }
@@ -124,6 +158,8 @@ codec.lib.wire: roundtrip codec::encode_doc -> codec::read_doc: added, tested by
 codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: added, tested by `codec::tests::listed`, `frames::roundtrip_frames`
 codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: added, tested by `frames::canonical_frames`
 codec.lib.wire: roundtrip codec::encode_log -> codec::decode_log: added, not tested
+codec.lib.wire: golden codec::LOG_VERSION `codec/golden/log.hex`: added, 3 values, by `codec::tests::golden_log`
+codec.lib.wire: golden codec::PROTOCOL_VERSION `codec/golden/frames.hex`: added, 3 values, by `frames::golden_frames`
 ";
 
 /// Makes the files of `committed` those of `written`, the snapshot
@@ -169,13 +205,22 @@ const DOC_UNCHANGED: &str =
 const RELAY_UNCHANGED: &str = "relay.lib.wire: `relay::BUNDLE_VERSION` = 1 (also \
                                codec::DOC_FORMAT = 1, codec::DOC_RULES = 7): unchanged\n";
 
-/// What `wire` says of the fixture's evidence lines when they are as
-/// committed.
+/// What `wire` says of the fixture's evidence lines, for codec claims and
+/// golden bytes, when they are as committed.
 const EVIDENCE_UNCHANGED: &str = "\
 codec.lib.wire: roundtrip codec::encode_doc -> codec::read_doc: unchanged
 codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: unchanged
 codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: unchanged
 codec.lib.wire: roundtrip codec::encode_log -> codec::decode_log: unchanged
+codec.lib.wire: golden codec::LOG_VERSION `codec/golden/log.hex`: unchanged
+codec.lib.wire: golden codec::PROTOCOL_VERSION `codec/golden/frames.hex`: unchanged
+";
+
+/// What `wire` says of the fixture's golden lines when they are as
+/// committed (M4c).
+const GOLDEN_UNCHANGED: &str = "\
+codec.lib.wire: golden codec::LOG_VERSION `codec/golden/log.hex`: unchanged
+codec.lib.wire: golden codec::PROTOCOL_VERSION `codec/golden/frames.hex`: unchanged
 ";
 
 /// The help under a fingerprint changed under the same version.
@@ -642,7 +687,8 @@ fn evidence_on_a_copy() {
                  codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: unchanged\n\
                  codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: not tested \
                  (was tested by `frames::canonical_frames`)\n\
-                 codec.lib.wire: roundtrip codec::encode_log -> codec::decode_log: unchanged\n"
+                 codec.lib.wire: roundtrip codec::encode_log -> codec::decode_log: unchanged\n\
+                 {GOLDEN_UNCHANGED}"
             ),
             Some(0)
         )
@@ -680,7 +726,9 @@ wire codec.lib.wire
     );
     assert!(
         risk.ends_with(
-            "\ntested: a test runs Warrant's check over both functions\n  codec (lib)\n    \
+            "\ntested: a test runs Warrant's check over both functions of a codec claim, or \
+             compares a kept wire group's encodings of chosen values with committed golden \
+             bytes\n  codec (lib)\n    \
              roundtrip codec::encode_doc -> codec::read_doc\n      by \
              `frames::roundtrip_docs`\n    roundtrip codec::encode_frame -> codec::decode_frame\n      by \
              `codec::tests::listed`\n      by `frames::roundtrip_frames`\n"
@@ -748,7 +796,8 @@ wire codec.lib.wire
         (
             "error: `cargo dylint` reported errors in the test targets, printed above\n  \
              = note: the test targets are checked for the evidence of the `roundtrip(...)` and \
-             `canonical(...)` claims, which is not compared until they pass\n\n\
+             `canonical(...)` claims and for golden bytes, which is not compared until they \
+             pass\n\n\
              check failed: 1 error\n",
             Some(1)
         )
@@ -803,15 +852,258 @@ wire codec.lib.wire
                  codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: removed: \
                  no claim makes it any more\n\
                  codec.lib.wire: roundtrip codec::encode_log -> codec::decode_log: removed: no \
-                 claim makes it any more\n"
+                 claim makes it any more\n\
+                 {GOLDEN_UNCHANGED}"
             ),
             Some(0)
         )
     );
-    // With no claim and no evidence line, the test targets are not
-    // checked: a broken one goes unnoticed.
+    // With no claim, the golden lines still have the test targets
+    // checked (M4c): a broken one is reported.
     edit(&frames, |text| text.replace(broken.0, broken.1));
+    let (out, code) = run(&["check"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        out.starts_with("error: `cargo dylint` reported errors in the test targets"),
+        "{out}"
+    );
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn golden_on_a_copy() {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (repo, wire) = repo_copy("golden");
+    let run = |args: &[&str]| -> (String, Option<i32>) {
+        let output = warrant(&wire, args);
+        (stdout(&output), output.status.code())
+    };
+    // The fixture's golden tests, as a person runs them: whether they
+    // passed. They build in `wire_files`'s target, whose dependencies are
+    // built already.
+    let golden_tests = || -> bool {
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(&wire)
+            .args(["test", "--quiet", "--locked", "golden"])
+            .env(
+                "CARGO_TARGET_DIR",
+                Path::new(env!("CARGO_TARGET_TMPDIR")).join("wire-files/target"),
+            );
+        scrub_env(&mut command);
+        command
+            .output()
+            .expect("failed to run cargo test")
+            .status
+            .success()
+    };
+    let codec = wire.join("codec/src/lib.rs");
+    let frames = wire.join("codec/tests/frames.rs");
+
+    // A refactor that keeps the protocol's bytes: its golden test passes,
+    // the fingerprint moves, and a person keeps it.
+    edit(&codec, |text| {
+        text.replace(
+            "    out.push(TAG_FRAME | frame.tag);\n",
+            "    out.extend_from_slice(&[TAG_FRAME | frame.tag]);\n",
+        )
+    });
+    assert!(golden_tests());
+    let (out, code) = run(&["check"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        out.starts_with(
+            "error: the code that encodes under `codec::PROTOCOL_VERSION` changed and it is \
+             still 3\n"
+        ),
+        "{out}"
+    );
+    let kept = "codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: kept under 3: a person says the \
+                bytes did not change (first recorded as fp 464e17c9a92c3291)\n";
+    assert_eq!(
+        run(&["wire", "--keep", "codec::PROTOCOL_VERSION"]),
+        (
+            format!(
+                "{DOC_UNCHANGED}codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
+                 codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n{kept}\
+                 codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n\
+                 {RELAY_UNCHANGED}{EVIDENCE_UNCHANGED}"
+            ),
+            Some(0)
+        )
+    );
     assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    assert_eq!(
+        git_output(&repo, &["status", "--porcelain"]),
+        " M wire/codec/src/lib.rs\n M wire/warrant/codec.lib.wire\n"
+    );
+    // `diff`: the golden bytes did not change, and the keep is not a
+    // weakened warrant.
+    let (out, code) = run_plain(&wire, &["diff", "HEAD"]);
+    assert_eq!(
+        (out.as_str(), code),
+        (
+            "\
+wire codec.lib.wire
+  coverage:
+    version codec::PROTOCOL_VERSION = 3, fp 464e17c9a92c3291 -> 88447fd85db5011f
+      fingerprint changed under version 3, kept; golden bytes unchanged: `codec/golden/frames.hex`
+      changed: fn codec::encode_frame
+      end removed: alloc::vec::Vec::push
+",
+            Some(0)
+        )
+    );
+    let (_, code) = run_plain(&wire, &["diff", "--fail-on", "weakened", "HEAD"]);
+    assert_eq!(code, Some(0));
+    // `risk`: the kept group is tested, not proven.
+    let (risk, _) = run_plain(&wire, &["risk"]);
+    assert!(
+        risk.contains(
+            "\nwire: 6 versions in 2 files: 2 proven, 3 conditional, 1 tested (kept, golden \
+             bytes); 4 codec claims: 3 tested, 1 asserted (not tested); "
+        ),
+        "{risk}"
+    );
+    assert!(
+        risk.contains(
+            "\ntested: a test runs Warrant's check over both functions of a codec claim, or \
+             compares a kept wire group's encodings of chosen values with committed golden \
+             bytes\n  codec (lib)\n    codec::PROTOCOL_VERSION = 3\n      kept from fp \
+             464e17c9a92c3291\n      golden bytes `codec/golden/frames.hex`: 3 values, by \
+             `frames::golden_frames`\n    roundtrip codec::encode_doc -> codec::read_doc\n"
+        ),
+        "{risk}"
+    );
+    git(&repo, &["commit", "--quiet", "-am", "refactored, kept"]);
+
+    // A change to the protocol's bytes, the golden file regenerated in the
+    // same change, and a keep: a weakened warrant.
+    edit(&codec, |text| {
+        text.replace("const TAG_FRAME: u8 = 0xF0;", "const TAG_FRAME: u8 = 0xE0;")
+    });
+    assert!(
+        !golden_tests(),
+        "the golden test fails, and rewrites its file"
+    );
+    assert!(golden_tests());
+    assert_eq!(
+        run(&["wire", "--keep", "codec::PROTOCOL_VERSION"]),
+        (
+            format!(
+                "{DOC_UNCHANGED}codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
+                 codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n{kept}\
+                 codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n\
+                 {RELAY_UNCHANGED}{EVIDENCE_UNCHANGED}"
+            ),
+            Some(0)
+        )
+    );
+    let (out, code) = run_plain(&wire, &["diff", "HEAD"]);
+    assert_eq!(
+        (out.as_str(), code),
+        (
+            "\
+wire codec.lib.wire
+  warrant weakened:
+    version codec::PROTOCOL_VERSION = 3, fp 88447fd85db5011f -> dd67757e5d4fecca
+      fingerprint changed under version 3, kept: a person says the bytes did not change, and golden bytes changed: `codec/golden/frames.hex`
+      changed: const codec::TAG_FRAME
+",
+            Some(0)
+        )
+    );
+    let (_, code) = run_plain(&wire, &["diff", "--fail-on", "weakened", "HEAD"]);
+    assert_eq!(code, Some(1));
+    git(&repo, &["checkout", "--quiet", "--", "."]);
+
+    // A keep with no golden evidence: the index's, a weakened warrant.
+    edit(&codec, |text| {
+        text.replace(
+            "        out.push(*value);\n",
+            "        out.extend_from_slice(&[*value]);\n",
+        )
+    });
+    assert_eq!(run(&["wire", "--keep", "codec::INDEX_VERSION"]).1, Some(0));
+    let (out, code) = run_plain(&wire, &["diff", "HEAD"]);
+    assert_eq!(
+        (out.as_str(), code),
+        (
+            "\
+wire codec.lib.wire
+  warrant weakened:
+    version codec::INDEX_VERSION = 1, fp 81e69965b3bcf1fd -> abe1596465fbf646
+      fingerprint changed under version 1, kept: a person says the bytes did not change
+      changed: fn codec::encode_index
+      end removed: alloc::vec::Vec::push
+",
+            Some(0)
+        )
+    );
+    let (_, code) = run_plain(&wire, &["diff", "--fail-on", "weakened", "HEAD"]);
+    assert_eq!(code, Some(1));
+    git(&repo, &["checkout", "--quiet", "--", "."]);
+
+    // The protocol's golden test removed: its line is stale, and `wire`
+    // removes it; the kept group is asserted again.
+    edit(&frames, |text| {
+        let start = text
+            .find("/// The protocol's bytes for chosen frames")
+            .unwrap();
+        let end = start + text[start..].find("\n}\n").unwrap() + "\n}\n\n".len();
+        format!("{}{}", &text[..start], &text[end..])
+    });
+    assert_eq!(
+        run(&["check"]),
+        (
+            "error: `warrant/codec.lib.wire` is stale: it has a golden line for \
+             `codec/golden/frames.hex` under `codec::PROTOCOL_VERSION`, which no test checks\n  \
+             = help: run `cargo warrant wire`, and commit `warrant/codec.lib.wire`\n\n\
+             check failed: 1 error\n"
+                .to_owned(),
+            Some(1)
+        )
+    );
+    assert_eq!(
+        run(&["wire"]),
+        (
+            format!(
+                "{GROUPS_UNCHANGED}\
+                 codec.lib.wire: roundtrip codec::encode_doc -> codec::read_doc: unchanged\n\
+                 codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: unchanged\n\
+                 codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: unchanged\n\
+                 codec.lib.wire: roundtrip codec::encode_log -> codec::decode_log: unchanged\n\
+                 codec.lib.wire: golden codec::LOG_VERSION `codec/golden/log.hex`: unchanged\n\
+                 codec.lib.wire: golden codec::PROTOCOL_VERSION `codec/golden/frames.hex`: \
+                 removed: no test checks it against the group any more\n"
+            ),
+            Some(0)
+        )
+    );
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    let (out, code) = run_plain(&wire, &["diff", "HEAD"]);
+    assert_eq!(
+        (out.as_str(), code),
+        (
+            "\
+wire codec.lib.wire
+  warrant weakened:
+    removed: golden codec::PROTOCOL_VERSION `codec/golden/frames.hex`: 3 values, by `frames::golden_frames`
+      no test checks these golden bytes against the group any more
+",
+            Some(0)
+        )
+    );
+    let (risk, _) = run_plain(&wire, &["risk"]);
+    assert!(
+        risk.contains(
+            "\nwire, asserted: a person kept a changed fingerprint under the same version \
+             (`cargo warrant wire --keep`), and nothing checked that the bytes did not change\n  \
+             codec (lib)\n    codec::PROTOCOL_VERSION = 3\n      kept from fp \
+             464e17c9a92c3291\n\n"
+        ),
+        "{risk}"
+    );
     std::fs::remove_dir_all(&repo).unwrap();
 }
 

@@ -31,9 +31,20 @@
 //!
 //! Functions are named by [`crate::codec::keyed`]: a test harness build is
 //! another crate to rustc, whose `DefPathHash`es differ from the crate's.
+//!
+//! Golden bytes (M4c): each call to `warrant_testing::golden(path, values,
+//! encode)` in a test's code is evidence for the wire group of each root
+//! its encode argument reaches, read as above: a root of this crate (a
+//! function with a `wire(...)` claim), or any function of the workspace of
+//! another crate, which `cargo-warrant` matches against the roots' keys in
+//! that crate's `wire` records. `path` must be a string literal: the file
+//! is recorded by its path from the workspace root (`CARGO_MANIFEST_DIR`,
+//! the package's directory, joined with the literal), as `golden` records
+//! (facts v17). Any other path is evidence for nothing.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use rustc_ast::LitKind;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
@@ -42,7 +53,7 @@ use rustc_lint::LateContext;
 use rustc_middle::hir::nested_filter::OnlyBodies;
 use rustc_middle::ty::{self, GenericArgsRef, TyCtxt, TypeVisitableExt, TypeckResults};
 use rustc_span::Span;
-use warrant_core::facts::{CodecProperty, Tested};
+use warrant_core::facts::{CodecProperty, Golden, Tested};
 
 use crate::codec::{self, Claim};
 use crate::{ClaimDiag, WARRANT_TESTED, snapshot};
@@ -50,14 +61,15 @@ use crate::{ClaimDiag, WARRANT_TESTED, snapshot};
 /// The crate whose functions are the checks.
 const CHECKS_CRATE: &str = "warrant_testing";
 
-/// The test unit's `tested` records, sorted, reporting `warrant_tested` at
-/// each check. `in_workspace` says whether a function is the workspace's;
-/// `claimed` whether a local function has claims of its own (a marker).
+/// The test unit's `tested` and `golden` records, sorted, reporting
+/// `warrant_tested` at each check. `in_workspace` says whether a function
+/// is the workspace's; `claimed` whether a local function has claims of
+/// its own (a marker).
 pub fn records(
     cx: &LateContext<'_>,
     in_workspace: &dyn Fn(DefId) -> bool,
     claimed: &dyn Fn(DefId) -> bool,
-) -> Vec<Tested> {
+) -> (Vec<Tested>, Vec<Golden>) {
     let tcx = cx.tcx;
     let claims = codec::claims(cx, false);
     let inserted: HashSet<LocalDefId> = crate::wire::items(tcx)
@@ -79,23 +91,99 @@ pub fn records(
             })
         },
         in_workspace,
+        roots: crate::wire::root_functions(tcx),
     };
     let mut records = BTreeSet::new();
+    let mut golden = BTreeSet::new();
     for (test, name) in tests(tcx) {
         for check in finder.checks(test) {
-            let pairs = finder.pairs(&check);
-            report(cx, &finder, &name, &check, &pairs);
-            for (encoder, decoder) in pairs {
-                records.insert(Tested {
-                    test: name.clone(),
-                    property: check.property,
-                    encoder: codec::keyed(tcx, encoder),
-                    decoder: codec::keyed(tcx, decoder),
-                });
+            match &check.kind {
+                Kind::Codec(property) => {
+                    let pairs = finder.pairs(&check);
+                    report(cx, &finder, &name, &check, *property, &pairs);
+                    for (encoder, decoder) in pairs {
+                        records.insert(Tested {
+                            test: name.clone(),
+                            property: *property,
+                            encoder: codec::keyed(tcx, encoder),
+                            decoder: codec::keyed(tcx, decoder),
+                        });
+                    }
+                }
+                Kind::Golden(path) => {
+                    let roots = finder.roots(&check);
+                    report_golden(cx, &finder, &name, &check, path, &roots);
+                    let Ok(path) = path else {
+                        continue;
+                    };
+                    for root in roots {
+                        golden.insert(Golden {
+                            test: name.clone(),
+                            root: codec::keyed(tcx, root),
+                            path: path.clone(),
+                        });
+                    }
+                }
             }
         }
     }
-    records.into_iter().collect()
+    (records.into_iter().collect(), golden.into_iter().collect())
+}
+
+/// Where the golden file a `golden` call names with the string literal
+/// `literal` is, as its path from the workspace root with `/` between its
+/// parts; or why the lint can't record it.
+fn golden_path(literal: &str) -> Result<String, String> {
+    use std::path::{Component, Path, PathBuf};
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR").ok_or_else(|| {
+        "the lint can't tell which package the test is in: `CARGO_MANIFEST_DIR` is not set"
+            .to_owned()
+    })?;
+    let root = snapshot::workspace_root()
+        .map_err(|error| format!("the lint can't find the workspace's root: {error}"))?;
+    // `.` and `..` resolved by name, as the file may not exist yet.
+    let lexical = |path: &Path| -> PathBuf {
+        let mut out = PathBuf::new();
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    out.pop();
+                }
+                part => out.push(part),
+            }
+        }
+        out
+    };
+    let relative = |manifest_dir: &Path, root: &Path| -> Option<Vec<String>> {
+        let file = lexical(&manifest_dir.join(literal));
+        let parts = file.strip_prefix(lexical(root)).ok()?;
+        parts
+            .components()
+            .map(|part| match part {
+                Component::Normal(part) => part.to_str().map(str::to_owned),
+                _ => None,
+            })
+            .collect()
+    };
+    let manifest_dir = Path::new(&manifest_dir);
+    let parts = relative(manifest_dir, &root)
+        .or_else(|| {
+            // A root or package reached through a symbolic link.
+            relative(
+                &manifest_dir.canonicalize().ok()?,
+                &root.canonicalize().ok()?,
+            )
+        })
+        .ok_or_else(|| format!("`{literal}` is not a file in the workspace"))?;
+    let path = parts.join("/");
+    if !warrant_core::wire::is_golden_path(&path) {
+        return Err(format!(
+            "`{literal}` can't be recorded in a wire file: name a file of the workspace whose \
+             path has no backquote"
+        ));
+    }
+    Ok(path)
 }
 
 /// The crate's tests, each with its path, sorted by path: the local
@@ -143,16 +231,27 @@ fn tests(tcx: TyCtxt<'_>) -> Vec<(LocalDefId, String)> {
 
 /// One call to a check in a test's code.
 struct Check {
-    property: CodecProperty,
+    kind: Kind,
     /// The call.
     span: Span,
     hir_id: HirId,
     /// What its encode and decode arguments reach; `None` for an argument
-    /// the lint can't follow.
+    /// the lint can't follow, and for the decode argument a `golden` call
+    /// does not have.
     encode: Option<HashSet<DefId>>,
     decode: Option<HashSet<DefId>>,
-    /// Where each argument is, for the report.
+    /// Where the encode argument is, and the decode argument (a `golden`
+    /// call's path), for the report.
     spans: (Span, Span),
+}
+
+/// Which check a call runs.
+enum Kind {
+    /// `roundtrip` or `canonical` (M4b).
+    Codec(CodecProperty),
+    /// `golden` (M4c), with the golden file's path from the workspace
+    /// root, or why the lint can't record it.
+    Golden(Result<String, String>),
 }
 
 /// Finds the checks a test runs and what they reach.
@@ -161,6 +260,8 @@ struct Finder<'a, 'tcx> {
     claims: &'a [Claim],
     helper: &'a dyn Fn(DefId) -> bool,
     in_workspace: &'a dyn Fn(DefId) -> bool,
+    /// The crate's wire roots (M4c).
+    roots: HashSet<LocalDefId>,
 }
 
 impl<'tcx> Finder<'_, 'tcx> {
@@ -224,16 +325,54 @@ impl<'tcx> Finder<'_, 'tcx> {
         let (property, encode, decode) = match tcx.item_name(def_id).as_str() {
             "roundtrip" => (CodecProperty::Roundtrip, args.get(1)?, args.get(2)?),
             "canonical" => (CodecProperty::Canonical, args.get(2)?, args.get(1)?),
+            "golden" => {
+                let (path, encode) = (args.first()?, args.get(2)?);
+                let file = match path.kind {
+                    ExprKind::Lit(lit) => match lit.node {
+                        LitKind::Str(literal, _) => golden_path(literal.as_str()),
+                        _ => Err(NOT_A_LITERAL.to_owned()),
+                    },
+                    _ => Err(NOT_A_LITERAL.to_owned()),
+                };
+                return Some(Check {
+                    kind: Kind::Golden(file),
+                    span: expr.span,
+                    hir_id: expr.hir_id,
+                    encode: self.reach(function, typeck, encode),
+                    decode: None,
+                    spans: (encode.span, path.span),
+                });
+            }
             _ => return None,
         };
         Some(Check {
-            property,
+            kind: Kind::Codec(property),
             span: expr.span,
             hir_id: expr.hir_id,
             encode: self.reach(function, typeck, encode),
             decode: self.reach(function, typeck, decode),
             spans: (encode.span, decode.span),
         })
+    }
+
+    /// The functions a `golden` check's encode argument reaches that may
+    /// be wire roots, sorted by key: a root of this crate, or any function
+    /// of the workspace of another crate.
+    fn roots(&self, check: &Check) -> Vec<DefId> {
+        let Some(encode) = &check.encode else {
+            return Vec::new();
+        };
+        let roots: BTreeMap<String, DefId> = encode
+            .iter()
+            .filter(|def_id| self.candidate(**def_id))
+            .filter(|def_id| {
+                def_id
+                    .as_local()
+                    .is_none_or(|local| self.roots.contains(&local))
+            })
+            .map(|def_id| (codec::key(self.tcx, *def_id), *def_id))
+            .collect();
+        roots.into_values().collect()
     }
 
     /// What the argument `arg` reaches, `None` if the lint can't follow
@@ -366,6 +505,9 @@ impl<'tcx> Finder<'_, 'tcx> {
         let (Some(encode), Some(decode)) = (&check.encode, &check.decode) else {
             return Vec::new();
         };
+        let Kind::Codec(property) = check.kind else {
+            return Vec::new();
+        };
         let candidate = |def_id: &&DefId| self.candidate(**def_id);
         let mut pairs = BTreeMap::new();
         for encoder in encode.iter().filter(candidate) {
@@ -376,7 +518,7 @@ impl<'tcx> Finder<'_, 'tcx> {
                 let counts = match encoder.as_local() {
                     Some(local) => self.claims.iter().any(|claim| {
                         claim.encoder == local
-                            && claim.property == check.property
+                            && claim.property == property
                             && claim.decoder == *decoder
                     }),
                     None => true,
@@ -401,10 +543,10 @@ fn report(
     finder: &Finder<'_, '_>,
     test: &str,
     check: &Check,
+    property: CodecProperty,
     pairs: &[(DefId, DefId)],
 ) {
     let tcx = cx.tcx;
-    let property = check.property;
     let (message, span_notes, helps) = if pairs.is_empty() {
         let side = |reached: &Option<HashSet<DefId>>, span: Span, what: &str| {
             let note = match reached {
@@ -468,6 +610,107 @@ fn report(
             message,
             span_notes,
             notes: Vec::new(),
+            helps,
+        },
+    );
+}
+
+/// Why a `golden` call's path is not recorded, when it is not a string
+/// literal.
+const NOT_A_LITERAL: &str = "the lint reads the golden file's path only from a string literal";
+
+/// Reports `warrant_tested` at the `golden` check `check` in the test
+/// `test` (M4c): the wire groups it is evidence for, with its file, or,
+/// when none, what its encode argument reaches and why its path is not
+/// recorded.
+fn report_golden(
+    cx: &LateContext<'_>,
+    finder: &Finder<'_, '_>,
+    test: &str,
+    check: &Check,
+    path: &Result<String, String>,
+    roots: &[DefId],
+) {
+    let tcx = cx.tcx;
+    let names = |def_ids: &mut dyn Iterator<Item = DefId>| -> Vec<String> {
+        let mut names: Vec<String> = def_ids
+            .map(|def_id| format!("`{}`", codec::key(tcx, def_id)))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    let (message, span_notes, notes, helps) = match path {
+        Ok(path) if !roots.is_empty() => (
+            format!(
+                "this `golden` check in `{test}` is evidence, with `{path}`, for the wire group of \
+                 {}",
+                names(&mut roots.iter().copied()).join(", ")
+            ),
+            Vec::new(),
+            if roots.iter().any(|root| !root.is_local()) {
+                vec![
+                    "a function of another crate counts for the wire group it is a root of"
+                        .to_owned(),
+                ]
+            } else {
+                Vec::new()
+            },
+            Vec::new(),
+        ),
+        _ => {
+            let encode = match &check.encode {
+                None => "the lint can't follow this encode argument: write a closure, or name \
+                         the function"
+                    .to_owned(),
+                Some(reached) => {
+                    let reached =
+                        names(&mut reached.iter().copied().filter(|d| finder.candidate(*d)));
+                    if !roots.is_empty() {
+                        format!(
+                            "this encode argument reaches {}, {}",
+                            names(&mut roots.iter().copied()).join(", "),
+                            if roots.iter().all(|root| root.is_local()) {
+                                "with a `wire(...)` claim"
+                            } else {
+                                "which may be the root of a wire group"
+                            }
+                        )
+                    } else if reached.is_empty() {
+                        "this encode argument reaches no function of the workspace".to_owned()
+                    } else {
+                        format!(
+                            "this encode argument reaches {}, and no root of a wire group (a \
+                             function with a `wire(...)` claim)",
+                            reached.join(", ")
+                        )
+                    }
+                }
+            };
+            let mut span_notes = vec![(check.spans.0, encode)];
+            if let Err(why) = path {
+                span_notes.push((check.spans.1, why.clone()));
+            }
+            (
+                format!("this `golden` check in `{test}` is evidence for no wire group"),
+                span_notes,
+                Vec::new(),
+                vec![
+                    "a `golden` check backs the wire group of each root its encode argument \
+                     reaches, its file named by a string literal"
+                        .to_owned(),
+                ],
+            )
+        }
+    };
+    tcx.emit_node_span_lint(
+        WARRANT_TESTED,
+        check.hir_id,
+        check.span,
+        ClaimDiag {
+            message,
+            span_notes,
+            notes,
             helps,
         },
     );

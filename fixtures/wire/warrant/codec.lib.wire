@@ -124,3 +124,5 @@ roundtrip codec::encode_doc -> codec::read_doc: tested by `frames::roundtrip_doc
 roundtrip codec::encode_frame -> codec::decode_frame: tested by `codec::tests::listed`, `frames::roundtrip_frames`
 canonical codec::encode_frame -> codec::decode_frame: tested by `frames::canonical_frames`
 roundtrip codec::encode_log -> codec::decode_log: not tested
+golden codec::LOG_VERSION `codec/golden/log.hex`: 3 values, by `codec::tests::golden_log`
+golden codec::PROTOCOL_VERSION `codec/golden/frames.hex`: 3 values, by `frames::golden_frames`

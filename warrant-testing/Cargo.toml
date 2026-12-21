@@ -1,6 +1,6 @@
 [package]
 name = "warrant-testing"
-description = "Round-trip and canonical-form checks whose calls back Warrant's codec claims"
+description = "Round-trip, canonical-form and golden-bytes checks whose calls back Warrant's codec claims and kept wire groups"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

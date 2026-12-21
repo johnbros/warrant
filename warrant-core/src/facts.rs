@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v16: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v17: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -127,17 +127,19 @@
 //!   [`crate::flux::attributes`] writes it, or `(unread: <where from>)`
 //!   when the item's attributes may come from a macro the lint can't see
 //!   into. `cargo warrant prove` reads them with [`crate::flux::Marks`].
-//! - `wire <root> <constant> <crate> <path> <value>` (v12, M4a) for each
-//!   function of the unit with a `wire(version = PATH)` claim (a *root*):
-//!   the version constant it names, by its hash, its crate and its path as
-//!   `cargo warrant wire` prints it (the crate's name, then the path the
-//!   claims snapshot would print), and its value as rustc evaluates it, in
-//!   decimal. `cargo warrant wire` and `check` group the roots by constant
-//!   across the workspace (`crate::wire`).
-//! - `also <root> <constant> <crate> <path> <value>` (v15, #106) for each
-//!   `also = PATH` of a root's `wire(...)` claim: a further version
-//!   constant of the root's group, written as the `wire` record writes the
-//!   group's own.
+//! - `wire <root> <constant> <crate> <path> <value> <root key>` (v12,
+//!   M4a) for each function of the unit with a `wire(version = PATH)` claim
+//!   (a *root*): the version constant it names, by its hash, its crate and
+//!   its path as `cargo warrant wire` prints it (the crate's name, then the
+//!   path the claims snapshot would print), and its value as rustc
+//!   evaluates it, in decimal; then the root's key (v17, M4c), as a `codec`
+//!   record names an encoder, so that `golden` records can name it.
+//!   `cargo warrant wire` and `check` group the roots by constant across
+//!   the workspace (`crate::wire`).
+//! - `also <root> <constant> <crate> <path> <value> <root key>` (v15,
+//!   #106) for each `also = PATH` of a root's `wire(...)` claim: a further
+//!   version constant of the root's group, written as the `wire` record
+//!   writes the group's own.
 //! - `given <impl> <crate> <trait>` (v13, #103) for each method of an impl
 //!   of a trait outside the workspace (std's `Write`, `From`), for a type
 //!   of the workspace, that the unit hands to generic code: the impl is
@@ -170,12 +172,20 @@
 //!   closure that reaches the encoder and a decode closure that reaches the
 //!   decoder, each named by crate and key. `cargo warrant wire` matches
 //!   them to the `codec` records of the encoders' units.
+//! - `golden <test> <root crate> <root key> <path>` (v17, M4c), only in a
+//!   test unit: a test of the unit runs `warrant_testing::golden` with an
+//!   encode closure that reaches a function of the workspace which may be
+//!   a wire root (one of the unit's own crate only if it is one), named by
+//!   crate and key, and a string literal for the golden file, given as its
+//!   path from the workspace root (`codec/golden/frames.hex`). `cargo
+//!   warrant wire` matches the function to the `wire` records' root keys.
 //! - `snapshot <line>`, once per line of the unit's rendered claims
 //!   snapshot, in order; none when the unit has no snapshot file.
 //!
 //! A test unit (a target built with `--test`: a crate's unit tests, an
 //! integration test, a binary's tests) has kind `test` in its header and
-//! holds only `tested` records (v14, M4b): it has no snapshot, and its
+//! holds only `tested` and `golden` records (v14, M4b; v17, M4c): it has
+//! no snapshot, and its
 //! functions, edges and items are the crate's again, or tests.
 //!
 //! Claims that are empty are written `(none)`.
@@ -212,8 +222,10 @@ use crate::{Claims, Marks};
 /// `14` adds `codec`, the round-trip and canonical-form claims, and test
 /// units, of kind `test`, with their `tested` records (M4b). `15` adds
 /// `also`, the further version constants of wire claims (#106). `16` gives
-/// each `site` record the extent of the function's body (#111).
-pub const FACTS_VERSION: u32 = 16;
+/// each `site` record the extent of the function's body (#111). `17` adds
+/// the root's key to `wire` and `also`, and `golden` records in test units
+/// (M4c).
+pub const FACTS_VERSION: u32 = 17;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -505,6 +517,9 @@ pub struct WireRoot {
     pub path: String,
     /// Its value, in decimal, with a `-` if negative.
     pub value: String,
+    /// The root's key ([`Keyed::key`], v17): how a `golden` record names
+    /// it.
+    pub key: String,
 }
 
 /// A method of an impl of a trait outside the workspace, for a type of the
@@ -600,6 +615,19 @@ pub struct Tested {
     pub decoder: Keyed,
 }
 
+/// A test that runs `warrant_testing::golden` over a function that may be
+/// a wire root (v17, M4c).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Golden {
+    /// The test, by its path in the test unit (`tests::golden_log`).
+    pub test: String,
+    /// A function its encode closure reaches.
+    pub root: Keyed,
+    /// The golden file, by its path from the workspace root, with `/`
+    /// between its parts (`codec/golden/frames.hex`).
+    pub path: String,
+}
+
 /// What the lint knows about one compiled unit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -655,6 +683,8 @@ pub struct Facts {
     pub codec: Vec<CodecClaim>,
     /// In a test unit, its tests' `warrant_testing` checks (v14).
     pub tested: Vec<Tested>,
+    /// In a test unit, its tests' `warrant_testing::golden` calls (v17).
+    pub golden: Vec<Golden>,
     /// The unit's rendered claims snapshot, `None` if it has none (its file
     /// would be removed).
     pub snapshot: Option<String>,
@@ -877,8 +907,8 @@ impl Facts {
         wire.dedup();
         let wire = wire.into_iter().map(|root| {
             format!(
-                "wire\t{}\t{}\t{}\t{}\t{}",
-                root.root, root.constant, root.crate_name, root.path, root.value
+                "wire\t{}\t{}\t{}\t{}\t{}\t{}",
+                root.root, root.constant, root.crate_name, root.path, root.value, root.key
             )
         });
         let mut also = self.also.clone();
@@ -886,8 +916,8 @@ impl Facts {
         also.dedup();
         let also = also.into_iter().map(|root| {
             format!(
-                "also\t{}\t{}\t{}\t{}\t{}",
-                root.root, root.constant, root.crate_name, root.path, root.value
+                "also\t{}\t{}\t{}\t{}\t{}\t{}",
+                root.root, root.constant, root.crate_name, root.path, root.value, root.key
             )
         });
         let mut given = self.given.clone();
@@ -928,6 +958,15 @@ impl Facts {
                 tested.decoder.key
             )
         });
+        let mut golden = self.golden.clone();
+        golden.sort();
+        golden.dedup();
+        let golden = golden.into_iter().map(|golden| {
+            format!(
+                "golden\t{}\t{}\t{}\t{}",
+                golden.test, golden.root.crate_name, golden.root.key, golden.path
+            )
+        });
         for record in records
             .into_iter()
             .chain(vouched)
@@ -943,6 +982,7 @@ impl Facts {
             .chain(given)
             .chain(codec)
             .chain(tested)
+            .chain(golden)
         {
             text.push_str(&record);
             text.push('\n');
@@ -1086,8 +1126,11 @@ impl Facts {
                     })
                 }
                 ["uses", from, to] => facts.uses.push((hash(from)?, hash(to)?)),
-                ["wire", root, constant, crate_name, path, value]
-                    if !crate_name.is_empty() && !path.is_empty() && is_integer(value) =>
+                ["wire", root, constant, crate_name, path, value, key]
+                    if !crate_name.is_empty()
+                        && !path.is_empty()
+                        && is_integer(value)
+                        && !key.is_empty() =>
                 {
                     facts.wire.push(WireRoot {
                         root: hash(root)?,
@@ -1095,10 +1138,14 @@ impl Facts {
                         crate_name: crate_name.to_owned(),
                         path: path.to_owned(),
                         value: value.to_owned(),
+                        key: key.to_owned(),
                     })
                 }
-                ["also", root, constant, crate_name, path, value]
-                    if !crate_name.is_empty() && !path.is_empty() && is_integer(value) =>
+                ["also", root, constant, crate_name, path, value, key]
+                    if !crate_name.is_empty()
+                        && !path.is_empty()
+                        && is_integer(value)
+                        && !key.is_empty() =>
                 {
                     facts.also.push(WireRoot {
                         root: hash(root)?,
@@ -1106,6 +1153,7 @@ impl Facts {
                         crate_name: crate_name.to_owned(),
                         path: path.to_owned(),
                         value: value.to_owned(),
+                        key: key.to_owned(),
                     })
                 }
                 ["given", impl_fn, crate_name, trait_path]
@@ -1166,6 +1214,20 @@ impl Facts {
                             crate_name: decoder_crate.to_owned(),
                             key: decoder_key.to_owned(),
                         },
+                    })
+                }
+                ["golden", test, root_crate, root_key, path]
+                    if [test, root_crate, root_key, path]
+                        .iter()
+                        .all(|field| !field.is_empty()) =>
+                {
+                    facts.golden.push(Golden {
+                        test: test.to_owned(),
+                        root: Keyed {
+                            crate_name: root_crate.to_owned(),
+                            key: root_key.to_owned(),
+                        },
+                        path: path.to_owned(),
                     })
                 }
                 ["end", from, crate_name, path, kind]
@@ -1235,7 +1297,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v16: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v17: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -1454,6 +1516,7 @@ mod tests {
                     crate_name: "store".to_owned(),
                     path: "PROTOCOL_VERSION".to_owned(),
                     value: "7".to_owned(),
+                    key: "store::pricing::sales_tax".to_owned(),
                 },
                 WireRoot {
                     root: h(1),
@@ -1461,6 +1524,7 @@ mod tests {
                     crate_name: "ids".to_owned(),
                     path: "save::VERSION".to_owned(),
                     value: "-1".to_owned(),
+                    key: "<store::log::LogLines as std::iter::Iterator>::next".to_owned(),
                 },
             ],
             also: vec![WireRoot {
@@ -1469,6 +1533,7 @@ mod tests {
                 crate_name: "store".to_owned(),
                 path: "RULES".to_owned(),
                 value: "12".to_owned(),
+                key: "store::pricing::sales_tax".to_owned(),
             }],
             given: vec![
                 Given {
@@ -1494,6 +1559,7 @@ mod tests {
                 decoder_path: "Id::decode".to_owned(),
             }],
             tested: Vec::new(),
+            golden: Vec::new(),
             snapshot: Some(
                 "# header\norders::Notifier::notify = effects(network)  # trait\n".into(),
             ),
@@ -1505,7 +1571,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v16: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v17: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -1531,9 +1597,9 @@ mod tests {
              site\t00000000000000000000000000000002\tstore/src/pricing.rs:4:1\tpricing-sales_tax\tstore/src/pricing.rs:4:40-6:2\n\
              flux\t00000000000000000000000000000002\t0\tfn\ttrusted\n\
              flux\t00000000000000000000000000000002\t1\tmod pricing\topts(check_overflow = \"none\")\n\
-             wire\t00000000000000000000000000000001\t0000000000000000000000000000000b\tids\tsave::VERSION\t-1\n\
-             wire\t00000000000000000000000000000002\t0000000000000000000000000000000a\tstore\tPROTOCOL_VERSION\t7\n\
-             also\t00000000000000000000000000000002\t0000000000000000000000000000000d\tstore\tRULES\t12\n\
+             wire\t00000000000000000000000000000001\t0000000000000000000000000000000b\tids\tsave::VERSION\t-1\t<store::log::LogLines as std::iter::Iterator>::next\n\
+             wire\t00000000000000000000000000000002\t0000000000000000000000000000000a\tstore\tPROTOCOL_VERSION\t7\tstore::pricing::sales_tax\n\
+             also\t00000000000000000000000000000002\t0000000000000000000000000000000d\tstore\tRULES\t12\tstore::pricing::sales_tax\n\
              given\t00000000000000000000000000000004\tcore\tcore::clone::Clone\n\
              given\t00000000000000000000000000000005\tcore\tcore::iter::traits::iterator::Iterator\n\
              codec\t00000000000000000000000000000002\troundtrip\tstore::pricing::sales_tax\t0000000000000000000000000000000c\tids\t<ids::Id as ids::Decode>::decode\tId::decode\n\
@@ -1574,7 +1640,8 @@ mod tests {
         assert_eq!(read.snapshot, sample().snapshot);
     }
 
-    /// A test unit (v14, M4b): kind `test`, `tested` records only.
+    /// A test unit (v14, M4b): kind `test`, `tested` and `golden` (v17,
+    /// M4c) records only.
     #[test]
     fn test_units() {
         let keyed = |crate_name: &str, key: &str| Keyed {
@@ -1599,25 +1666,35 @@ mod tests {
                     decoder: keyed("codec", "codec::decode_frame"),
                 },
             ],
+            golden: vec![Golden {
+                test: "golden_frames".to_owned(),
+                root: keyed("codec", "codec::encode_frame"),
+                path: "codec/golden/frames.hex".to_owned(),
+            }],
             ..Facts::default()
         };
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v16: crate `frames` (test), warrant-lint 0.0.0\n\
+            "# warrant facts v17: crate `frames` (test), warrant-lint 0.0.0\n\
              tested\tcanonical_frames\tcanonical\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n\
-             tested\troundtrip_frames\troundtrip\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n"
+             tested\troundtrip_frames\troundtrip\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n\
+             golden\tgolden_frames\tcodec\tcodec::encode_frame\tcodec/golden/frames.hex\n"
         );
         let read = Facts::parse(&text).unwrap();
         assert_eq!(read.render(), text);
         assert_eq!(read.kind, "test");
+        assert_eq!(read.golden, facts.golden);
         for bad in [
             "tested\tt\tsideways\tcodec\t::e\tcodec\t::d",
             "tested\tt\troundtrip\tcodec\t\tcodec\t::d",
+            "golden\tt\tcodec\tcodec::e\t",
+            "golden\tt\tcodec\tcodec::e",
+            "wire\t00000000000000000000000000000002\t0000000000000000000000000000000a\tstore\tV\t7",
             "codec\t00000000000000000000000000000002\troundtrip\t::e\t0000000000000000000000000000000c\tids\t::d",
         ] {
             let text =
-                format!("# warrant facts v16: crate `a` (test), warrant-lint 0.0.0\n{bad}\n");
+                format!("# warrant facts v17: crate `a` (test), warrant-lint 0.0.0\n{bad}\n");
             assert_eq!(Facts::parse(&text), Err(FactsError::Record(2)), "{bad}");
         }
     }
@@ -1698,7 +1775,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v16: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v17: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -1744,7 +1821,7 @@ mod tests {
             Facts::parse("# warrant facts v9: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(9))
         );
-        let header = "# warrant facts v16: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v17: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -1810,7 +1887,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v16"
+            "line 1: the facts are format v1, and this reader reads v17"
         );
     }
 }
