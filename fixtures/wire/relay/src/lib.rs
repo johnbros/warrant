@@ -23,3 +23,22 @@ impl std::io::Write for Conn {
 pub fn send(frame: types::Frame, conn: &mut Conn) -> std::io::Result<()> {
     codec::encode_log(frame, conn)
 }
+
+/// A connection's mode. No encoder reaches it: a change to it moves no
+/// group (#108).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Plain,
+    Framed,
+}
+
+/// Whether `a` equals `b`: generic, and called here with a `Mode`, which
+/// hands `Mode`'s `PartialEq` impl to generic code of the workspace.
+fn same<T: PartialEq>(a: T, b: T) -> bool {
+    a == b
+}
+
+/// Whether `mode` is plain.
+pub fn is_plain(mode: Mode) -> bool {
+    same(mode, Mode::Plain)
+}

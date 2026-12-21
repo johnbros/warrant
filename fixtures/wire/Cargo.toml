@@ -13,6 +13,14 @@
 # members, `types`'s, and `relay`'s, a crate that depends on `codec` and
 # hands its writer to the encoder.
 #
+# The index's encoder writes a `BTreeMap<types::Key, u8>` in key order, so
+# `Key`'s `Ord` impls are members though no call names them (#109). The
+# save's encoder hands a function pointer to std's `map`, an open end
+# (#104). The protocol's decoder calls `codec::same`, a private generic
+# helper, with `u8` only: it is resolved with `u8`, so the group stays
+# closed, and `relay::Mode`, whose `PartialEq` impl `relay` hands to
+# generic code, is no member (#108).
+#
 # From M4b, the protocol's encoder also claims `roundtrip(decode_frame)`
 # and `canonical(decode_frame)`, backed by tests that run `warrant-testing`'s
 # checks: `codec::tests::listed`, a unit test over a hand-written list, and

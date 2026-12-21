@@ -16,7 +16,7 @@
 //!   const codec::TAG_JOIN 4b7a3d2e29b989f0
 //!   end core::<u32>::to_le_bytes
 //!   package adler2 2.0.1 registry
-//!   open types::Sink::write: dynamic dispatch, or a generic parameter whose type is not known
+//!   open types::Sink::write: dynamic dispatch, or a generic parameter whose type is not known, in codec::encode_save
 //!   # kept from fp 0123456789abcdef
 //! ```
 //!
@@ -27,7 +27,9 @@
 //! then what the fingerprint is computed from: the members, each with its
 //! kind and own digest, in the order `fn`, `macro`, `type`, `const`,
 //! `static`, each sorted by name; the written ends; the packages; the open
-//! ends with why each is open. Items are named by their crate, then their
+//! ends with why each is open and, for a call that resolved to no one
+//! function, the members it is in, whose generic parameter or `dyn` value
+//! left it so (#108). Items are named by their crate, then their
 //! path in it (`codec::<Dir as std::clone::Clone>::clone`). A block may end
 //! with `# kept from fp <hex>`: the fingerprint changed under the same
 //! version and a person said the bytes did not (`cargo warrant wire
@@ -99,7 +101,7 @@ pub struct Block {
     pub ends: Vec<String>,
     /// The packages, `<name> <version> <source>`, sorted.
     pub packages: Vec<String>,
-    /// The open ends, `<name>: <why>`, sorted.
+    /// The open ends, `<name>: <why>[, in <members>]`, sorted.
     pub open: Vec<String>,
     /// The fingerprint the version was first recorded with, when a person
     /// kept a changed one under it.
@@ -372,11 +374,18 @@ impl Block {
         let mut open: BTreeSet<String> = closure
             .open
             .iter()
-            .map(|(krate, path)| {
-                if krate == NO_CRATE {
+            .map(|key @ (krate, path)| {
+                let why = if krate == NO_CRATE {
                     format!("{path}: {OPEN_VALUE}")
                 } else {
                     format!("{}: {OPEN_TRAIT}", end_name(krate, path))
+                };
+                match closure.open_in.get(key) {
+                    Some(members) if !members.is_empty() => format!(
+                        "{why}, in {}",
+                        members.iter().cloned().collect::<Vec<_>>().join(", ")
+                    ),
+                    _ => why,
                 }
             })
             .collect();
@@ -1467,7 +1476,7 @@ mod tests {
                  end le::put\n  \
                  package adler2 2.0.1 registry\n  \
                  open le: {OPEN_CRATE}\n  \
-                 open types::Sink::write: {OPEN_TRAIT}\n",
+                 open types::Sink::write: {OPEN_TRAIT}, in codec::encode_save\n",
                 groups[0].block.fingerprint,
                 d(1, 1),
                 d(1, 0),

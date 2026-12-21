@@ -68,7 +68,7 @@
 //! outside the crate is also an end, by crate and path, so the crate's
 //! facts alone give a closure in the crate scope.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -77,6 +77,7 @@ use rustc_hir::def_id::{CrateNum, DefId, LocalDefId};
 use rustc_hir::{Expr, ExprKind, HirId, Path, QPath};
 use rustc_lint::LateContext;
 use rustc_middle::traits::{BuiltinImplSource, ImplSource};
+use rustc_middle::ty::adjustment::{Adjust, PointerCoercion};
 use rustc_middle::ty::fast_reject::DeepRejectCtxt;
 use rustc_middle::ty::print::with_no_visible_paths;
 use rustc_middle::ty::{self, GenericArgsRef, Ty, TyCtxt, TypeVisitableExt, Upcast};
@@ -123,6 +124,200 @@ pub struct Reach {
     /// impls an item's open ends were followed into (see
     /// [`Reach::forward`]).
     forwarded: RefCell<HashSet<(LocalDefId, DefId)>>,
+    /// For each function whose open ends at a generic parameter may be
+    /// resolved at its callers (see [`resolvable`], #108), what its
+    /// expressions that involve its generic parameters noted, kept apart
+    /// until every use of it in the crate is known.
+    deferred: RefCell<HashMap<LocalDefId, Deferred>>,
+    /// The function whose [`Deferred`] noting goes to, while one of its
+    /// expressions that involve its generic parameters is noted.
+    deferring: Cell<Option<LocalDefId>>,
+    /// For each function, whether it is [`resolvable`], worked out when
+    /// first asked.
+    resolvable: RefCell<HashMap<LocalDefId, bool>>,
+}
+
+/// What a [`resolvable`] function's expressions that involve its generic
+/// parameters noted with those parameters unknown (#108). Where every use
+/// of the function in the crate has concrete type arguments, the
+/// expressions are noted again once per use, with its arguments, and this
+/// is dropped; otherwise it is what the function reaches, as before.
+#[derive(Default)]
+struct Deferred {
+    /// What they refer to, open ends included.
+    refs: HashSet<Target>,
+    /// The macro expansions walked for them (see [`Reach::macros`]).
+    expansions: HashSet<rustc_span::ExpnId>,
+    /// The traits whose blanket impls their open ends were followed into
+    /// (see [`Reach::forward`]).
+    forwarded: HashSet<DefId>,
+    /// The expressions, in the order the walk met them.
+    exprs: Vec<HirId>,
+}
+
+/// std's collections whose behaviour comes from impls of one of their type
+/// arguments (#109), by diagnostic item: which argument, and the traits
+/// whose impls for it decide what the collection does. Iterating a
+/// `BTreeMap` calls no `Ord`, but the order it yields is its key type's
+/// `Ord`, fixed by whoever inserted; so a function naming one of these
+/// types, in its signature or its body, reaches the impls of these traits
+/// for a type of the workspace in that argument, and a generic parameter
+/// there is an open end at each trait. Data, extended as needed.
+const ELEMENT_IMPLS: &[(&str, usize, &[&str])] = &[
+    ("BTreeMap", 0, &["Ord", "PartialOrd", "PartialEq", "Eq"]),
+    ("BTreeSet", 0, &["Ord", "PartialOrd", "PartialEq", "Eq"]),
+    ("BinaryHeap", 0, &["Ord", "PartialOrd", "PartialEq", "Eq"]),
+    ("HashMap", 0, &["Hash", "PartialEq", "Eq"]),
+    ("HashSet", 0, &["Hash", "PartialEq", "Eq"]),
+];
+
+/// Whether `def_id` is a function whose open ends at its generic parameters
+/// may be resolved at its callers, as monomorphisation would (#108): a
+/// free function or inherent method of the crate, generic over a type or
+/// a constant, that no other crate can reach or call by name. Whether
+/// every use of it has concrete type arguments is found later (see
+/// [`uses`]).
+fn resolvable(tcx: TyCtxt<'_>, def_id: LocalDefId) -> bool {
+    match tcx.def_kind(def_id) {
+        DefKind::Fn => {}
+        DefKind::AssocFn
+            if tcx.def_kind(tcx.local_parent(def_id)) == (DefKind::Impl { of_trait: false }) => {}
+        _ => return false,
+    }
+    tcx.generics_of(def_id).requires_monomorphization(tcx)
+        && !tcx.effective_visibilities(()).is_reachable(def_id)
+        && !tcx.codegen_fn_attrs(def_id).contains_extern_indicator()
+}
+
+/// Every use, in the crate, of each function of `wanted`: the generic
+/// arguments of each call or mention as a value, in the order the bodies
+/// are met, each once; `None` for a function used once with arguments
+/// that are not all known (a generic parameter of the user's).
+fn uses<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    wanted: &HashSet<LocalDefId>,
+) -> HashMap<LocalDefId, Option<Vec<GenericArgsRef<'tcx>>>> {
+    let mut found: HashMap<LocalDefId, Option<Vec<GenericArgsRef<'tcx>>>> = HashMap::new();
+    let mut record = |def_id: DefId, args: GenericArgsRef<'tcx>| {
+        let Some(local) = def_id.as_local().filter(|local| wanted.contains(local)) else {
+            return;
+        };
+        let args = tcx.erase_and_anonymize_regions(args);
+        let entry = found.entry(local).or_insert_with(|| Some(Vec::new()));
+        if args.has_param()
+            || args.has_infer()
+            || args.references_error()
+            || args.has_escaping_bound_vars()
+        {
+            *entry = None;
+        } else if let Some(list) = entry
+            && !list.contains(&args)
+        {
+            list.push(args);
+        }
+    };
+    for owner in tcx.hir_body_owners() {
+        if tcx.typeck_root_def_id_local(owner) != owner {
+            continue;
+        }
+        let typeck = tcx.typeck(owner);
+        // A function named, called or not, has a function item type there,
+        // which may also sit inside another type.
+        for (_, ty) in typeck.node_types().items_in_stable_order() {
+            for ty in ty.walk().filter_map(|arg| arg.as_type()) {
+                if let ty::FnDef(def_id, args) = *ty.kind() {
+                    record(def_id, args.skip_binder());
+                }
+            }
+        }
+        // A method call names its method only here.
+        for (local_id, res) in typeck.type_dependent_defs().items_in_stable_order() {
+            if let Ok((DefKind::AssocFn | DefKind::Fn, def_id)) = *res {
+                let hir_id = HirId {
+                    owner: typeck.hir_owner,
+                    local_id,
+                };
+                record(def_id, typeck.node_args(hir_id));
+            }
+        }
+    }
+    found
+}
+
+/// Whether `ty` holds a function pointer: a function value whose function
+/// is not known from its type (#104).
+fn mentions_fn_ptr(ty: Ty<'_>) -> bool {
+    ty.walk()
+        .filter_map(|arg| arg.as_type())
+        .any(|ty| matches!(ty.kind(), ty::FnPtr(..)))
+}
+
+/// Whether a call with arguments `args` hands over a function pointer whose
+/// function is not known (#104): an argument whose type holds one, other
+/// than a function item or closure converted to one right there
+/// (`LazyLock::new(|| ..)`, `map(mask as fn(u8) -> u8)`), whose code is
+/// reached as a function named as a value, or as the caller's own. `ty_in`
+/// instantiates a type read from the body (see [`Reach::note_expr_with`]).
+fn unknown_fn_ptrs<'tcx>(
+    cx: &LateContext<'tcx>,
+    args: &[&'tcx Expr<'tcx>],
+    ty_in: &dyn Fn(Ty<'tcx>) -> Ty<'tcx>,
+) -> bool {
+    let typeck = cx.typeck_results();
+    args.iter().any(|arg| {
+        if !mentions_fn_ptr(ty_in(typeck.expr_ty_adjusted(arg))) {
+            return false;
+        }
+        let converted = typeck.expr_adjustments(arg).iter().any(|adjustment| {
+            matches!(
+                adjustment.kind,
+                Adjust::Pointer(
+                    PointerCoercion::ReifyFnPointer(_) | PointerCoercion::ClosureFnPointer(_)
+                )
+            )
+        });
+        let cast = matches!(arg.kind, ExprKind::Cast(inner, _)
+            if matches!(typeck.expr_ty(inner).kind(), ty::FnDef(..) | ty::Closure(..)));
+        !(converted || cast)
+    })
+}
+
+/// Whether what [`Reach::note_expr`] reads for `expr`, in the body of
+/// `caller`, mentions a generic parameter: its generic arguments, its type
+/// and adjustments, or those of the call it is.
+fn involves_params<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>, caller: DefId) -> bool {
+    let tcx = cx.tcx;
+    let typeck = cx.typeck_results();
+    let param = |ty: Ty<'tcx>| tcx.erase_and_anonymize_regions(ty).has_param();
+    tcx.erase_and_anonymize_regions(typeck.node_args(expr.hir_id))
+        .has_param()
+        || param(typeck.expr_ty(expr))
+        || typeck
+            .expr_adjustments(expr)
+            .iter()
+            .any(|adjustment| param(adjustment.target))
+        || match call_of(cx, expr, caller) {
+            Some(CallKind::Direct(call)) => tcx.erase_and_anonymize_regions(call.args).has_param(),
+            Some(CallKind::Value(ty, _)) => param(ty),
+            None => false,
+        }
+}
+
+/// [`ELEMENT_IMPLS`], resolved: each collection type, the index of the
+/// argument that decides, and the traits. A name std does not have here
+/// is left out.
+fn element_impls(tcx: TyCtxt<'_>) -> Vec<(DefId, usize, Vec<DefId>)> {
+    let item = |name: &str| tcx.get_diagnostic_item(rustc_span::Symbol::intern(name));
+    ELEMENT_IMPLS
+        .iter()
+        .filter_map(|(collection, index, traits)| {
+            Some((
+                item(collection)?,
+                *index,
+                traits.iter().filter_map(|name| item(name)).collect(),
+            ))
+        })
+        .collect()
 }
 
 /// How [`Reach::select`] treats what it can't select an impl for.
@@ -135,6 +330,10 @@ struct Selecting {
     /// The selected impls of traits outside the workspace are given (see
     /// [`Reach::given`]).
     give: bool,
+    /// With `open`, a function pointer met by a function-trait bound is a
+    /// call through a function value too: the call hands one over whose
+    /// function is not known (see [`unknown_fn_ptrs`], #104).
+    fn_ptrs: bool,
 }
 
 /// Whether `trait_id` is `FnPtr`, which only the compiler implements, and
@@ -292,6 +491,15 @@ impl Reach {
     }
 
     fn add(&self, owner: LocalDefId, target: Target) {
+        if self.deferring.get() == Some(owner) {
+            self.deferred
+                .borrow_mut()
+                .entry(owner)
+                .or_default()
+                .refs
+                .insert(target);
+            return;
+        }
         self.refs
             .borrow_mut()
             .entry(owner)
@@ -315,7 +523,17 @@ impl Reach {
         let mut span = span;
         while span.from_expansion() {
             let expn = span.ctxt().outer_expn();
-            if !self.expansions.borrow_mut().insert((owner, expn)) {
+            let fresh = if self.deferring.get() == Some(owner) {
+                self.deferred
+                    .borrow_mut()
+                    .entry(owner)
+                    .or_default()
+                    .expansions
+                    .insert(expn)
+            } else {
+                self.expansions.borrow_mut().insert((owner, expn))
+            };
+            if !fresh {
                 return;
             }
             let data = expn.expn_data();
@@ -355,7 +573,9 @@ impl Reach {
     /// is in: a path resolved through a type, the function a call runs, an
     /// open end, the impls a generic callee's bounds select, a `Deref` impl
     /// run implicitly. `caller` is the function whose body it is in (its
-    /// typeck root).
+    /// typeck root). In a [`resolvable`] function, an expression that
+    /// involves its generic parameters is noted apart, to be noted again
+    /// with each use's arguments once the uses are known (#108).
     pub fn note_expr<'tcx>(
         &self,
         cx: &LateContext<'tcx>,
@@ -367,7 +587,55 @@ impl Reach {
         let Some(owner) = self.owner(tcx, expr.hir_id) else {
             return;
         };
+        let deferred = caller == owner.to_def_id()
+            && *self
+                .resolvable
+                .borrow_mut()
+                .entry(owner)
+                .or_insert_with(|| resolvable(tcx, owner))
+            && involves_params(cx, expr, caller);
+        if !deferred {
+            self.note_expr_with(cx, owner, expr, caller, in_workspace, None);
+            return;
+        }
+        self.deferred
+            .borrow_mut()
+            .entry(owner)
+            .or_default()
+            .exprs
+            .push(expr.hir_id);
+        self.deferring.set(Some(owner));
+        self.note_expr_with(cx, owner, expr, caller, in_workspace, None);
+        self.deferring.set(None);
+    }
+
+    /// [`Reach::note_expr`]'s work, for `owner`, with the generic arguments
+    /// and types read from the body instantiated with `instance` where
+    /// given: the arguments of one use of a [`resolvable`] function.
+    #[allow(clippy::too_many_arguments)]
+    fn note_expr_with<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        owner: LocalDefId,
+        expr: &'tcx Expr<'tcx>,
+        caller: DefId,
+        in_workspace: &dyn Fn(DefId) -> bool,
+        instance: Option<GenericArgsRef<'tcx>>,
+    ) {
+        let tcx = cx.tcx;
         let typeck = cx.typeck_results();
+        let args_in = |args: GenericArgsRef<'tcx>| match instance {
+            Some(instance) => ty::EarlyBinder::bind(tcx, args)
+                .instantiate(tcx, instance)
+                .skip_normalization(),
+            None => args,
+        };
+        let ty_in = |ty: Ty<'tcx>| match instance {
+            Some(instance) => ty::EarlyBinder::bind(tcx, ty)
+                .instantiate(tcx, instance)
+                .skip_normalization(),
+            None => ty,
+        };
         let span = expr.span;
         self.macros(owner, span);
         if let ExprKind::Path(ref qpath) = expr.kind
@@ -380,24 +648,44 @@ impl Reach {
             if matches!(kind, DefKind::AssocConst { .. })
                 && tcx.def_kind(tcx.parent(def_id)) == DefKind::Trait
             {
-                let args = typeck.node_args(expr.hir_id);
+                let args = args_in(typeck.node_args(expr.hir_id));
                 self.trait_item(cx, owner, def_id, args, caller, span, in_workspace);
             }
         }
         match call_of(cx, expr, caller) {
             Some(CallKind::Direct(call)) => {
+                let fn_ptrs = unknown_fn_ptrs(cx, &call.arg_exprs, &ty_in);
                 self.call(
                     cx,
                     owner,
                     call.def_id,
-                    call.args,
+                    args_in(call.args),
                     caller,
-                    span,
+                    Some(span),
+                    fn_ptrs,
                     in_workspace,
                 );
             }
             Some(CallKind::Value(ty, _)) => {
-                self.add(owner, Target::Value(value_type(tcx, ty)));
+                let ty = ty_in(ty);
+                let typing_env = ty::TypingEnv::post_analysis(tcx, caller);
+                let ty = if instance.is_some() {
+                    tcx.try_normalize_erasing_regions(typing_env, ty::Unnormalized::new_wip(ty))
+                        .unwrap_or(ty)
+                } else {
+                    ty
+                };
+                match *ty.peel_refs().kind() {
+                    // A use's function item, called through the parameter.
+                    ty::FnDef(def_id, args) if instance.is_some() => {
+                        let args = args.skip_binder();
+                        self.call(cx, owner, def_id, args, caller, None, true, in_workspace);
+                    }
+                    // A use's closure: its code is the body it is written
+                    // in, reached by the walk of the use's arguments.
+                    ty::Closure(..) | ty::CoroutineClosure(..) if instance.is_some() => {}
+                    _ => self.add(owner, Target::Value(value_type(tcx, ty))),
+                }
             }
             None => {}
         }
@@ -413,12 +701,21 @@ impl Reach {
                     if callee.hir_id == expr.hir_id
             )
         {
-            let args = typeck.node_args(expr.hir_id);
-            self.call(cx, owner, def_id, args, caller, span, in_workspace);
+            let args = args_in(typeck.node_args(expr.hir_id));
+            self.call(
+                cx,
+                owner,
+                def_id,
+                args,
+                caller,
+                Some(span),
+                true,
+                in_workspace,
+            );
         }
-        self.coercion(cx, owner, expr, caller, in_workspace);
+        self.coercion(cx, owner, expr, caller, in_workspace, &ty_in);
         for (source, method) in overloaded_derefs(cx, expr) {
-            let args = tcx.mk_args(&[source.into()]);
+            let args = tcx.mk_args(&[ty_in(source).into()]);
             if let Resolved::Item(def_id, _) = self.resolve(cx, method, args, caller)
                 && (def_id.is_local() || in_workspace(def_id))
             {
@@ -429,7 +726,11 @@ impl Reach {
 
     /// Notes a call from `owner` to `def_id` with `args` at `span`, in the
     /// body of `caller`: the function, the impl method that runs or an open
-    /// end, and what the callee's bounds reach.
+    /// end, and what the callee's bounds reach. With no `span`, the call is
+    /// one a use of a [`resolvable`] function makes through its generic
+    /// parameter, which no token of the function names: expanded. With
+    /// `fn_ptrs`, a function pointer among `args` may point to a function
+    /// not known here (see [`unknown_fn_ptrs`]).
     #[allow(clippy::too_many_arguments)]
     fn call<'tcx>(
         &self,
@@ -438,16 +739,25 @@ impl Reach {
         def_id: DefId,
         args: GenericArgsRef<'tcx>,
         caller: DefId,
-        span: Span,
+        span: Option<Span>,
+        fn_ptrs: bool,
         in_workspace: &dyn Fn(DefId) -> bool,
     ) {
         let tcx = cx.tcx;
-        self.reference(tcx, owner, def_id, span);
+        let note = |def_id: DefId| match span {
+            Some(span) => self.reference(tcx, owner, def_id, span),
+            None => {
+                if let Some(target) = target_of(tcx, def_id) {
+                    self.add(owner, Target::Def(target, EndKind::Expanded));
+                }
+            }
+        };
+        note(def_id);
         let (runs, args, seen) = match self.resolve(cx, def_id, args, caller) {
             Resolved::Item(runs, runs_args) => {
                 let ours = runs.is_local() || in_workspace(runs);
                 if runs != def_id && ours {
-                    self.reference(tcx, owner, runs, span);
+                    note(runs);
                 }
                 (runs, runs_args, ours)
             }
@@ -458,7 +768,7 @@ impl Reach {
             }
             Resolved::Other => (def_id, args, def_id.is_local() || in_workspace(def_id)),
         };
-        self.bounds(cx, owner, runs, args, caller, in_workspace, seen);
+        self.bounds(cx, owner, runs, args, caller, in_workspace, seen, fn_ptrs);
     }
 
     /// The function a call to `def_id` with `args` runs, in the body of
@@ -596,7 +906,17 @@ impl Reach {
         in_workspace: &dyn Fn(DefId) -> bool,
     ) {
         let tcx = cx.tcx;
-        if !self.forwarded.borrow_mut().insert((owner, trait_id)) {
+        let fresh = if self.deferring.get() == Some(owner) {
+            self.deferred
+                .borrow_mut()
+                .entry(owner)
+                .or_default()
+                .forwarded
+                .insert(trait_id)
+        } else {
+            self.forwarded.borrow_mut().insert((owner, trait_id))
+        };
+        if !fresh {
             return;
         }
         for &impl_id in tcx.trait_impls_of(trait_id).blanket_impls() {
@@ -635,6 +955,7 @@ impl Reach {
             let how = Selecting {
                 open: true,
                 give: false,
+                fn_ptrs: true,
             };
             self.select(cx, owner, clauses, caller, in_workspace, how);
         }
@@ -717,8 +1038,8 @@ impl Reach {
     /// value, is an open end at its trait. Where the callee is in the
     /// workspace, the impls of traits outside it are given (see
     /// [`Reach::given`]). Nothing is looked up unless `args` hold a type of
-    /// the workspace, or, for a callee not seen, a generic parameter or a
-    /// `dyn` type.
+    /// the workspace, or, for a callee not seen, a generic parameter, a
+    /// `dyn` type, or, with `fn_ptrs`, a function pointer (#104).
     #[allow(clippy::too_many_arguments)]
     fn bounds<'tcx>(
         &self,
@@ -729,6 +1050,7 @@ impl Reach {
         caller: DefId,
         in_workspace: &dyn Fn(DefId) -> bool,
         seen: bool,
+        fn_ptrs: bool,
     ) {
         let tcx = cx.tcx;
         let types = || {
@@ -737,7 +1059,10 @@ impl Reach {
                 .filter_map(|arg| arg.as_type())
         };
         let ours = types().any(|ty| self.holds_ours(ty, in_workspace));
-        let unknown = !seen && types().any(|ty| mentions_param(ty) || mentions_dyn(ty));
+        let unknown = !seen
+            && types().any(|ty| {
+                mentions_param(ty) || mentions_dyn(ty) || (fn_ptrs && mentions_fn_ptr(ty))
+            });
         if !(ours || unknown) || args.len() != tcx.generics_of(def_id).count() {
             return;
         }
@@ -749,7 +1074,11 @@ impl Reach {
             .map(|clause| clause.skip_normalization())
             .collect();
         let give = def_id.is_local() || in_workspace(def_id);
-        let how = Selecting { open: !seen, give };
+        let how = Selecting {
+            open: !seen,
+            give,
+            fn_ptrs,
+        };
         self.select(cx, owner, clauses, caller, in_workspace, how);
     }
 
@@ -769,11 +1098,13 @@ impl Reach {
         expr: &'tcx Expr<'tcx>,
         caller: DefId,
         in_workspace: &dyn Fn(DefId) -> bool,
+        ty_in: &dyn Fn(Ty<'tcx>) -> Ty<'tcx>,
     ) {
         let tcx = cx.tcx;
         let Some((source, target, _)) = unsize_coercion(cx, expr) else {
             return;
         };
+        let (source, target) = (ty_in(source), ty_in(target));
         if !source
             .walk()
             .filter_map(|arg| arg.as_type())
@@ -794,6 +1125,7 @@ impl Reach {
         let how = Selecting {
             open: false,
             give: true,
+            fn_ptrs: false,
         };
         self.select(cx, owner, vec![clause], caller, in_workspace, how);
     }
@@ -880,6 +1212,17 @@ impl Reach {
                     }
                     continue;
                 }
+                // A function pointer handed to code not seen, called
+                // through a function-trait bound (`map(f)` with `f: fn(u8)
+                // -> u8`): which function runs is not known (#104).
+                if fn_trait
+                    && how.open
+                    && how.fn_ptrs
+                    && matches!(trait_ref.self_ty().peel_refs().kind(), ty::FnPtr(..))
+                {
+                    unknown(false);
+                    continue;
+                }
                 let data = match tcx.codegen_select_candidate(typing_env.as_query_input(trait_ref))
                 {
                     Ok(ImplSource::UserDefined(data)) if !fn_trait => data,
@@ -909,6 +1252,161 @@ impl Reach {
                             .map(|clause| (clause.skip_normalization(), depth + 1)),
                     );
                 }
+            }
+        }
+    }
+
+    /// Notes the impls of `traits` for `ty`, the type argument of a std
+    /// collection that decides what it does ([`ELEMENT_IMPLS`], #109), for
+    /// `owner`, which names the collection: those of the workspace that are
+    /// selected, through std's own impls (a tuple's `Ord` runs its fields'),
+    /// all their methods; and, for a generic parameter, an open end at each
+    /// trait.
+    fn elements<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        owner: LocalDefId,
+        ty: Ty<'tcx>,
+        traits: &[DefId],
+        in_workspace: &dyn Fn(DefId) -> bool,
+    ) {
+        let tcx = cx.tcx;
+        let clauses = traits
+            .iter()
+            .map(|&trait_id| {
+                // `Self`, and `Rhs` where the trait has it (`PartialEq`).
+                let count = tcx.generics_of(trait_id).count();
+                let trait_ref = ty::TraitRef::new(tcx, trait_id, std::iter::repeat_n(ty, count));
+                ty::Binder::dummy(trait_ref).upcast(tcx)
+            })
+            .collect();
+        let how = Selecting {
+            open: true,
+            give: false,
+            fn_ptrs: true,
+        };
+        self.select(cx, owner, clauses, owner.to_def_id(), in_workspace, how);
+    }
+
+    /// Resolves the open ends of [`resolvable`] functions at their generic
+    /// parameters (#108), once every expression of the crate is noted:
+    /// where every use of one in the crate has concrete type arguments (and
+    /// there is one), what its expressions that involve its parameters
+    /// noted apart is dropped, and they are noted again once per use, with
+    /// its arguments, as the call would monomorphise; and what the
+    /// arguments bring in is reached (see [`Reach::instance`]). Otherwise
+    /// what they noted is what the function reaches, open ends included.
+    /// `keyed` are the other functions to try: those naming a collection of
+    /// [`ELEMENT_IMPLS`] over a generic parameter. Returns each function
+    /// resolved, with its uses' arguments.
+    fn resolve_deferred<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        keyed: &[LocalDefId],
+        in_workspace: &dyn Fn(DefId) -> bool,
+    ) -> HashMap<LocalDefId, Vec<GenericArgsRef<'tcx>>> {
+        let tcx = cx.tcx;
+        let deferred = self.deferred.take();
+        let mut wanted: HashSet<LocalDefId> = deferred.keys().copied().collect();
+        wanted.extend(keyed.iter().copied().filter(|owner| {
+            *self
+                .resolvable
+                .borrow_mut()
+                .entry(*owner)
+                .or_insert_with(|| resolvable(tcx, *owner))
+        }));
+        if wanted.is_empty() {
+            return HashMap::new();
+        }
+        let uses = uses(tcx, &wanted);
+        let resolved: HashMap<LocalDefId, Vec<GenericArgsRef<'tcx>>> = uses
+            .into_iter()
+            .filter_map(|(owner, instances)| Some((owner, instances?)))
+            .filter(|(_, instances)| !instances.is_empty())
+            .collect();
+        for (owner, noted) in deferred {
+            let Some(instances) = resolved.get(&owner) else {
+                self.refs
+                    .borrow_mut()
+                    .entry(owner)
+                    .or_default()
+                    .extend(noted.refs);
+                self.expansions
+                    .borrow_mut()
+                    .extend(noted.expansions.into_iter().map(|expn| (owner, expn)));
+                self.forwarded.borrow_mut().extend(
+                    noted
+                        .forwarded
+                        .into_iter()
+                        .map(|trait_id| (owner, trait_id)),
+                );
+                continue;
+            };
+            let Some(body) = tcx.hir_maybe_body_owned_by(owner) else {
+                continue;
+            };
+            let inner = LateContext {
+                tcx,
+                enclosing_body: Some(body.id()),
+                typeck_results: Some(tcx.typeck(owner)),
+                param_env: tcx.param_env(owner),
+                effective_visibilities: cx.effective_visibilities,
+                last_node_with_lint_attrs: tcx.local_def_id_to_hir_id(owner),
+                generics: None,
+                only_module: false,
+            };
+            for &instance in instances {
+                for &hir_id in &noted.exprs {
+                    let expr = tcx.hir_expect_expr(hir_id);
+                    let caller = owner.to_def_id();
+                    self.note_expr_with(&inner, owner, expr, caller, in_workspace, Some(instance));
+                }
+            }
+        }
+        for (&owner, instances) in &resolved {
+            for &instance in instances {
+                self.instance(cx, owner, instance, in_workspace);
+            }
+        }
+        resolved
+    }
+
+    /// Notes what the arguments of one use of [`resolvable`] function
+    /// `owner` bring into it: the types of the workspace among them, as its
+    /// body's types are; a closure's or coroutine's code, written in
+    /// another function, which is reached; and a function item, called as
+    /// a call to it is.
+    fn instance<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        owner: LocalDefId,
+        instance: GenericArgsRef<'tcx>,
+        in_workspace: &dyn Fn(DefId) -> bool,
+    ) {
+        let tcx = cx.tcx;
+        let caller = owner.to_def_id();
+        for ty in instance
+            .iter()
+            .flat_map(|arg| arg.walk())
+            .filter_map(|arg| arg.as_type())
+        {
+            match *ty.kind() {
+                ty::Adt(adt, _) if self.holds_ours(ty, in_workspace) => {
+                    self.add(owner, Target::Def(adt.did(), EndKind::Expanded));
+                }
+                ty::Closure(def_id, _)
+                | ty::CoroutineClosure(def_id, _)
+                | ty::Coroutine(def_id, _) => {
+                    let root = tcx.typeck_root_def_id(def_id);
+                    if root != caller && (root.is_local() || in_workspace(root)) {
+                        self.add(owner, Target::Def(root, EndKind::Expanded));
+                    }
+                }
+                ty::FnDef(def_id, args) => {
+                    let args = args.skip_binder();
+                    self.call(cx, owner, def_id, args, caller, None, true, in_workspace);
+                }
+                _ => {}
             }
         }
     }
@@ -1013,8 +1511,8 @@ fn end_name(tcx: TyCtxt<'_>, def_id: DefId) -> (String, String) {
 /// (`(from, to)`, local or of another member, as `in_workspace` says), and
 /// its ends outside the crate. `paths` are the snapshot paths already
 /// worked out for the crate's functions.
-pub fn records(
-    cx: &LateContext<'_>,
+pub fn records<'tcx>(
+    cx: &LateContext<'tcx>,
     reach: &Reach,
     paths: &HashMap<DefId, String>,
     in_workspace: &dyn Fn(DefId) -> bool,
@@ -1076,6 +1574,97 @@ pub fn records(
         for &index in indices {
             let (lo, hi) = spans[index];
             digests[index] = Some(item_digest(lexed.item_text(lo, hi)));
+        }
+    }
+
+    // The collections of [`ELEMENT_IMPLS`] each function, constant or
+    // static names in its signature or body, by the type argument that
+    // decides (#109); then the open ends of resolvable functions resolved
+    // (#108), which those over a generic parameter wait for.
+    let table = element_impls(tcx);
+    let mut keys: Vec<(LocalDefId, Vec<(Ty<'tcx>, usize)>)> = Vec::new();
+    if !table.is_empty() {
+        for (def_id, kind) in &owners {
+            if !matches!(kind, Kind::Fn | Kind::Const | Kind::Static) {
+                continue;
+            }
+            let from = def_id.to_def_id();
+            let mut types: Vec<Ty<'tcx>> = Vec::new();
+            if matches!(tcx.def_kind(from), DefKind::Fn | DefKind::AssocFn) {
+                let sig = tcx.fn_sig(from).instantiate_identity().skip_normalization();
+                let sig = tcx.instantiate_bound_regions_with_erased(sig);
+                types.extend(sig.inputs_and_output.iter());
+            }
+            if tcx.hir_maybe_body_owned_by(*def_id).is_some()
+                && tcx.typeck_root_def_id(from) == from
+            {
+                let typeck = tcx.typeck(*def_id);
+                types.extend(
+                    typeck
+                        .node_types()
+                        .items_in_stable_order()
+                        .into_iter()
+                        .map(|(_, ty)| *ty),
+                );
+            }
+            let mut found: Vec<(Ty<'tcx>, usize)> = Vec::new();
+            for ty in types.into_iter().flat_map(|ty| ty.walk()) {
+                let Some(ty) = ty.as_type() else { continue };
+                let ty::Adt(adt, args) = ty.kind() else {
+                    continue;
+                };
+                for (row, (collection, index, _)) in table.iter().enumerate() {
+                    if adt.did() != *collection {
+                        continue;
+                    }
+                    let Some(key) = args.get(*index).and_then(|arg| arg.as_type()) else {
+                        continue;
+                    };
+                    // Regions don't decide which impl runs; one bound by a
+                    // function pointer's or `dyn` type's binder the key is
+                    // read from inside of would escape it.
+                    let key = ty::fold_regions(tcx, key, |_, _| tcx.lifetimes.re_erased);
+                    if key.has_escaping_bound_vars() {
+                        continue;
+                    }
+                    // Only a type of the workspace, a `dyn` type or a
+                    // generic parameter can bring in the workspace's impls.
+                    let relevant = key.has_param()
+                        || mentions_dyn(key)
+                        || key
+                            .walk()
+                            .filter_map(|arg| arg.as_type())
+                            .any(|ty| reach.holds_ours(ty, in_workspace));
+                    if relevant && !found.contains(&(key, row)) {
+                        found.push((key, row));
+                    }
+                }
+            }
+            if !found.is_empty() {
+                keys.push((*def_id, found));
+            }
+        }
+    }
+    let keyed: Vec<LocalDefId> = keys
+        .iter()
+        .filter(|(_, found)| found.iter().any(|(key, _)| key.has_param()))
+        .map(|(def_id, _)| *def_id)
+        .collect();
+    let resolved = reach.resolve_deferred(cx, &keyed, in_workspace);
+    for (def_id, found) in &keys {
+        for &(key, row) in found {
+            let traits = &table[row].2;
+            match resolved.get(def_id) {
+                Some(instances) if key.has_param() => {
+                    for &instance in instances {
+                        let key = ty::EarlyBinder::bind(tcx, key)
+                            .instantiate(tcx, instance)
+                            .skip_normalization();
+                        reach.elements(cx, *def_id, key, traits, in_workspace);
+                    }
+                }
+                _ => reach.elements(cx, *def_id, key, traits, in_workspace),
+            }
         }
     }
 

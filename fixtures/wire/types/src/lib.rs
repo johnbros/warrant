@@ -1,5 +1,5 @@
-//! The protocol's, the save file's and the action log's types, and the
-//! byte helpers the encoders in `codec` share.
+//! The protocol's, the index's, the save file's and the action log's
+//! types, and the byte helpers the encoders in `codec` share.
 
 use warrant_macros::warrant;
 
@@ -38,6 +38,27 @@ pub struct Frame {
     pub tag: u8,
     pub id: u32,
     pub len: u32,
+}
+
+/// A key of the index, ordered by `b`, then `a`. The index is written in
+/// key order, so this `Ord` is part of its bytes, though no call of its
+/// encoder names it (#109).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Key {
+    pub a: u32,
+    pub b: u32,
+}
+
+impl PartialOrd for Key {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Key {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.b, self.a).cmp(&(other.b, other.a))
+    }
 }
 
 /// A save file's contents.

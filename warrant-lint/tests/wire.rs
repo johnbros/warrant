@@ -16,7 +16,13 @@
 //! action log's generic encoder reaches only through its generic parameter
 //! (#103): `types::Log`'s, which `codec` can see, and `relay::Conn`'s, in a
 //! crate that depends on `codec` and hands it to the encoder: `check` names
-//! each.
+//! each. Then the index's key order, `types::Key`'s `Ord`, which its
+//! encoder reaches only through the `BTreeMap` it names (#109); a change to
+//! `relay::Mode`, which no group reaches now that the private generic
+//! helper `codec::same` is resolved with the one type it is called with
+//! (#108), and the open end it leaves once exported, its note naming it;
+//! and the function pointer the save's encoder hands to std's `map`, an
+//! open end as a call through it is (#104).
 //!
 //! `evidence_on_a_copy` changes the tests of another copy (M4b): the
 //! canonical-form test removed leaves its claim not tested and the wire
@@ -55,7 +61,8 @@ fn wire_files() {
     assert_eq!(
         (stdout(&output).as_str(), output.status.code()),
         (
-            "codec.lib.wire: `codec::LOG_VERSION` = 1: added\n\
+            "codec.lib.wire: `codec::INDEX_VERSION` = 1: added\n\
+             codec.lib.wire: `codec::LOG_VERSION` = 1: added\n\
              codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: added\n\
              codec.lib.wire: `codec::SAVE_VERSION` = 1: added\n\
              codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: added, tested \
@@ -92,7 +99,8 @@ fn wire_files() {
     assert_eq!(
         stdout(&output),
         format!(
-            "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
+            "codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
+         codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
          codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: unchanged\n\
          codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n{EVIDENCE_UNCHANGED}"
         )
@@ -186,6 +194,98 @@ fn bumps_on_a_copy() {
     edit(&relay, |text| text.replace(conn_body.1, conn_body.0));
     assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
 
+    // The index is written in key order, which `types::Key`'s `Ord`
+    // decides, though its encoder calls no `Ord` (#109): the map's type
+    // reaches the impls, so reordering the keys moves the index's group.
+    // Before #109, `check` passed.
+    let key_order = (
+        "(self.b, self.a).cmp(&(other.b, other.a))",
+        "(self.a, self.b).cmp(&(other.a, other.b))",
+    );
+    edit(&types, |text| text.replace(key_order.0, key_order.1));
+    assert_eq!(
+        run(&["check"]),
+        (
+            format!(
+                "error: the code that encodes under `codec::INDEX_VERSION` changed and it is still 1\n  \
+                 = note: changed: fn types::<Key as std::cmp::Ord>::cmp\n{}\n\
+                 check failed: 1 error\n",
+                bump_help("codec::INDEX_VERSION")
+            ),
+            Some(1)
+        )
+    );
+    edit(&types, |text| text.replace(key_order.1, key_order.0));
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+
+    // `codec::same`, a private generic helper `decode_frame` calls with
+    // `u8` only, is resolved with `u8` (#108): the protocol's group has no
+    // open end at `PartialEq`, so `relay::Mode`, whose `PartialEq` impl
+    // `relay` hands to generic code, is no member, and a change to it moves
+    // nothing. Before #108 the group reached it and every other `PartialEq`
+    // impl `codec` can see, and `check` failed here.
+    let mode = ("pub enum Mode {\n", "pub enum Mode {\n    Raw,\n");
+    edit(&relay, |text| text.replace(mode.0, mode.1));
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    edit(&relay, |text| text.replace(mode.1, mode.0));
+    // Exported, its uses are not all known: the end stays open, and its
+    // note names the function whose parameter left it so.
+    let exported = (
+        "\nfn same<T: PartialEq>(a: T, b: T) -> Option<()>",
+        "\npub fn same<T: PartialEq>(a: T, b: T) -> Option<()>",
+    );
+    edit(&codec, |text| text.replace(exported.0, exported.1));
+    assert_eq!(
+        run(&["check"]),
+        (
+            format!(
+                "error: the code that encodes under `codec::PROTOCOL_VERSION` changed and it is still 3\n  \
+                 = note: changed: fn codec::same\n  \
+                 = note: added: fn relay::<Mode as std::cmp::PartialEq>::eq\n  \
+                 = note: added: fn types::<Frame as std::cmp::PartialEq>::eq\n  \
+                 = note: added: fn types::<Key as std::cmp::PartialEq>::eq\n  \
+                 = note: added: type relay::Mode\n  \
+                 = note: added: type types::Key\n  \
+                 = note: end added: core::cmp::PartialEq\n  \
+                 = note: open end added: core::cmp::PartialEq::eq: dynamic dispatch, or a generic \
+                 parameter whose type is not known, in codec::same\n{}\n\
+                 check failed: 1 error\n",
+                bump_help("codec::PROTOCOL_VERSION")
+            ),
+            Some(1)
+        )
+    );
+    edit(&codec, |text| text.replace(exported.1, exported.0));
+
+    // The save's body is passed through `scramble`, a function pointer,
+    // handed to std's `map`: an open end, as a call through it is (#104).
+    // Calling it in a loop instead changes the encoder and its ends, and
+    // no open end. Before #104 the hand-off was no open end, and this
+    // change added one.
+    let scramble = (
+        "    let body: Vec<u8> = body.into_iter().map(scramble).collect();\n",
+        "    for byte in body.iter_mut() {\n        *byte = scramble(*byte);\n    }\n",
+    );
+    edit(&codec, |text| text.replace(scramble.0, scramble.1));
+    assert_eq!(
+        run(&["check"]),
+        (
+            format!(
+                "error: the code that encodes under `codec::SAVE_VERSION` changed and it is still 1\n  \
+                 = note: changed: fn codec::encode_save\n  \
+                 = note: end added: core::<[_]>::iter_mut\n  \
+                 = note: end removed: core::iter::traits::collect::IntoIterator::into_iter\n  \
+                 = note: end removed: core::iter::traits::iterator::Iterator::collect\n  \
+                 = note: end removed: core::iter::traits::iterator::Iterator::map\n{}\n\
+                 check failed: 1 error\n",
+                bump_help("codec::SAVE_VERSION")
+            ),
+            Some(1)
+        )
+    );
+    edit(&codec, |text| text.replace(scramble.1, scramble.0));
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+
     // The helper both groups share: each is listed, with what moved.
     edit(&types, |text| {
         text.replace("to_le_bytes()", "to_be_bytes()")
@@ -215,7 +315,8 @@ fn bumps_on_a_copy() {
         run(&["wire"]),
         (
             format!(
-                "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
+                "codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
+                 codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: refused\n\
                  codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n{EVIDENCE_UNCHANGED}\n\
                  {protocol_moved}\n{save_moved}"
@@ -236,7 +337,8 @@ fn bumps_on_a_copy() {
         run(&["wire"]),
         (
             format!(
-                "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
+                "codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
+                 codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: written, version 3 -> 4\n\
                  codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n{EVIDENCE_UNCHANGED}\n\
                  {save_moved}"
@@ -249,10 +351,11 @@ fn bumps_on_a_copy() {
         run(&["wire", "--keep", "codec::SAVE_VERSION"]),
         (
             format!(
-                "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
+                "codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
+                 codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: unchanged\n\
                  codec.lib.wire: `codec::SAVE_VERSION` = 1: kept under 1: a person says the \
-                 bytes did not change (first recorded as fp 866afc0fa6b52fc9)\n\
+                 bytes did not change (first recorded as fp b60c73a6fd6484c7)\n\
                  {EVIDENCE_UNCHANGED}"
             ),
             Some(0)
@@ -264,12 +367,12 @@ fn bumps_on_a_copy() {
     let diff = "\
 wire codec.lib.wire
   warrant weakened:
-    version codec::SAVE_VERSION = 1, fp 866afc0fa6b52fc9 -> 4f3d1fe0bae439d0
+    version codec::SAVE_VERSION = 1, fp b60c73a6fd6484c7 -> 9c96eed7446d89a7
       fingerprint changed under version 1, kept: a person says the bytes did not change
       changed: fn types::bytes::put_u32
       end added: core::<u32>::to_be_bytes
   coverage:
-    version codec::PROTOCOL_VERSION = 3 -> 4, fp 744be8488bf03c00 -> ccc5cee8fbe39b16
+    version codec::PROTOCOL_VERSION = 3 -> 4, fp 464e17c9a92c3291 -> da9cdd22e706fdc0
       version 3 -> 4
       changed: fn types::bytes::put_u32
       end added: core::<u32>::to_be_bytes
@@ -285,7 +388,7 @@ wire codec.lib.wire
     assert_eq!(code, Some(0));
     assert!(
         risk.contains(
-            "\nwire: 3 versions in 1 file: 1 proven, 1 conditional, 1 asserted (kept); 3 codec \
+            "\nwire: 4 versions in 1 file: 2 proven, 1 conditional, 1 asserted (kept); 3 codec \
              claims: 2 tested, 1 asserted (not tested); std is trusted by the pinned toolchain, \
              and each dependency by its version\n"
         ),
@@ -295,7 +398,7 @@ wire codec.lib.wire
         risk.contains(
             "\nwire, asserted: a person kept a changed fingerprint under the same version \
              (`cargo warrant wire --keep`), and nothing checked that the bytes did not change\n  \
-             codec (lib)\n    codec::SAVE_VERSION = 1\n      kept from fp 866afc0fa6b52fc9\n\n"
+             codec (lib)\n    codec::SAVE_VERSION = 1\n      kept from fp b60c73a6fd6484c7\n\n"
         ),
         "{risk}"
     );
@@ -318,7 +421,8 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
         run(&["wire"]),
         (
             format!(
-                "codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
+                "codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
+                 codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::PROTOCOL_VERSION` = 2: refused\n\
                  codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n{EVIDENCE_UNCHANGED}\n\
                  {lowered}"
@@ -374,8 +478,8 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
     assert!(
         String::from_utf8_lossy(&output.stderr).contains(
             "error: `--keep codec::NO_SUCH_VERSION` names no version constant a `wire(...)` \
-             claim names; they are: `codec::LOG_VERSION`, `codec::PROTOCOL_VERSION`, \
-             `codec::SAVE_VERSION`"
+             claim names; they are: `codec::INDEX_VERSION`, `codec::LOG_VERSION`, \
+             `codec::PROTOCOL_VERSION`, `codec::SAVE_VERSION`"
         ),
         "{}",
         String::from_utf8_lossy(&output.stderr)
@@ -390,7 +494,8 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
         run(&["wire"]),
         (
             format!(
-                "codec.lib.wire: `codec::LOG_VERSION` = 2: written, version 1 -> 2\n\
+                "codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
+                 codec.lib.wire: `codec::LOG_VERSION` = 2: written, version 1 -> 2\n\
                  codec.lib.wire: `codec::PROTOCOL_VERSION` = 5: written, version 4 -> 5\n\
                  codec.lib.wire: `codec::SAVE_VERSION` = 2: written, version 1 -> 2\n\
                  {EVIDENCE_UNCHANGED}"
@@ -416,7 +521,16 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
     );
     let (risk, _) = run_plain(&wire, &["risk"]);
     assert!(
-        risk.contains("\nwire: 3 versions in 1 file: 1 proven, 2 conditional; "),
+        risk.contains("\nwire: 4 versions in 1 file: 2 proven, 2 conditional; "),
+        "{risk}"
+    );
+    // The save's group is conditional on the function pointer too (#104),
+    // and each open end names the function it is in (#108).
+    assert!(
+        risk.contains(
+            "\n    codec::SAVE_VERSION = 2\n      \
+             open end fn(u8) -> u8: a call through a function value, in codec::encode_save\n"
+        ),
         "{risk}"
     );
     std::fs::remove_dir_all(&repo).unwrap();
@@ -433,6 +547,7 @@ fn evidence_on_a_copy() {
     let codec = wire.join("codec/src/lib.rs");
     let frames = wire.join("codec/tests/frames.rs");
     let groups_unchanged = "\
+codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged
 codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged
 codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: unchanged
 codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged

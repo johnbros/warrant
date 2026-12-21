@@ -1,4 +1,24 @@
 # warrant wire v1: crate `codec` (lib). Written by cargo-warrant; do not edit.
+version codec::INDEX_VERSION = 1, fp 81e69965b3bcf1fd
+  roots: codec::encode_index
+  fn codec::encode_index d5f9a5f138de5a18
+  fn types::<Key as std::cmp::Eq>::assert_fields_are_eq 2ac6bb0d65988f5f
+  fn types::<Key as std::cmp::Ord>::cmp 7485db8f703726dd
+  fn types::<Key as std::cmp::PartialEq>::eq 41454ad0d5b1aa10
+  fn types::<Key as std::cmp::PartialOrd>::partial_cmp df2e3f2e2ebd37d3
+  type types::Key 3f22fdc02cb79dca
+  end alloc::collections::btree::map::BTreeMap
+  end alloc::vec::Vec
+  end alloc::vec::Vec::extend_from_slice
+  end alloc::vec::Vec::new
+  end alloc::vec::Vec::push
+  end core::<u32>::to_le_bytes
+  end core::cmp::Eq
+  end core::cmp::Ord::cmp
+  end core::cmp::Ordering
+  end core::cmp::PartialEq
+  end core::option::Option
+
 version codec::LOG_VERSION = 1, fp 2ffb053ac3be5a8e
   roots: codec::decode_log, codec::encode_log
   fn codec::decode_log 9ffb8468ed4e8663
@@ -30,15 +50,16 @@ version codec::LOG_VERSION = 1, fp 2ffb053ac3be5a8e
   end core::option::Option::map
   end core::result::Result
   end core::result::Result::ok
-  open core::convert::From: dynamic dispatch, or a generic parameter whose type is not known
-  open core::convert::From::from: dynamic dispatch, or a generic parameter whose type is not known
-  open core::convert::Into::into: dynamic dispatch, or a generic parameter whose type is not known
-  open core::io::write::Write::write_all: dynamic dispatch, or a generic parameter whose type is not known
+  open core::convert::From: dynamic dispatch, or a generic parameter whose type is not known, in codec::encode_log
+  open core::convert::From::from: dynamic dispatch, or a generic parameter whose type is not known, in codec::decode_log
+  open core::convert::Into::into: dynamic dispatch, or a generic parameter whose type is not known, in codec::encode_log
+  open core::io::write::Write::write_all: dynamic dispatch, or a generic parameter whose type is not known, in codec::encode_log
 
-version codec::PROTOCOL_VERSION = 3, fp 744be8488bf03c00
+version codec::PROTOCOL_VERSION = 3, fp 464e17c9a92c3291
   roots: codec::decode_frame, codec::encode_frame
-  fn codec::decode_frame 9a998d5e33b444ea
+  fn codec::decode_frame 9759c0351812fbb9
   fn codec::encode_frame 942cc5cbcd81b409
+  fn codec::same e837d2406bef46d7
   fn types::bytes::get_u32 63589b4d4310a39b
   fn types::bytes::put_u32 aeef5fa2b159d616
   type types::Frame 8aeb605c64a1f009
@@ -49,16 +70,18 @@ version codec::PROTOCOL_VERSION = 3, fp 744be8488bf03c00
   end core::<[_]>::first
   end core::<[_]>::get
   end core::<[_]>::len
+  end core::<bool>::then_some
   end core::<u32>::from_le_bytes
   end core::<u32>::to_le_bytes
   end core::<usize>::checked_add
+  end core::cmp::PartialEq::eq
   end core::convert::TryInto::try_into
   end core::option::Option
   end core::result::Result::ok
 
-version codec::SAVE_VERSION = 1, fp 866afc0fa6b52fc9
+version codec::SAVE_VERSION = 1, fp b60c73a6fd6484c7
   roots: codec::encode_save
-  fn codec::encode_save 176e1659e80932ae
+  fn codec::encode_save ca2c96daa16be56b
   fn types::<std::vec::Vec<u8> as Sink>::write 1da626ca296f7fcb
   fn types::Sink::write 0ec7306b5e2a5462
   fn types::bytes::put_u32 aeef5fa2b159d616
@@ -69,10 +92,14 @@ version codec::SAVE_VERSION = 1, fp 866afc0fa6b52fc9
   end alloc::vec::Vec::extend_from_slice
   end alloc::vec::Vec::new
   end core::<u32>::to_le_bytes
+  end core::iter::traits::collect::IntoIterator::into_iter
+  end core::iter::traits::iterator::Iterator::collect
+  end core::iter::traits::iterator::Iterator::map
   end le::put_u16
   package adler2 2.0.1 registry
+  open fn(u8) -> u8: a call through a function value, in codec::encode_save
   open le: no version identifies its code (a path dependency outside the workspace)
-  open types::Sink::write: dynamic dispatch, or a generic parameter whose type is not known
+  open types::Sink::write: dynamic dispatch, or a generic parameter whose type is not known, in codec::encode_save
 
 roundtrip codec::encode_frame -> codec::decode_frame: tested by `codec::tests::listed`, `frames::roundtrip_frames`
 canonical codec::encode_frame -> codec::decode_frame: tested by `frames::canonical_frames`

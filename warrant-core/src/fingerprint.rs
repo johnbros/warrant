@@ -1105,6 +1105,11 @@ pub struct WideClosure {
     pub expanded: BTreeSet<(String, String)>,
     /// The open ends: `(crate, path)`.
     pub open: BTreeSet<(String, String)>,
+    /// For each open end, the members whose records have it, by crate and
+    /// path (`codec::encode_log`): the functions whose generic parameter or
+    /// `dyn` value left it unresolved (#108). Not hashed: the members
+    /// already are.
+    pub open_in: BTreeMap<(String, String), BTreeSet<String>>,
     /// The packages outside the workspace the ends are in.
     pub packages: BTreeSet<Package>,
     /// The crates outside the workspace and the toolchain with no package:
@@ -1292,6 +1297,7 @@ impl<'a> Joined<'a> {
             ends: BTreeSet::new(),
             expanded: BTreeSet::new(),
             open: BTreeSet::new(),
+            open_in: BTreeMap::new(),
             packages: BTreeSet::new(),
             unidentified: BTreeSet::new(),
             fingerprint: Digest(0),
@@ -1311,6 +1317,13 @@ impl<'a> Joined<'a> {
                     continue;
                 }
                 let key = (end.crate_name.clone(), end.path.clone());
+                if end.kind == EndKind::Open {
+                    closure
+                        .open_in
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(format!("{krate}::{}", item.path));
+                }
                 match end.kind {
                     EndKind::Written => closure.ends.insert(key),
                     EndKind::Expanded => closure.expanded.insert(key),

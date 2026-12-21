@@ -1,16 +1,21 @@
-//! The protocol's, the save file's and the action log's encoders and
-//! decoders, each with a `wire(version = ...)` claim naming the constant its
-//! bytes are versioned by. The protocol's encoder also claims that its
+//! The protocol's, the index's, the save file's and the action log's
+//! encoders and decoders, each with a `wire(version = ...)` claim naming the
+//! constant its bytes are versioned by. The protocol's encoder also claims that its
 //! decoder reads back what it writes and accepts nothing else, which the
 //! tests here and in `tests/frames.rs` check (M4b); the action log's claims
 //! a round trip no test checks.
 
+use std::collections::BTreeMap;
+
 use types::bytes::{get_u32, put_u32};
-use types::{Entry, Frame, Save, Sink};
+use types::{Entry, Frame, Key, Save, Sink};
 use warrant_macros::warrant;
 
 /// The protocol's version: bump it whenever the bytes change.
 pub const PROTOCOL_VERSION: u16 = 3;
+
+/// The index's version.
+pub const INDEX_VERSION: u8 = 1;
 
 /// The save file's version.
 pub const SAVE_VERSION: u32 = 1;
@@ -42,9 +47,7 @@ pub fn decode_frame(bytes: &[u8]) -> Option<Frame> {
         return None;
     }
     let first = *bytes.first()?;
-    if first & 0xF0 != TAG_FRAME {
-        return None;
-    }
+    same(first & 0xF0, TAG_FRAME)?;
     Some(Frame {
         tag: first & 0x0F,
         id: get_u32(bytes, 1)?,
@@ -52,11 +55,37 @@ pub fn decode_frame(bytes: &[u8]) -> Option<Frame> {
     })
 }
 
+/// `Some(())` when `a` equals `b`. Generic, private, and only ever called
+/// with `u8`: its open end at `PartialEq::eq` is resolved with `u8`, as the
+/// call monomorphises, so the protocol's group stays closed and reaches no
+/// other `PartialEq` impl of the workspace (#108).
+fn same<T: PartialEq>(a: T, b: T) -> Option<()> {
+    (a == b).then_some(())
+}
+
+/// Writes an index in key order, which `types::Key`'s `Ord` decides. No
+/// call here names it (iterating a `BTreeMap` has no bound on its key);
+/// the map's type does, so the impls are members (#109).
+#[warrant(wire(version = INDEX_VERSION))]
+pub fn encode_index(index: &BTreeMap<Key, u8>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (key, value) in index {
+        out.extend_from_slice(&key.a.to_le_bytes());
+        out.extend_from_slice(&key.b.to_le_bytes());
+        out.push(*value);
+    }
+    out
+}
+
+/// Writes a save, its body passed through `scramble`, a function value
+/// handed to std's `map`: what it points to is not known here, an open end
+/// (#104).
 #[warrant(wire(version = SAVE_VERSION))]
-pub fn encode_save(save: &Save, sink: &mut dyn Sink) {
+pub fn encode_save(save: &Save, sink: &mut dyn Sink, scramble: fn(u8) -> u8) {
     let mut body = Vec::new();
     put_u32(&mut body, save.level);
     le::put_u16(&mut body, save.score);
+    let body: Vec<u8> = body.into_iter().map(scramble).collect();
     sink.write(&body);
     sink.write(&adler2::adler32_slice(&body).to_le_bytes());
 }

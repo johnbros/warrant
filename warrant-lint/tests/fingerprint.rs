@@ -361,6 +361,149 @@ fn fingerprints_follow_f1() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A crate for [`helpers_and_collections`]: a private generic helper,
+/// called with `u8` only (#108), and a function writing a map in its key
+/// order, which a type of the crate's `Ord` decides (#109).
+const GENERIC: &str = r#"//! Generic helpers and ordered collections in the crate scope.
+use std::collections::BTreeMap;
+
+pub struct B(pub u8);
+
+impl PartialEq for B {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub struct Key(pub u8, pub u8);
+
+impl PartialOrd for Key {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Key {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.1, self.0).cmp(&(other.1, other.0))
+    }
+}
+
+fn same<T: PartialEq>(a: T, b: T) -> bool {
+    a == b
+}
+
+pub fn check(x: u8) -> bool {
+    same(x, 1)
+}
+
+pub fn keys(map: &BTreeMap<Key, u8>) -> Vec<u8> {
+    map.keys().map(|key| key.0).collect()
+}
+
+pub fn borrowed<'a>(map: &BTreeMap<&'a Key, u8>) -> usize {
+    map.len()
+}
+"#;
+
+/// The steps of [`helpers_and_collections`], each an edit of the text the
+/// one before left: its name, its `(from, to)` replacements, and what it
+/// does to the fingerprints of `same`, `check`, `keys` and `borrowed`
+/// against the step before.
+const STEPS: &[(&str, &[(&str, &str)], [Fp; 4])] = &[
+    (
+        "an impl of the helper's bound that no use of it runs, changed",
+        &[("self.0 == other.0", "other.0 == self.0")],
+        [Same, Same, Same, Same],
+    ),
+    (
+        "a use with a type of the crate added",
+        &[(
+            "pub fn keys",
+            "pub fn check_b(x: B) -> bool {\n    same(x, B(1))\n}\n\npub fn keys",
+        )],
+        [Moves, Moves, Same, Same],
+    ),
+    (
+        "that type's impl changed, which the new use runs",
+        &[("other.0 == self.0", "self.0 == other.0")],
+        [Moves, Moves, Same, Same],
+    ),
+    (
+        "a generic caller added: the end at the bound is open again",
+        &[(
+            "pub fn keys",
+            "pub fn check_t<T: PartialEq>(a: T, b: T) -> bool {\n    same(a, b)\n}\n\npub fn keys",
+        )],
+        [Moves, Moves, Same, Same],
+    ),
+    (
+        "the key type's order changed, which no call of `keys` names",
+        &[(
+            "(self.1, self.0).cmp(&(other.1, other.0))",
+            "(self.0, self.1).cmp(&(other.0, other.1))",
+        )],
+        [Same, Same, Moves, Moves],
+    ),
+];
+
+/// The crate scope (M3c) resolves a private generic helper's open end at
+/// its bound with the types it is called with (#108), so an impl no use
+/// runs is no member, and one a use runs is; and a function naming a
+/// `BTreeMap` reaches its key type's `Ord` (#109), a reference to it with
+/// a lifetime of the signature's included.
+#[test]
+fn helpers_and_collections() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("generic");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"generic\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/lib.rs"), GENERIC).unwrap();
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&dir)
+        .args(["generate-lockfile", "--quiet", "--offline"]);
+    scrub_env(&mut command);
+    assert!(command.status().unwrap().success());
+
+    let open = "  end same -> core::cmp::PartialEq::eq (core), open\n";
+    let mut dump = facts(&dir);
+    assert!(!dump.contains(open), "{dump}");
+    let mut text = GENERIC.to_owned();
+    let functions = ["same", "check", "keys", "borrowed"];
+    let mut wrong = Vec::new();
+    for (name, edits, expected) in STEPS {
+        for (from, to) in *edits {
+            assert!(text.contains(from), "{name}: no {from:?}");
+            text = text.replacen(from, to, 1);
+        }
+        std::fs::write(dir.join("src/lib.rs"), &text).unwrap();
+        let next = facts(&dir);
+        for (function, expected) in functions.iter().zip(expected) {
+            let found = if fp(&next, function) == fp(&dump, function) {
+                Same
+            } else {
+                Moves
+            };
+            if found != *expected {
+                wrong.push(format!(
+                    "{name}: `{function}` {found:?}, expected {expected:?}"
+                ));
+            }
+        }
+        dump = next;
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(dump.contains(open), "{dump}");
+}
+
 /// `cargo warrant facts` in `dir`, which must succeed.
 fn facts(dir: &Path) -> String {
     let mut command = Command::new(cargo_warrant());
