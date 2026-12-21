@@ -1,0 +1,54 @@
+[
+  {
+    "deps": [],
+    "path": "sum3",
+    "span": {
+      "end_col": 31,
+      "end_line": 24,
+      "file": "src/main.rs",
+      "start_col": 1,
+      "start_line": 24
+    },
+    "uid": 0
+  },
+  {
+    "deps": [],
+    "path": "ratio",
+    "span": {
+      "end_col": 32,
+      "end_line": 17,
+      "file": "src/main.rs",
+      "start_col": 1,
+      "start_line": 17
+    },
+    "uid": 1
+  },
+  {
+    "deps": [],
+    "path": "square",
+    "span": {
+      "end_col": 25,
+      "end_line": 10,
+      "file": "src/main.rs",
+      "start_col": 1,
+      "start_line": 10
+    },
+    "uid": 2
+  },
+  {
+    "deps": [
+      0,
+      1,
+      2
+    ],
+    "path": "main",
+    "span": {
+      "end_col": 10,
+      "end_line": 28,
+      "file": "src/main.rs",
+      "start_col": 1,
+      "start_line": 28
+    },
+    "uid": 3
+  }
+]

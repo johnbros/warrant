@@ -1,7 +1,7 @@
 (
     Generics {
         parent: Some(
-            DefId(0:13 ~ fx[acff]::{impl#2}),
+            DefId(0:13 ~ fx[15cf]::{impl#2}),
         ),
         parent_count: 1,
         own_params: [],
@@ -10,11 +10,11 @@
     EarlyBinder(
         RefinementGenerics {
             parent: Some(
-                DefId(0:13 ~ fx[acff]::{impl#2}),
+                DefId(0:13 ~ fx[15cf]::{impl#2}),
             ),
             parent_count: 0,
             own_params: [],
         },
     ),
-    fn(&DebruijnIndex(0)BoundRegion { var: 0, kind: Named(DefId(0:46 ~ fx[acff]::{impl#2}::first::'_)) } Pair<T>) -> T,
+    fn(&DebruijnIndex(0)BoundRegion { var: 0, kind: Named(DefId(0:47 ~ fx[15cf]::{impl#2}::first::'_)) } Pair<T>) -> T,
 )

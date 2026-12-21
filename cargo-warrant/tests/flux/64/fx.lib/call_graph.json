@@ -25,6 +25,18 @@
   },
   {
     "deps": [],
+    "path": "triple_ignored",
+    "span": {
+      "end_col": 37,
+      "end_line": 143,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 143
+    },
+    "uid": 2
+  },
+  {
+    "deps": [],
     "path": "sum_should_fail",
     "span": {
       "end_col": 46,
@@ -33,7 +45,7 @@
       "start_col": 1,
       "start_line": 166
     },
-    "uid": 2
+    "uid": 3
   },
   {
     "deps": [],
@@ -45,7 +57,7 @@
       "start_col": 1,
       "start_line": 158
     },
-    "uid": 3
+    "uid": 4
   },
   {
     "deps": [],
@@ -56,18 +68,6 @@
       "file": "src/lib.rs",
       "start_col": 1,
       "start_line": 150
-    },
-    "uid": 4
-  },
-  {
-    "deps": [],
-    "path": "triple_ignored",
-    "span": {
-      "end_col": 37,
-      "end_line": 143,
-      "file": "src/lib.rs",
-      "start_col": 1,
-      "start_line": 143
     },
     "uid": 5
   },
@@ -205,6 +205,20 @@
   },
   {
     "deps": [
+      2
+    ],
+    "path": "calls_ignored",
+    "span": {
+      "end_col": 36,
+      "end_line": 174,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 174
+    },
+    "uid": 17
+  },
+  {
+    "deps": [
       6
     ],
     "path": "add_twice",
@@ -215,7 +229,7 @@
       "start_col": 1,
       "start_line": 115
     },
-    "uid": 17
+    "uid": 18
   },
   {
     "deps": [
@@ -229,7 +243,7 @@
       "start_col": 1,
       "start_line": 36
     },
-    "uid": 18
+    "uid": 19
   },
   {
     "deps": [
@@ -244,6 +258,6 @@
       "start_col": 1,
       "start_line": 30
     },
-    "uid": 19
+    "uid": 20
   }
 ]

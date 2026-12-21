@@ -1,7 +1,7 @@
 (
     Generics {
         parent: Some(
-            DefId(0:6 ~ fx[98ec]::{impl#1}),
+            DefId(0:6 ~ fx[78e7]::{impl#1}),
         ),
         parent_count: 0,
         own_params: [],
@@ -10,7 +10,7 @@
     EarlyBinder(
         RefinementGenerics {
             parent: Some(
-                DefId(0:6 ~ fx[98ec]::{impl#1}),
+                DefId(0:6 ~ fx[78e7]::{impl#1}),
             ),
             parent_count: 0,
             own_params: [],

@@ -12,5 +12,5 @@
             own_params: [],
         },
     ),
-    fn(&DebruijnIndex(0)BoundRegion { var: 0, kind: Named(DefId(0:48 ~ fx[acff]::nth::'_)) } Vec<i64>, usize) -> i64,
+    fn(&DebruijnIndex(0)BoundRegion { var: 0, kind: Named(DefId(0:49 ~ fx[15cf]::nth::'_)) } Vec<i64>, usize) -> i64,
 )

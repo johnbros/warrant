@@ -4,6 +4,7 @@ Fx::half = pure
 Pair::first = pure
 add_twice = effects(may_panic)
 add_unchecked = effects(may_panic)
+calls_ignored = effects(may_panic)
 clamp24 = pure
 div_or_zero = effects(may_panic)
 isqrt = pure

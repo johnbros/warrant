@@ -1,28 +1,29 @@
-fn	<Fx as std::clone::Clone>::clone	0f4ef10b2e4de0ae	src/lib.rs:55:10	{impl#4}-clone
-fn	<Fx as std::ops::Add>::add	d024e682196fb97f	src/lib.rs:70:5	{impl#1}-add
-fn	Fx::half	c965a194f0ab033b	src/lib.rs:61:5	{impl#0}-half
-fn	Pair::first	fab5d12cce57ac9a	src/lib.rs:81:5	{impl#2}-first
-fn	add_twice	91fc8121d1fe7e90	src/lib.rs:115:1	add_twice
-fn	add_unchecked	51298da3dc577f7d	src/lib.rs:108:1	add_unchecked
+fn	<Fx as std::clone::Clone>::clone	0f4ef10b2e4de0ae	src/lib.rs:55:10	{impl#4}-clone	src/lib.rs:55:10-55:15
+fn	<Fx as std::ops::Add>::add	d024e682196fb97f	src/lib.rs:70:5	{impl#1}-add	src/lib.rs:70:35-72:6
+fn	Fx::half	c965a194f0ab033b	src/lib.rs:61:5	{impl#0}-half	src/lib.rs:61:29-63:6
+fn	Pair::first	fab5d12cce57ac9a	src/lib.rs:81:5	{impl#2}-first	src/lib.rs:81:30-83:6
+fn	add_twice	91fc8121d1fe7e90	src/lib.rs:115:1	add_twice	src/lib.rs:115:41-117:2
+fn	add_unchecked	51298da3dc577f7d	src/lib.rs:108:1	add_unchecked	src/lib.rs:108:45-110:2
 flux	add_unchecked	0	fn	opts(check_overflow = "none")
-fn	clamp24	7f38afa00f9d29d9	src/lib.rs:18:1	clamp24
-fn	div_or_zero	0ec5f591ddde85eb	src/lib.rs:42:1	div_or_zero
-fn	isqrt	fbddf1660aa44bb7	src/lib.rs:50:1	isqrt
+fn	calls_ignored	977d41fc5f1ee8dc	src/lib.rs:174:1	calls_ignored	src/lib.rs:174:37-176:2
+fn	clamp24	7f38afa00f9d29d9	src/lib.rs:18:1	clamp24	src/lib.rs:18:31-26:2
+fn	div_or_zero	0ec5f591ddde85eb	src/lib.rs:42:1	div_or_zero	src/lib.rs:42:43-44:2
+fn	isqrt	fbddf1660aa44bb7	src/lib.rs:50:1	isqrt	src/lib.rs:50:29-52:2
 flux	isqrt	0	fn	trusted
-fn	loose::halve	4463c1a326e9c95c	src/lib.rs:134:5	loose-halve
+fn	loose::halve	4463c1a326e9c95c	src/lib.rs:134:5	loose-halve	src/lib.rs:134:33-136:6
 flux	loose::halve	0	fn	opts(check_overflow = "strict")
 flux	loose::halve	1	mod loose	opts(check_overflow = "none")
-fn	loose::mul	f7de01b8d1cb599d	src/lib.rs:127:5	loose-mul
+fn	loose::mul	f7de01b8d1cb599d	src/lib.rs:127:5	loose-mul	src/lib.rs:127:39-129:6
 flux	loose::mul	1	mod loose	opts(check_overflow = "none")
-fn	mul24	c21c614a9d1d3f2d	src/lib.rs:11:1	mul24
-fn	mul24_clamped	acc64919a0571d05	src/lib.rs:30:1	mul24_clamped
-fn	mul24_unclamped	ace0b2edf328da28	src/lib.rs:36:1	mul24_unclamped
-fn	next_index	77d3d45ab2dbc666	src/lib.rs:150:1	next_index
-fn	nth	78b7b78b39181457	src/lib.rs:100:1	nth
-fn	positive	2ac9897c62b2ce0e	src/lib.rs:158:1	positive
+fn	mul24	c21c614a9d1d3f2d	src/lib.rs:11:1	mul24	src/lib.rs:11:37-13:2
+fn	mul24_clamped	acc64919a0571d05	src/lib.rs:30:1	mul24_clamped	src/lib.rs:30:45-32:2
+fn	mul24_unclamped	ace0b2edf328da28	src/lib.rs:36:1	mul24_unclamped	src/lib.rs:36:47-38:2
+fn	next_index	77d3d45ab2dbc666	src/lib.rs:150:1	next_index	src/lib.rs:150:36-152:2
+fn	nth	78b7b78b39181457	src/lib.rs:100:1	nth	src/lib.rs:100:43-102:2
+fn	positive	2ac9897c62b2ce0e	src/lib.rs:158:1	positive	src/lib.rs:158:32-160:2
 flux	positive	0	fn	no_panic_if(x > 0)
-fn	sum_should_fail	836007079d3f6879	src/lib.rs:166:1	sum_should_fail
+fn	sum_should_fail	836007079d3f6879	src/lib.rs:166:1	sum_should_fail	src/lib.rs:166:47-168:2
 flux	sum_should_fail	0	fn	should_fail
-fn	table::get	3fb3fefb352e3023	src/lib.rs:92:5	table-get
-fn	triple_ignored	a3a87be9334829d3	src/lib.rs:143:1	triple_ignored
+fn	table::get	3fb3fefb352e3023	src/lib.rs:92:5	table-get	src/lib.rs:92:44-94:6
+fn	triple_ignored	a3a87be9334829d3	src/lib.rs:143:1	triple_ignored	src/lib.rs:143:38-145:2
 flux	triple_ignored	0	fn	ignore

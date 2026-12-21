@@ -813,7 +813,13 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
         let Some(collected) = collected else {
             return;
         };
-        if let Some(dir) = &self.config.snapshot {
+        // Under `--cap-lints`, which `cargo warrant prove` passes when a
+        // crate's denied findings stop cargo before the units that depend
+        // on it (#110), rustc caps each finding's level, so the `warn(..)`
+        // marks would be wrong: the snapshot is left as it is.
+        if let Some(dir) = &self.config.snapshot
+            && cx.tcx.sess.opts.lint_cap.is_none()
+        {
             snapshot::write(cx, dir, &collected);
         }
         // Each impl the crate checks quietly was checked when its item was
@@ -837,14 +843,23 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             .collect();
         function_fps.sort_by_key(|(def_id, _)| facts::hash(cx.tcx, *def_id));
         // Where each function is defined, for `cargo warrant prove` to
-        // join Flux's output to (v10, M3c): with the fingerprints, only
-        // when a verifier is named.
+        // join Flux's output to (v10, M3c), and where its body is (v16,
+        // #111): with the fingerprints, only when a verifier is named.
         let sites: Vec<warrant_core::facts::Site> = function_fps
             .iter()
             .map(|(def_id, _)| warrant_core::facts::Site {
                 function: facts::hash(cx.tcx, *def_id),
                 at: self.location(cx, cx.tcx.def_span(*def_id)),
                 key: cx.tcx.def_path(*def_id).to_filename_friendly_no_crate(),
+                // Where its body is, to pin an error Flux names no item
+                // for to it (v16, #111).
+                body: def_id
+                    .as_local()
+                    .and_then(|local| cx.tcx.hir_maybe_body_owned_by(local))
+                    .zip(self.workspace())
+                    .and_then(|(body, workspace)| {
+                        facts::extent(cx.tcx, body.value.span, workspace)
+                    }),
             })
             .collect();
         // The Flux attributes on each and around it (v11, #102), with them.
@@ -9991,6 +10006,18 @@ mod tests {
         Test::example(NAME, "det_width_panics_fail")
             .dylint_toml(include_str!("../ui/det_width_panics_fail.dylint.toml"))
             .run();
+        // Under `--cap-lints`, as `cargo warrant prove` builds a crate
+        // whose denied findings would stop cargo (#110), findings are
+        // warnings and no snapshot is written.
+        let capped = format!("{}/ui/capped", env!("CARGO_MANIFEST_DIR"));
+        Test::example(NAME, "capped_fail")
+            .dylint_toml(include_str!("../ui/capped_fail.dylint.toml"))
+            .rustc_flags(["--cap-lints=warn"])
+            .run();
+        assert!(
+            !std::path::Path::new(&capped).exists(),
+            "the lint wrote a claims snapshot to `ui/capped` under `--cap-lints`"
+        );
         // Proofs by a verifier, read from `ui/proofs` (M3c): fresh ones
         // discharge the panics charged in their functions' bodies; stale
         // ones, `requires`, entries for no function and files whose header

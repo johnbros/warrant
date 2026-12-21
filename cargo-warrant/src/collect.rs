@@ -101,6 +101,9 @@ pub(crate) struct Member {
     /// Whether Flux ignores its items unless an attribute says otherwise:
     /// `[package.metadata.flux.ignore] default = true` (#102).
     pub(crate) flux_ignore: bool,
+    /// The members it depends on, normally or to build, by package id
+    /// (#110): path dependencies on a member's directory.
+    pub(crate) depends_on: Vec<String>,
 }
 
 /// What the arguments given for `cargo dylint` say about which packages to
@@ -237,20 +240,44 @@ enum Read {
 /// stderr if the workspace pins warrant-lint at another commit
 /// (`crate::version::rev_note`).
 pub fn collect(root: &Path, dylint_args: &[String]) -> Result<Collected, String> {
-    collect_printing(root, dylint_args, true)
+    collect_printing(root, dylint_args, Mode::Printed)
 }
 
 /// [`collect`], without printing the lint's diagnostics (they are still
 /// counted): for `cargo warrant prove`, which wants only the facts, and to
 /// which the lint's findings before the proofs are written are noise.
 pub fn collect_quietly(root: &Path, dylint_args: &[String]) -> Result<Collected, String> {
-    collect_printing(root, dylint_args, false)
+    collect_printing(root, dylint_args, Mode::Quiet)
 }
 
-fn collect_printing(root: &Path, dylint_args: &[String], print: bool) -> Result<Collected, String> {
+/// [`collect_quietly`], with the lint's findings capped at warnings
+/// (`--cap-lints=warn` in `DYLINT_RUSTFLAGS`, which reaches only the
+/// workspace's crates), so that a crate's denied findings don't stop cargo
+/// before the units that depend on it: for `cargo warrant prove`, which
+/// needs every unit's fingerprints (#110). The lint writes no claims
+/// snapshot under the cap, and the findings are not counted as errors.
+pub fn collect_capped(root: &Path, dylint_args: &[String]) -> Result<Collected, String> {
+    collect_printing(root, dylint_args, Mode::Capped)
+}
+
+/// How [`collect_printing`] runs the lint, and what it does with its
+/// diagnostics.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Printed to stderr.
+    Printed,
+    /// Only counted.
+    Quiet,
+    /// Capped at warnings, and only counted ([`collect_capped`]).
+    Capped,
+}
+
+fn collect_printing(root: &Path, dylint_args: &[String], mode: Mode) -> Result<Collected, String> {
     // The facts are the lint's: say if the lint Dylint builds is at another
     // commit than this binary (#84).
-    if let Some(note) = crate::version::rev_note(root, dylint_args) {
+    // (Once: a capped run follows another.)
+    if let Some(note) = crate::version::rev_note(root, dylint_args).filter(|_| mode != Mode::Capped)
+    {
         eprintln!("{note}");
     }
     let workspace = Workspace::read(root)?;
@@ -267,7 +294,7 @@ fn collect_printing(root: &Path, dylint_args: &[String], print: bool) -> Result<
         &workspace,
         &expected,
         &run_dir,
-        print,
+        mode,
     );
     let _ = std::fs::remove_dir_all(&run_dir);
     result
@@ -302,7 +329,7 @@ pub fn collect_tests(root: &Path, dylint_args: &[String]) -> Result<TestPass, St
         args.push("--".to_owned());
     }
     args.push("--tests".to_owned());
-    let result = gather(root, &args, &packages, &workspace, &run_dir, true);
+    let result = gather(root, &args, &packages, &workspace, &run_dir, true, false);
     let _ = std::fs::remove_dir_all(&run_dir);
     let Gathered {
         facts,
@@ -341,9 +368,17 @@ fn gather(
     workspace: &Workspace,
     run_dir: &Path,
     tests: bool,
+    capped: bool,
 ) -> Result<Gathered, String> {
-    let (mut units, mut diagnostics, mut status) =
-        run(root, dylint_args, packages, workspace, run_dir, tests)?;
+    let (mut units, mut diagnostics, mut status) = run(
+        root,
+        dylint_args,
+        packages,
+        workspace,
+        run_dir,
+        tests,
+        capped,
+    )?;
     let mut read = read_all(&units)?;
     let stale: BTreeSet<String> = units
         .iter()
@@ -359,7 +394,15 @@ fn gather(
             names.join(", ")
         );
         clean(root, workspace, &stale)?;
-        (units, diagnostics, status) = run(root, dylint_args, packages, workspace, run_dir, tests)?;
+        (units, diagnostics, status) = run(
+            root,
+            dylint_args,
+            packages,
+            workspace,
+            run_dir,
+            tests,
+            capped,
+        )?;
         read = read_all(&units)?;
     }
     let mut facts = Vec::new();
@@ -390,14 +433,22 @@ fn collect_in(
     workspace: &Workspace,
     expected: &BTreeSet<(String, String)>,
     run_dir: &Path,
-    print: bool,
+    mode: Mode,
 ) -> Result<Collected, String> {
     let Gathered {
         facts,
         diagnostics,
         succeeded: status,
-    } = gather(root, dylint_args, packages, workspace, run_dir, false)?;
-    if print {
+    } = gather(
+        root,
+        dylint_args,
+        packages,
+        workspace,
+        run_dir,
+        false,
+        mode == Mode::Capped,
+    )?;
+    if mode == Mode::Printed {
         for (rendered, _) in &diagnostics {
             eprint!("{rendered}");
         }
@@ -465,6 +516,7 @@ impl Workspace {
             .collect();
         let mut members = BTreeMap::new();
         let mut targets = BTreeSet::new();
+        let mut dependency_dirs: Vec<(String, PathBuf)> = Vec::new();
         for package in metadata["packages"].as_array().ok_or_else(unreadable)? {
             let (Some(id), Some(name)) = (package["id"].as_str(), package["name"].as_str()) else {
                 return Err(unreadable());
@@ -490,7 +542,16 @@ impl Workspace {
                 flux: package["metadata"]["flux"]["enabled"].as_bool() == Some(true),
                 flux_ignore: package["metadata"]["flux"]["ignore"]["default"].as_bool()
                     == Some(true),
+                depends_on: Vec::new(),
             };
+            for dependency in package["dependencies"].as_array().into_iter().flatten() {
+                if dependency["kind"].as_str() == Some("dev") {
+                    continue;
+                }
+                if let Some(path) = dependency["path"].as_str() {
+                    dependency_dirs.push((id.to_owned(), PathBuf::from(path)));
+                }
+            }
             for target in package["targets"].as_array().ok_or_else(unreadable)? {
                 let kinds: Vec<&str> = target["kind"]
                     .as_array()
@@ -515,6 +576,17 @@ impl Workspace {
                 member.targets.push(target);
             }
             members.insert(id.to_owned(), member);
+        }
+        let by_dir: BTreeMap<PathBuf, String> = members
+            .iter()
+            .map(|(id, member): (&String, &Member)| (member.dir.clone(), id.clone()))
+            .collect();
+        for (id, dir) in dependency_dirs {
+            if let (Some(on), Some(member)) = (by_dir.get(&dir), members.get_mut(&id))
+                && !member.depends_on.contains(on)
+            {
+                member.depends_on.push(on.clone());
+            }
         }
         let target_dir = metadata["target_directory"]
             .as_str()
@@ -778,6 +850,7 @@ fn run(
     workspace: &Workspace,
     run_dir: &Path,
     tests: bool,
+    capped: bool,
 ) -> Result<Run, String> {
     let _ = std::fs::remove_dir_all(run_dir);
     std::fs::create_dir_all(run_dir)
@@ -808,6 +881,14 @@ fn run(
         std::io::stderr().is_terminal(),
         std::env::var_os(COLOR_VARIABLE).is_some(),
     );
+    if capped {
+        let mut flags = std::env::var("DYLINT_RUSTFLAGS").unwrap_or_default();
+        if !flags.is_empty() {
+            flags.push(' ');
+        }
+        flags.push_str("--cap-lints=warn");
+        command.env("DYLINT_RUSTFLAGS", flags);
+    }
     let mut child = command
         .spawn()
         .map_err(|error| format!("could not run `cargo dylint`: {error}"))?;
@@ -1180,6 +1261,7 @@ mod tests {
             sources: Vec::new(),
             flux: false,
             flux_ignore: false,
+            depends_on: Vec::new(),
         };
         let workspace = Workspace {
             members: BTreeMap::from([

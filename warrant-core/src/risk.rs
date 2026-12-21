@@ -364,8 +364,13 @@ pub struct Report {
     /// Said after the counts, each as `note: ...`.
     notes: Vec<String>,
     /// The proofs files' headers, each with the crates whose proofs it
-    /// covers, for the header's trusted base (M3c).
+    /// covers, for the header's trusted base (M3c): only crates whose
+    /// claims snapshot has a line with a `by(..)` mark (#112).
     verifiers: Vec<(ProofsHeader, Vec<String>)>,
+    /// The crates with a proofs file that discharges nothing, since no
+    /// line of their claims snapshot has a `by(..)` mark, each with how
+    /// many entries the file has (#112).
+    idle_proofs: Vec<(String, usize)>,
     /// The functions proofs files mark `trusted`: `(crate heading, path)`.
     trusted: Vec<(String, String)>,
     /// The wire files' blocks (M4a), each with its file's crate heading,
@@ -476,25 +481,38 @@ pub fn risk(
             Err(error) => return Err(RiskError { file, error }),
         }
     }
+    // The crates whose claims snapshot has a line a proof discharged
+    // charges on: the trusted base names a verifier only for those (#112).
+    let marked: BTreeSet<String> = read
+        .iter()
+        .filter(|file| file.lines.iter().any(|line| line.marks.proof().is_some()))
+        .map(|file| format!("{} ({})", file.crate_name, file.kind))
+        .collect();
     let mut verifiers: Vec<(ProofsHeader, Vec<String>)> = Vec::new();
+    let mut idle_proofs = Vec::new();
     let mut trusted = Vec::new();
     for file in &proofs {
         let heading = format!("{} ({})", file.crate_name, file.kind);
-        match verifiers
-            .iter_mut()
-            .find(|(header, _)| *header == file.header)
-        {
-            Some((_, crates)) => crates.push(heading.clone()),
-            None => verifiers.push((file.header.clone(), vec![heading.clone()])),
-        }
         trusted.extend(
             file.entries
                 .iter()
                 .filter(|entry| entry.verdict == Verdict::Trusted)
                 .map(|entry| (heading.clone(), entry.path.clone())),
         );
+        if !marked.contains(&heading) {
+            idle_proofs.push((heading, file.entries.len()));
+            continue;
+        }
+        match verifiers
+            .iter_mut()
+            .find(|(header, _)| *header == file.header)
+        {
+            Some((_, crates)) => crates.push(heading.clone()),
+            None => verifiers.push((file.header.clone(), vec![heading])),
+        }
     }
     verifiers.sort();
+    idle_proofs.sort();
 
     let mut notes = Vec::new();
     let mut carried: BTreeSet<&str> = BTreeSet::new();
@@ -609,6 +627,7 @@ pub fn risk(
         entries,
         notes,
         verifiers,
+        idle_proofs,
         trusted,
         wire,
         wire_files,
@@ -657,7 +676,8 @@ impl Report {
     /// The header's lines: the trusted base, what is assumed, the
     /// implicit panics charged, and the pointer widths `deterministic`
     /// covers (#72); then, for each proofs file header, the verifier the
-    /// `by(...)` marks trust (M3c).
+    /// `by(...)` marks trust (M3c), and the proofs files no mark comes from
+    /// (#112).
     fn header(&self) -> Vec<String> {
         let implicit = self.implicit_panics.clone().unwrap_or_default();
         let layered = if implicit.is_ignore() {
@@ -722,7 +742,32 @@ impl Report {
                 crates.join(", ")
             )
         }))
+        .chain(self.idle_proofs_line())
         .collect()
+    }
+
+    /// The header's line on the proofs files that discharge nothing (#112):
+    /// no line of their crate's claims snapshot has a `by(..)` mark, so no
+    /// claim rests on the verifier, and it is not in the trusted base. Say,
+    /// before `cargo warrant check` writes the marks a new proofs file
+    /// makes, or where every charge the file could discharge was already
+    /// ruled out.
+    fn idle_proofs_line(&self) -> Option<String> {
+        if self.idle_proofs.is_empty() {
+            return None;
+        }
+        let files: Vec<String> = self
+            .idle_proofs
+            .iter()
+            .map(|(heading, entries)| {
+                format!("{heading}, {}", plural(*entries, "entry", "entries"))
+            })
+            .collect();
+        Some(format!(
+            "proofs files discharging no charge (no line of the crate's claims snapshot has a \
+             `by(..)` mark): {}",
+            files.join("; ")
+        ))
     }
 
     /// The header's line on the wire files (M4a): how many versions they
@@ -1926,6 +1971,63 @@ conditional: proven apart from what callers pass, or, under `by(flux, requires)`
         assert!(
             markdown.contains("- `fx (lib)`\n  - `raw::read`\n"),
             "{markdown}"
+        );
+    }
+
+    /// A proofs file no line of its crate's snapshot has a mark from puts
+    /// no verifier in the trusted base; a header line says it discharges
+    /// nothing (#112).
+    #[test]
+    fn proofs_discharging_nothing() {
+        let proofs = |name: &str, crate_name: &str, entries: &str| {
+            (
+                format!("{name}.proofs"),
+                format!(
+                    "# warrant proofs v2: crate `{crate_name}` (lib). Written by cargo warrant \
+                     prove; do not edit.\n\
+                     # verifier: flux 0123456789abcdef0123456789abcdef01234567\n\
+                     # settings: check-overflow=strict\n\
+                     # pointer widths: 64\n\
+                     {entries}"
+                ),
+            )
+        };
+        let one = "lerp = verified  # fp 0000000000000001\n";
+        let two = "lerp = verified  # fp 0000000000000001\n\
+                   raw::read = trusted  # fp 0000000000000003\n";
+        let unmarked = [
+            file("fx.lib", "lerp = pure\n"),
+            proofs("fx.lib", "fx", two),
+            file("gx.lib", "lerp = pure\n"),
+            proofs("gx.lib", "gx", one),
+        ];
+        let text = report(&unmarked, &Settings::default()).to_string();
+        let (header, _) = text.split_once("\n\n").unwrap();
+        assert!(!header.contains("trusted for `by(flux)` marks"), "{header}");
+        assert_eq!(
+            header.lines().last().unwrap(),
+            "proofs files discharging no charge (no line of the crate's claims snapshot has a \
+             `by(..)` mark): fx (lib), 2 entries; gx (lib), 1 entry"
+        );
+
+        // With a mark in one crate, the verifier is trusted for that one.
+        let marked = [
+            file("fx.lib", "lerp = pure  # by(flux)\n"),
+            proofs("fx.lib", "fx", two),
+            file("gx.lib", "lerp = pure\n"),
+            proofs("gx.lib", "gx", one),
+        ];
+        let text = report(&marked, &Settings::default()).to_string();
+        let (header, _) = text.split_once("\n\n").unwrap();
+        let last: Vec<&str> = header.lines().rev().take(2).collect();
+        assert_eq!(
+            last,
+            [
+                "proofs files discharging no charge (no line of the crate's claims snapshot has \
+                 a `by(..)` mark): gx (lib), 1 entry",
+                "trusted for `by(flux)` marks: flux at 0123456789abcdef0123456789abcdef01234567, \
+                 with settings `check-overflow=strict`, for 64-bit targets: fx (lib)",
+            ]
         );
     }
 

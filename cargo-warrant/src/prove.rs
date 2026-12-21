@@ -47,7 +47,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use serde_json::Value;
 use warrant_core::proofs::{Expected, ProofsHeader, Verifier, is_commit, proofs_file_name};
-use warrant_core::prove::{FLUX_WIDTHS, FluxUnit, LintUnit, SETTINGS, differences};
+use warrant_core::prove::{FLUX_WIDTHS, FluxError, FluxUnit, LintUnit, SETTINGS, differences};
 use warrant_core::widths::width_phrase;
 
 use crate::collect::{self, Workspace};
@@ -68,6 +68,11 @@ pub const WRAP_LOG: &str = "WARRANT_PROVE_LOG";
 /// Set for the wrapped rustc: the Flux sysroot's `lib`, for `-L`.
 const WRAP_LIB: &str = "WARRANT_PROVE_LIB";
 
+/// Set for the wrapped rustc in a further run: a file of lines
+/// `<crate>.<kind>\t<pattern>`, the `-Finclude` patterns for each unit
+/// whose errors stopped the units that depend on it in an earlier run.
+const WRAP_INCLUDE: &str = "WARRANT_PROVE_INCLUDE";
+
 /// Read Flux's output from this directory instead of running it (tests).
 const REPLAY: &str = "WARRANT_PROVE_REPLAY";
 
@@ -81,6 +86,10 @@ pub struct Prove {
     pub check: bool,
     /// The packages to prove (`-p`); all members if empty.
     pub packages: Vec<String>,
+    /// Prove the selected members' libraries (`--lib`).
+    pub lib: bool,
+    /// Prove these binaries of the selected members (`--bin`).
+    pub bins: Vec<String>,
     /// What to pass to `cargo dylint`.
     pub dylint: Vec<String>,
 }
@@ -89,6 +98,19 @@ pub struct Prove {
 pub struct Outcome {
     pub report: String,
     pub code: ExitCode,
+}
+
+/// A unit Flux checks: its crate's name, and `lib` or `bin`.
+type Unit = (String, String);
+
+/// `kern (lib)`.
+fn heading(unit: &Unit) -> String {
+    format!("{} ({})", unit.0, unit.1)
+}
+
+/// `` `kern` (lib) ``.
+fn named(unit: &Unit) -> String {
+    format!("`{}` ({})", unit.0, unit.1)
 }
 
 /// Runs `prove` in the workspace at `root`.
@@ -129,7 +151,8 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
         ));
     }
 
-    // The units to prove: the selected members that enable Flux.
+    // The units to prove: those `--lib` and `--bin` choose (all, if
+    // neither is given) of the selected members that enable Flux.
     let workspace = Workspace::read(root)?;
     for name in &command.packages {
         if !workspace
@@ -154,6 +177,12 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
         );
     }
     let packages: Vec<String> = proved.iter().map(|member| member.name.clone()).collect();
+    let units: BTreeSet<Unit> = proved
+        .iter()
+        .flat_map(|member| member.targets.iter().cloned())
+        .collect();
+    let chosen = choose(&units, command.lib, &command.bins)?;
+    let dependencies = unit_dependencies(&workspace);
     let mut notes: Vec<String> = selected
         .iter()
         .filter(|member| !member.flux)
@@ -168,15 +197,27 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
 
     // 2. The lint's facts, for the fingerprints and sites.
     let dylint = dylint_args(&command.dylint, &packages);
-    let collected = collect::collect_quietly(root, &dylint)?;
+    let mut collected = collect::collect_quietly(root, &dylint)?;
     if collected.errors > 0 {
         notes.push(format!(
             "warrant-lint reported {} before these proofs (not shown); `cargo warrant check` \
              reports what remains once they are written",
             plural(collected.errors, "error")
         ));
+        // Its denied findings in a unit stop cargo before the units that
+        // depend on it, which then have no facts: run it again with its
+        // findings capped at warnings, for theirs (#110).
+        let reached = |collected: &collect::Collected, unit: &Unit| {
+            collected
+                .units
+                .iter()
+                .any(|facts| facts.crate_name == unit.0 && facts.kind == unit.1)
+        };
+        if chosen.iter().any(|unit| !reached(&collected, unit)) {
+            collected = collect::collect_capped(root, &dylint)?;
+        }
     }
-    let lint_units: BTreeMap<(String, String), LintUnit> = collected
+    let lint_units: BTreeMap<Unit, LintUnit> = collected
         .units
         .iter()
         .map(|facts| {
@@ -186,78 +227,72 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
             )
         })
         .collect();
-
-    // 3. Flux, once per pointer width.
-    let mut runs: Vec<Run> = Vec::new();
-    match &replay {
-        Some(dir) => eprintln!(
-            "warrant: replaying Flux's output recorded in `{}`",
-            dir.display()
-        ),
-        None => {
-            let _ = std::fs::remove_dir_all(workspace.target_dir.join("warrant-prove"));
-        }
-    }
-    for &width in &widths {
-        let run = match &replay {
-            Some(dir) => {
-                let log = dir.join(width.to_string());
-                let messages = read(&log.join("messages.json"))?;
-                Run {
-                    width,
-                    log,
-                    messages,
-                    stderr: Vec::new(),
-                }
-            }
-            None => {
-                let log = workspace
-                    .target_dir
-                    .join("warrant-prove")
-                    .join(width.to_string());
-                std::fs::create_dir_all(&log)
-                    .map_err(|error| format!("could not create `{}`: {error}", log.display()))?;
-                let sysroot = version.sysroot.as_deref().ok_or(
-                    "`cargo flux -Vv` printed no `sysroot:` line, which std's specs need (`-L`)",
-                )?;
-                let (messages, stderr) =
-                    run_flux(root, &packages, &log, Path::new(sysroot), width)?;
-                Run {
-                    width,
-                    log,
-                    messages,
-                    stderr,
-                }
-            }
-        };
-        runs.push(run);
-    }
-    let errors: Vec<_> = runs
+    // Whether Flux ignores each unit's items by default.
+    let ignore_default: BTreeMap<Unit, bool> = proved
         .iter()
-        .map(|run| flux::read_messages(&run.messages, root))
+        .flat_map(|member| {
+            member
+                .targets
+                .iter()
+                .map(|target| (target.clone(), member.flux_ignore))
+        })
         .collect();
-
-    // 4. Each unit's verdicts.
     let header = ProofsHeader {
         verifier: Verifier::Flux,
         commit: pin.clone(),
         settings: warrant_core::prove::settings(),
         pointer_widths: widths.clone(),
     };
-    let targets: BTreeSet<(String, String)> = proved
-        .iter()
-        .flat_map(|member| member.targets.iter().cloned())
-        .collect();
-    // Whether Flux ignores each target's items by default.
-    let ignore_default: BTreeMap<&(String, String), bool> = proved
-        .iter()
-        .flat_map(|member| {
-            member
-                .targets
-                .iter()
-                .map(|target| (target, member.flux_ignore))
-        })
-        .collect();
+
+    // 3. Flux, once per pointer width, and again while a unit chosen waits
+    // on one Flux reported errors in.
+    let context = Context {
+        root,
+        units: &units,
+        chosen: &chosen,
+        dependencies: &dependencies,
+        lint_units: &lint_units,
+        ignore_default: &ignore_default,
+        header: &header,
+    };
+    let mut runs: Vec<WidthRun> = Vec::new();
+    match &replay {
+        Some(dir) => {
+            eprintln!(
+                "warrant: replaying Flux's output recorded in `{}`",
+                dir.display()
+            );
+            for &width in &widths {
+                runs.push(replayed(&dir.join(width.to_string()), width, &context)?);
+            }
+        }
+        None => {
+            let _ = std::fs::remove_dir_all(workspace.target_dir.join("warrant-prove"));
+            let sysroot = version.sysroot.as_deref().ok_or(
+                "`cargo flux -Vv` printed no `sysroot:` line, which std's specs need (`-L`)",
+            )?;
+            for &width in &widths {
+                let base = workspace
+                    .target_dir
+                    .join("warrant-prove")
+                    .join(width.to_string());
+                runs.push(run_width(
+                    &context,
+                    &packages,
+                    &base,
+                    Path::new(sysroot),
+                    width,
+                )?);
+            }
+            // A further run left a unit's own errors out of what Flux
+            // built for it; a later `cargo flux` must not reuse that.
+            if runs.iter().any(|run| run.further) {
+                clean(root, &packages)?;
+            }
+        }
+    }
+
+    // 4. Each chosen unit's verdicts.
     let mut report = format!(
         "Flux {} ({}), with {}, for {} targets\n",
         version.commit,
@@ -270,26 +305,62 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
     let mut differing = Vec::new();
     let mut recorded = Vec::new();
     let mut changed = false;
-    for (crate_name, kind) in &targets {
-        let unit = format!("{crate_name} ({kind})");
-        let Some(lint) = lint_units.get(&(crate_name.clone(), kind.clone())) else {
+    let mut gaps = Gaps::default();
+    // Each unit after those it depends on, which have fewer of their own.
+    let mut order: Vec<&Unit> = chosen.iter().collect();
+    order.sort_by_key(|unit| (dependencies.get(*unit).map_or(0, BTreeSet::len), *unit));
+    for unit in order {
+        let (crate_name, kind) = unit;
+        let name = heading(unit);
+        let Some(lint) = lint_units.get(unit) else {
             problems.push(format!(
-                "{unit} was not checked by warrant-lint (did cargo stop at a crate it depends \
+                "{name} was not checked by warrant-lint (did cargo stop at a crate it depends \
                  on?), so there are no fingerprints for its proofs; its proofs file is left as \
                  it is"
             ));
             continue;
         };
-        let key = (crate_name.clone(), kind.clone());
         let mut flux_runs: Vec<(u32, FluxUnit)> = Vec::new();
-        for (run, errors) in runs.iter().zip(&errors) {
-            let unit_dir = run.log.join(format!("{crate_name}.{kind}"));
-            let mut flux_unit = flux::read_unit(&unit_dir, crate_name, root)?;
-            flux_unit.errors = errors.get(&key).cloned().unwrap_or_default();
-            flux_unit.ignore_default = ignore_default.get(&key).copied().unwrap_or(false);
-            flux_runs.push((run.width, flux_unit));
+        let mut blocked: Vec<(u32, Vec<Unit>)> = Vec::new();
+        let mut left_out: BTreeSet<&Unit> = BTreeSet::new();
+        for run in &runs {
+            let flux_unit = match run.units.get(unit) {
+                Some(reached) => {
+                    left_out.extend(&reached.left_out);
+                    let mut flux_unit = flux::read_unit(&reached.dir, crate_name, root)?;
+                    flux_unit.errors = reached.errors.clone();
+                    flux_unit
+                }
+                None => {
+                    let blockers: Vec<Unit> = dependencies
+                        .get(unit)
+                        .into_iter()
+                        .flatten()
+                        .filter(|on| run.units.get(*on).is_some_and(|r| !r.errors.is_empty()))
+                        .cloned()
+                        .collect();
+                    if !blockers.is_empty() {
+                        blocked.push((run.width, blockers));
+                    }
+                    FluxUnit::default()
+                }
+            };
+            flux_runs.push((
+                run.width,
+                FluxUnit {
+                    ignore_default: ignore_default.get(unit).copied().unwrap_or(false),
+                    ..flux_unit
+                },
+            ));
         }
-        recorded.push((crate_name.clone(), kind.clone(), lint));
+        recorded.push((unit.clone(), lint));
+        if !blocked.is_empty() {
+            problems.push(format!(
+                "{name}: {}\nits proofs file is left as it is",
+                not_checked(&blocked, &widths)
+            ));
+            continue;
+        }
         let proven = match warrant_core::prove::prove(lint, &flux_runs, &header) {
             Ok(proven) => proven,
             Err(error) => {
@@ -299,10 +370,11 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
                     }
                     printed_stderr = true;
                 }
-                problems.push(format!("{unit}: {error}\nits proofs file is left as it is"));
+                problems.push(format!("{name}: {error}\nits proofs file is left as it is"));
                 continue;
             }
         };
+        gaps.add(&proven);
         let file = format!("{dir}/{}", proofs_file_name(crate_name, kind));
         let path = root.join(&file);
         let committed = match std::fs::read_to_string(&path) {
@@ -332,6 +404,16 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
             what
         };
         report.push_str(&proven.summary(&what));
+        if !left_out.is_empty() {
+            let left_out: Vec<String> = left_out.into_iter().map(named).collect();
+            report.push_str(&format!(
+                "  note: Flux checked it in a further run, since cargo stops at a unit's errors \
+                 before the units that depend on it: in that run, the functions of {} that have \
+                 no proofs entry were left out (`-Finclude`), so a call to one fails here as \
+                 not included\n",
+                and_list(&left_out)
+            ));
+        }
     }
     if let Some(record) = std::env::var_os(RECORD) {
         let record = PathBuf::from(record);
@@ -344,55 +426,407 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
     for problem in &problems {
         report.push_str(&format!("error: {problem}\n"));
     }
-    let failed = !problems.is_empty() || !differing.is_empty();
-    if command.check {
-        if differing.is_empty() && problems.is_empty() {
+    let not_checked = plural(problems.len(), "unit");
+    let code = if command.check {
+        let mut why = Vec::new();
+        if !differing.is_empty() {
+            why.push(format!(
+                "{} what Flux proves now; run `cargo warrant prove` and commit {}",
+                if differing.len() == 1 {
+                    "1 proofs file differs from".to_owned()
+                } else {
+                    format!("{} proofs files differ from", differing.len())
+                },
+                if differing.len() == 1 { "it" } else { "them" }
+            ));
+        }
+        if !problems.is_empty() {
+            why.push(format!("{not_checked} not checked"));
+        }
+        if why.is_empty() {
             report.push_str("prove --check passed\n");
         } else {
-            let mut why = Vec::new();
-            if !differing.is_empty() {
-                why.push(format!(
-                    "{} what Flux proves now; run `cargo warrant prove` and commit {}",
-                    if differing.len() == 1 {
-                        "1 proofs file differs from".to_owned()
-                    } else {
-                        format!("{} proofs files differ from", differing.len())
-                    },
-                    if differing.len() == 1 { "it" } else { "them" }
-                ));
-            }
-            if !problems.is_empty() {
-                why.push(format!("{} not proven", plural(problems.len(), "unit")));
-            }
             report.push_str(&format!("prove --check failed: {}\n", why.join("; ")));
         }
-    } else if !problems.is_empty() {
-        report.push_str(&format!(
-            "prove failed: {} not proven\n",
-            plural(problems.len(), "unit")
-        ));
-    } else if changed {
-        report.push_str(
-            "next: `cargo warrant check` checks the workspace with these proofs, writing the \
-             `by(flux)` marks they make into the claims snapshots; commit both\n",
-        );
-    }
+        if !problems.is_empty() {
+            2
+        } else {
+            u8::from(!differing.is_empty())
+        }
+    } else {
+        if changed {
+            report.push_str(
+                "next: `cargo warrant check` checks the workspace with these proofs, writing the \
+                 `by(flux)` marks they make into the claims snapshots; commit both\n",
+            );
+        }
+        if !problems.is_empty() {
+            report.push_str(&format!("prove failed: {not_checked} not checked\n"));
+            2
+        } else if let Some(gaps) = gaps.text() {
+            report.push_str(&format!(
+                "prove: not every function is proven ({gaps}); the proofs files record the \
+                 rest\n"
+            ));
+            1
+        } else {
+            0
+        }
+    };
     Ok(Outcome {
         report,
-        code: ExitCode::from(if failed { 1 } else { 0 }),
+        code: ExitCode::from(code),
     })
 }
 
-/// One run of Flux, at one pointer width.
-struct Run {
-    width: u32,
-    /// The directory the units' log directories are in.
-    log: PathBuf,
-    /// Cargo's JSON messages.
-    messages: String,
-    /// What it printed on stderr.
-    stderr: Vec<u8>,
+/// The functions of the units proven that have no entry for want of a
+/// proof: failed, not recorded, or not checked (those the source has Flux
+/// ignore or trust are its choice).
+#[derive(Default)]
+struct Gaps {
+    failed: usize,
+    withheld: usize,
+    unchecked: usize,
 }
+
+impl Gaps {
+    fn add(&mut self, proven: &warrant_core::prove::Proven) {
+        self.failed += proven.failed.len();
+        self.withheld += proven.withheld.len();
+        self.unchecked += proven.unchecked.len();
+    }
+
+    /// `5 failed, 4 not recorded`, or `None` if there are none.
+    fn text(&self) -> Option<String> {
+        let parts: Vec<String> = [
+            (self.failed, "failed"),
+            (self.withheld, "not recorded"),
+            (self.unchecked, "not checked"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+}
+
+/// Why a unit was not checked, when cargo stopped before it at units it
+/// depends on that Flux reported errors in, at each width in `blocked`:
+/// ``not checked: `kern` (lib) has Flux errors``.
+fn not_checked(blocked: &[(u32, Vec<Unit>)], widths: &[u32]) -> String {
+    let phrase = |units: &[Unit]| {
+        let names: Vec<String> = units.iter().map(named).collect();
+        format!(
+            "not checked: {} {} Flux errors",
+            and_list(&names),
+            if names.len() == 1 { "has" } else { "have" }
+        )
+    };
+    let same = blocked.windows(2).all(|pair| pair[0].1 == pair[1].1);
+    if same && blocked.len() == widths.len() {
+        return phrase(&blocked[0].1);
+    }
+    blocked
+        .iter()
+        .map(|(width, units)| format!("for {width}-bit targets: {}", phrase(units)))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The units `--lib` and `--bin` choose of `units`: all of them when
+/// neither is given.
+fn choose(units: &BTreeSet<Unit>, lib: bool, bins: &[String]) -> Result<BTreeSet<Unit>, String> {
+    if !lib && bins.is_empty() {
+        return Ok(units.clone());
+    }
+    let mut chosen = BTreeSet::new();
+    if lib {
+        let libs: Vec<&Unit> = units.iter().filter(|unit| unit.1 == "lib").collect();
+        if libs.is_empty() {
+            return Err("`--lib`: no selected member that enables Flux has a library".to_owned());
+        }
+        chosen.extend(libs.into_iter().cloned());
+    }
+    for bin in bins {
+        let unit = (bin.replace('-', "_"), "bin".to_owned());
+        if !units.contains(&unit) {
+            return Err(format!(
+                "`--bin {bin}` names no binary of a selected member that enables Flux"
+            ));
+        }
+        chosen.insert(unit);
+    }
+    Ok(chosen)
+}
+
+/// The units each unit of the workspace's members depends on, directly or
+/// not: the libraries of the members its member depends on, and for a
+/// binary its own member's library. Cargo builds them first, and stops
+/// before a unit when one of them fails.
+fn unit_dependencies(workspace: &Workspace) -> BTreeMap<Unit, BTreeSet<Unit>> {
+    let libraries = |member: &collect::Member| -> Vec<Unit> {
+        member
+            .targets
+            .iter()
+            .filter(|target| target.1 == "lib")
+            .cloned()
+            .collect()
+    };
+    let mut dependencies = BTreeMap::new();
+    for member in workspace.members.values() {
+        let mut on = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut stack: Vec<&String> = member.depends_on.iter().collect();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(dependency) = workspace.members.get(id) {
+                on.extend(libraries(dependency));
+                stack.extend(&dependency.depends_on);
+            }
+        }
+        for target in &member.targets {
+            let mut these = on.clone();
+            if target.1 == "bin" {
+                these.extend(libraries(member));
+            }
+            these.remove(target);
+            dependencies.insert(target.clone(), these);
+        }
+    }
+    dependencies
+}
+
+/// What the runs of one pointer width need from `prove`.
+struct Context<'a> {
+    root: &'a Path,
+    /// Every unit of the members Flux checks.
+    units: &'a BTreeSet<Unit>,
+    /// The units to prove.
+    chosen: &'a BTreeSet<Unit>,
+    dependencies: &'a BTreeMap<Unit, BTreeSet<Unit>>,
+    lint_units: &'a BTreeMap<Unit, LintUnit>,
+    ignore_default: &'a BTreeMap<Unit, bool>,
+    header: &'a ProofsHeader,
+}
+
+/// What Flux left at one pointer width.
+struct WidthRun {
+    width: u32,
+    /// Each unit Flux got to, with what it left for it.
+    units: BTreeMap<Unit, Reached>,
+    /// What it printed on stderr, each run in turn.
+    stderr: Vec<u8>,
+    /// Whether it took a further run to reach a unit.
+    further: bool,
+}
+
+/// What Flux left for one unit it got to (it wrote timings).
+struct Reached {
+    /// The unit's log directory.
+    dir: PathBuf,
+    /// The errors it reported for the unit.
+    errors: Vec<FluxError>,
+    /// Those error messages as cargo printed them, normalised, for a
+    /// recording.
+    messages: Vec<String>,
+    /// The units it depends on whose functions with no proofs entry were
+    /// left out of the run that got to it, since cargo stopped at their
+    /// errors in an earlier one.
+    left_out: Vec<Unit>,
+}
+
+/// Runs Flux at `width` on `packages`, after cleaning their Flux builds,
+/// with this binary wrapping rustc to give each unit `<base>/<run>/<crate>.
+/// <kind>/`. Cargo stops before a unit when a unit it depends on fails, and
+/// Flux fails a unit it reports errors in, so a unit chosen that one of
+/// those stopped gets a further run: with each unit Flux reported errors in
+/// checked only for its functions that have a proofs entry (`-Finclude`,
+/// by where each starts), so it compiles, and a call to any other of its
+/// functions is Flux's error in the caller ("not included when checking
+/// external crate"). Repeated while that reaches more units.
+fn run_width(
+    context: &Context,
+    packages: &[String],
+    base: &Path,
+    sysroot: &Path,
+    width: u32,
+) -> Result<WidthRun, String> {
+    clean(context.root, packages)?;
+    let mut include: BTreeMap<Unit, Vec<String>> = BTreeMap::new();
+    let mut tried: BTreeSet<Unit> = BTreeSet::new();
+    let mut units: BTreeMap<Unit, Reached> = BTreeMap::new();
+    let mut stderr = Vec::new();
+    for run in 1.. {
+        let log = base.join(run.to_string());
+        std::fs::create_dir_all(&log)
+            .map_err(|error| format!("could not create `{}`: {error}", log.display()))?;
+        let include_file = if include.is_empty() {
+            None
+        } else {
+            let file = base.join(format!("include-{run}.txt"));
+            let text: String = include
+                .iter()
+                .flat_map(|((name, kind), patterns)| {
+                    patterns
+                        .iter()
+                        .map(move |pattern| format!("{name}.{kind}\t{pattern}\n"))
+                })
+                .collect();
+            std::fs::write(&file, text)
+                .map_err(|error| format!("could not write `{}`: {error}", file.display()))?;
+            Some(file)
+        };
+        let (messages, err) = run_flux(
+            context.root,
+            packages,
+            &log,
+            sysroot,
+            width,
+            include_file.as_deref(),
+        )?;
+        stderr.extend(err);
+        let mut errors = flux::read_messages(&messages, context.root);
+        let mut raw = flux::error_messages(&messages);
+        for unit in context.units {
+            let dir = log.join(format!("{}.{}", unit.0, unit.1));
+            if units.contains_key(unit) || !dir.join(flux::timings_file(&unit.0)).is_file() {
+                continue;
+            }
+            let left_out = include
+                .keys()
+                .filter(|on| {
+                    context
+                        .dependencies
+                        .get(unit)
+                        .is_some_and(|d| d.contains(*on))
+                })
+                .cloned()
+                .collect();
+            units.insert(
+                unit.clone(),
+                Reached {
+                    dir,
+                    errors: errors.remove(unit).unwrap_or_default(),
+                    messages: raw.remove(unit).unwrap_or_default(),
+                    left_out,
+                },
+            );
+        }
+        let waiting: Vec<&Unit> = context
+            .chosen
+            .iter()
+            .filter(|unit| !units.contains_key(*unit))
+            .collect();
+        let mut further = false;
+        for (unit, reached) in &units {
+            if reached.errors.is_empty() || !tried.insert(unit.clone()) {
+                continue;
+            }
+            if let Some(patterns) = kept(context, unit, reached, width)? {
+                further |= waiting.iter().any(|waiting| {
+                    context
+                        .dependencies
+                        .get(*waiting)
+                        .is_some_and(|on| on.contains(unit))
+                });
+                include.insert(unit.clone(), patterns);
+            }
+        }
+        if !further {
+            return Ok(WidthRun {
+                width,
+                units,
+                stderr,
+                further: run > 1,
+            });
+        }
+    }
+    unreachable!("the loop returns")
+}
+
+/// The `-Finclude` patterns that keep only `unit`'s functions with a
+/// proofs entry at `width`, from what Flux left for it; `None` when Flux's
+/// errors fail the unit as a whole, so which functions those are is not
+/// known.
+fn kept(
+    context: &Context,
+    unit: &Unit,
+    reached: &Reached,
+    width: u32,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(lint) = context.lint_units.get(unit) else {
+        return Ok(None);
+    };
+    let mut flux_unit = flux::read_unit(&reached.dir, &unit.0, context.root)?;
+    flux_unit.errors = reached.errors.clone();
+    flux_unit.ignore_default = context.ignore_default.get(unit).copied().unwrap_or(false);
+    Ok(
+        warrant_core::prove::prove(lint, &[(width, flux_unit)], context.header)
+            .ok()
+            .map(|proven| warrant_core::prove::include_patterns(lint, &proven)),
+    )
+}
+
+/// What a recording holds for one pointer width, in `dir`: the error
+/// messages, each unit's log directory, and `left-out.txt`, a line
+/// `<crate>.<kind>\t<crate>.<kind>` for each unit a further run got to and
+/// each unit whose functions with no proofs entry it left out.
+fn replayed(dir: &Path, width: u32, context: &Context) -> Result<WidthRun, String> {
+    let messages = read(&dir.join("messages.json"))?;
+    let mut errors = flux::read_messages(&messages, context.root);
+    let mut left_out: BTreeMap<Unit, Vec<Unit>> = BTreeMap::new();
+    let list = dir.join(LEFT_OUT);
+    if list.is_file() {
+        for line in read(&list)?.lines() {
+            let unit = |text: &str| {
+                text.rsplit_once('.')
+                    .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
+            };
+            let Some((Some(of), Some(out))) =
+                line.split_once('\t').map(|(of, out)| (unit(of), unit(out)))
+            else {
+                return Err(format!("`{}`: not a line: {line}", list.display()));
+            };
+            left_out.entry(of).or_default().push(out);
+        }
+    }
+    let mut units = BTreeMap::new();
+    for unit in context.units {
+        let unit_dir = dir.join(format!("{}.{}", unit.0, unit.1));
+        if unit_dir.join(flux::timings_file(&unit.0)).is_file() {
+            units.insert(
+                unit.clone(),
+                Reached {
+                    dir: unit_dir,
+                    errors: errors.remove(unit).unwrap_or_default(),
+                    messages: Vec::new(),
+                    left_out: left_out.remove(unit).unwrap_or_default(),
+                },
+            );
+        }
+    }
+    Ok(WidthRun {
+        width,
+        units,
+        stderr: Vec::new(),
+        further: false,
+    })
+}
+
+/// The file of a recording that lists what further runs left out.
+const LEFT_OUT: &str = "left-out.txt";
 
 /// The pointer widths to prove at: those `pointer_widths` in `dylint.toml`
 /// lists, or the host's when it lists none. Each must be one Flux checks
@@ -597,47 +1031,70 @@ fn cargo_flux() -> Command {
     command
 }
 
-/// Cleans `packages`' Flux builds and runs `cargo flux check` on them at
-/// `pointer_width`, with this binary wrapping rustc to give each unit
-/// `log/<crate>.<kind>/`. Returns cargo's JSON messages, and what it
-/// printed on stderr.
-fn run_flux(
-    root: &Path,
-    packages: &[String],
-    log: &Path,
-    sysroot: &Path,
-    pointer_width: u32,
-) -> Result<(String, Vec<u8>), String> {
-    let selection: Vec<String> = packages
+/// `-p <name>` for each of `packages`.
+fn selection(packages: &[String]) -> Vec<String> {
+    packages
         .iter()
         .flat_map(|name| ["-p".to_owned(), name.clone()])
-        .collect();
+        .collect()
+}
+
+/// Cleans `packages`' Flux builds: Flux caches its results, and only a
+/// function it checks gets into its timings.
+fn clean(root: &Path, packages: &[String]) -> Result<(), String> {
     let clean = cargo_flux()
         .current_dir(root)
         .args(["flux", "clean"])
-        .args(&selection)
+        .args(selection(packages))
         .output()
         .map_err(|error| format!("could not run `cargo flux clean`: {error}"))?;
     if !clean.status.success() {
         let _ = std::io::stderr().write_all(&clean.stderr);
         return Err("`cargo flux clean` failed; see above".to_owned());
     }
+    Ok(())
+}
+
+/// Runs `cargo flux check` on `packages` at `pointer_width`, with
+/// `--keep-going`, so that a unit's errors stop only the units that depend
+/// on it, and this binary wrapping rustc to give each unit
+/// `log/<crate>.<kind>/` and the `-Finclude` patterns `include` lists for
+/// it. Returns cargo's JSON messages, and what it printed on stderr.
+fn run_flux(
+    root: &Path,
+    packages: &[String],
+    log: &Path,
+    sysroot: &Path,
+    pointer_width: u32,
+    include: Option<&Path>,
+) -> Result<(String, Vec<u8>), String> {
     let wrapper = std::env::current_exe()
         .map_err(|error| format!("could not find this binary, to wrap rustc with: {error}"))?;
     eprintln!(
-        "warrant: running Flux on {} for {pointer_width}-bit targets",
-        packages.join(", ")
+        "warrant: running Flux on {} for {pointer_width}-bit targets{}",
+        packages.join(", "),
+        if include.is_some() {
+            ", again for the units its errors stopped"
+        } else {
+            ""
+        }
     );
-    let output = cargo_flux()
+    let mut command = cargo_flux();
+    command
         .current_dir(root)
-        .args(["flux", "check", "--message-format", "json"])
-        .args(&selection)
+        .args(["flux", "check", "--keep-going", "--message-format", "json"])
+        .args(selection(packages))
         .args(SETTINGS.iter().map(|(_, flag)| *flag))
         .arg(format!("--Fpointer-width={pointer_width}"))
         .args(DUMPS)
         .env("RUSTC_WORKSPACE_WRAPPER", wrapper)
         .env(WRAP_LOG, log)
         .env(WRAP_LIB, sysroot.join("lib"))
+        .env_remove(WRAP_INCLUDE);
+    if let Some(include) = include {
+        command.env(WRAP_INCLUDE, include);
+    }
+    let output = command
         .stderr(Stdio::piped())
         .output()
         .map_err(|error| format!("could not run `cargo flux check`: {error}"))?;
@@ -653,9 +1110,10 @@ fn run_flux(
 /// This binary as the rustc wrapper `prove` runs Flux with: `args` are the
 /// rustc to run (Flux's driver) and its arguments. For a crate Flux checks
 /// (`-Fverify=on` among them), it gives it a log directory of its own,
-/// `<log>/<crate>.<lib|bin>`, emptied first, and the `-L` std's specs need;
-/// anything else (cargo asking rustc's version, a crate Flux only compiles)
-/// runs as it is.
+/// `<log>/<crate>.<lib|bin>`, emptied first, the `-L` std's specs need, and
+/// in a further run the `-Finclude` patterns listed for it; anything else
+/// (cargo asking rustc's version, a crate Flux only compiles) runs as it
+/// is.
 pub fn wrap(log: &Path, args: &[String]) -> ExitCode {
     let Some((rustc, args)) = args.split_first() else {
         eprintln!("warrant: run as a rustc wrapper with no rustc to run");
@@ -686,6 +1144,26 @@ pub fn wrap(log: &Path, args: &[String]) -> ExitCode {
             args.push("-L".to_owned());
             args.push(PathBuf::from(lib).display().to_string());
         }
+        if let Some(include) = std::env::var_os(WRAP_INCLUDE) {
+            let text = match std::fs::read_to_string(&include) {
+                Ok(text) => text,
+                Err(error) => {
+                    eprintln!(
+                        "warrant: could not read `{}`: {error}",
+                        PathBuf::from(include).display()
+                    );
+                    return ExitCode::from(2);
+                }
+            };
+            let unit = format!("{crate_name}.{kind}");
+            for line in text.lines() {
+                if let Some((of, pattern)) = line.split_once('\t')
+                    && of == unit
+                {
+                    args.push(format!("-Finclude={pattern}"));
+                }
+            }
+        }
     }
     match Command::new(rustc).args(&args).status() {
         Ok(status) => ExitCode::from(status.code().map_or(101, |code| code as u8)),
@@ -700,9 +1178,9 @@ pub fn wrap(log: &Path, args: &[String]) -> ExitCode {
 fn write_recording(
     dir: &Path,
     version: &str,
-    runs: &[Run],
+    runs: &[WidthRun],
     root: &Path,
-    units: &[(String, String, &LintUnit)],
+    units: &[(Unit, &LintUnit)],
 ) -> Result<(), String> {
     let write = |path: PathBuf, text: String| {
         if let Some(parent) = path.parent() {
@@ -720,43 +1198,24 @@ fn write_recording(
         .map(|line| format!("{line}\n"))
         .collect();
     write(dir.join("version.txt"), version)?;
-    let wanted: BTreeSet<(&str, &str)> = units
-        .iter()
-        .map(|(name, kind, _)| (name.as_str(), kind.as_str()))
-        .collect();
     for run in runs {
         let out_run = dir.join(run.width.to_string());
         let mut kept = String::new();
-        for line in run.messages.lines() {
-            let Ok(message) = serde_json::from_str::<Value>(line) else {
+        let mut left_out = String::new();
+        for ((name, kind), lint) in units {
+            let Some(reached) = run.units.get(&(name.clone(), kind.clone())) else {
                 continue;
             };
-            if message["reason"].as_str() != Some("compiler-message") {
-                continue;
+            for line in &reached.messages {
+                kept.push_str(line);
+                kept.push('\n');
             }
-            let Some((name, kind)) = flux::unit_of(&message["target"]) else {
-                continue;
-            };
-            if !wanted.contains(&(name.as_str(), kind.as_str()))
-                || !message["message"]["level"]
-                    .as_str()
-                    .is_some_and(|level| level.starts_with("error"))
-            {
-                continue;
+            for (on, on_kind) in &reached.left_out {
+                left_out.push_str(&format!("{name}.{kind}\t{on}.{on_kind}\n"));
             }
-            let normalized = serde_json::json!({
-                "reason": "compiler-message",
-                "target": { "name": message["target"]["name"], "kind": message["target"]["kind"] },
-                "message": message["message"],
-            });
-            kept.push_str(&normalized.to_string());
-            kept.push('\n');
-        }
-        write(out_run.join("messages.json"), kept)?;
-        for (name, kind, lint) in units {
-            let unit_dir = run.log.join(format!("{name}.{kind}"));
+            let unit_dir = &reached.dir;
             let out = out_run.join(format!("{name}.{kind}"));
-            let timings = format!("{name}-timings.json");
+            let timings = flux::timings_file(name);
             if let Ok(text) = std::fs::read_to_string(unit_dir.join(&timings)) {
                 write(out.join(&timings), text)?;
             }
@@ -782,16 +1241,20 @@ fn write_recording(
                 }
             }
         }
+        write(out_run.join("messages.json"), kept)?;
+        if !left_out.is_empty() {
+            write(out_run.join(LEFT_OUT), left_out)?;
+        }
     }
-    for (name, kind, lint) in units {
+    for ((name, kind), lint) in units {
         write(dir.join(format!("{name}.{kind}.lint")), lint_text(lint))?;
     }
     Ok(())
 }
 
 /// The lint's view of a unit's functions, as a recording keeps it: a line
-/// `fn <path> <fingerprint> <site> <key>` for each, and `flux <path> <depth>
-/// <scope> <attribute>` for each Flux attribute, tab-separated.
+/// `fn <path> <fingerprint> <site> <key> <body>` for each, and `flux <path>
+/// <depth> <scope> <attribute>` for each Flux attribute, tab-separated.
 fn lint_text(lint: &LintUnit) -> String {
     let mut text = String::new();
     for function in &lint.functions {
@@ -800,8 +1263,13 @@ fn lint_text(lint: &LintUnit) -> String {
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_else(|| "-".to_owned());
+        let body = function
+            .body
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "-".to_owned());
         text.push_str(&format!(
-            "fn\t{}\t{}\t{at}\t{}\n",
+            "fn\t{}\t{}\t{at}\t{}\t{body}\n",
             function.path, function.fingerprint, function.key
         ));
         for attribute in &function.flux {
@@ -861,19 +1329,21 @@ mod tests {
         }
     }
 
-    /// `fixtures/fx`'s functions as warrant-lint's facts gave them in the
-    /// run Flux was recorded in (`fx.lib.lint`, [`lint_text`]).
-    fn fx(recorded: &Path) -> LintUnit {
-        let text = read(&recorded.join("fx.lib.lint")).unwrap();
+    /// The functions of `fixtures/fx`'s unit of `kind` as warrant-lint's
+    /// facts gave them in the run Flux was recorded in (`fx.<kind>.lint`,
+    /// [`lint_text`]).
+    fn fx(recorded: &Path, kind: &str) -> LintUnit {
+        let text = read(&recorded.join(format!("fx.{kind}.lint"))).unwrap();
         let mut functions: Vec<LintFunction> = Vec::new();
         for line in text.lines() {
             match line.split('\t').collect::<Vec<_>>()[..] {
-                ["fn", path, fp, at, key] => functions.push(LintFunction {
+                ["fn", path, fp, at, key, body] => functions.push(LintFunction {
                     path: path.to_owned(),
                     fingerprint: Digest::parse(fp).unwrap(),
                     at: warrant_core::facts::Location::parse(at),
                     key: key.to_owned(),
                     flux: Vec::new(),
+                    body: warrant_core::facts::Extent::parse(body),
                 }),
                 ["flux", path, depth, scope, text] => {
                     let function = functions.last_mut().unwrap();
@@ -889,7 +1359,7 @@ mod tests {
         }
         let unit = LintUnit {
             crate_name: "fx".to_owned(),
-            kind: "lib".to_owned(),
+            kind: kind.to_owned(),
             functions,
         };
         assert_eq!(lint_text(&unit), text);
@@ -909,41 +1379,65 @@ mod tests {
         let widths =
             proof_widths(&read(&manifest.join("../fixtures/fx/dylint.toml")).unwrap()).unwrap();
         assert_eq!(widths, [32, 64]);
-        let runs: Vec<(u32, FluxUnit)> = widths
-            .iter()
-            .map(|width| {
-                let dir = recorded.join(width.to_string());
-                let errors = flux::read_messages(&read(&dir.join("messages.json")).unwrap(), root);
-                let mut unit = flux::read_unit(&dir.join("fx.lib"), "fx", root).unwrap();
-                unit.errors = errors[&("fx".to_owned(), "lib".to_owned())].clone();
-                (*width, unit)
-            })
-            .collect();
+        let runs = |kind: &str| -> Vec<(u32, FluxUnit)> {
+            widths
+                .iter()
+                .map(|width| {
+                    let dir = recorded.join(width.to_string());
+                    let errors =
+                        flux::read_messages(&read(&dir.join("messages.json")).unwrap(), root);
+                    let mut unit =
+                        flux::read_unit(&dir.join(format!("fx.{kind}")), "fx", root).unwrap();
+                    unit.errors = errors[&("fx".to_owned(), kind.to_owned())].clone();
+                    (*width, unit)
+                })
+                .collect()
+        };
         let header = ProofsHeader {
             verifier: Verifier::Flux,
             commit: version.commit.clone(),
             settings: warrant_core::prove::settings(),
-            pointer_widths: widths,
+            pointer_widths: widths.clone(),
         };
-        let proven = warrant_core::prove::prove(&fx(&recorded), &runs, &header).unwrap();
+        let lib = fx(&recorded, "lib");
+        let proven = warrant_core::prove::prove(&lib, &runs("lib"), &header).unwrap();
         let committed = read(&manifest.join("../fixtures/fx/warrant/fx.lib.proofs")).unwrap();
         assert_eq!(proven.text().as_deref(), Some(committed.as_str()));
         assert_eq!(proven.summary("wrote `warrant/fx.lib.proofs`"), SUMMARY);
+        // What a further run keeps of the library: its functions with an
+        // entry, by where each starts.
+        let patterns = warrant_core::prove::include_patterns(&lib, &proven);
+        assert_eq!(patterns.len(), proven.file.entries.len());
+        assert!(
+            patterns.contains(&"span:src/lib.rs:30:1".to_owned()),
+            "{patterns:?}"
+        );
+        // The binary, which that run got to: a call to a function left out
+        // fails.
+        let bin = fx(&recorded, "bin");
+        let proven = warrant_core::prove::prove(&bin, &runs("bin"), &header).unwrap();
+        let committed = read(&manifest.join("../fixtures/fx/warrant/fx.bin.proofs")).unwrap();
+        assert_eq!(proven.text().as_deref(), Some(committed.as_str()));
+        assert_eq!(proven.with(Verdict::Verified), ["square"]);
+        let failed: Vec<&str> = proven.failed.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(failed, ["main", "ratio", "sum3"]);
         // At 64 bits alone, `next_index` verifies.
         let header64 = ProofsHeader {
             pointer_widths: vec![64],
             ..header
         };
-        let proven = warrant_core::prove::prove(&fx(&recorded), &runs[1..], &header64).unwrap();
+        let proven = warrant_core::prove::prove(&lib, &runs("lib")[1..], &header64).unwrap();
         assert!(proven.with(Verdict::Verified).contains(&"next_index"));
     }
 
     /// What `prove` prints for the fixture, from the recording.
     const SUMMARY: &str = "\
-fx (lib): 10 verified (2 under their `requires`), 1 trusted, 4 failed, 4 not recorded, 1 ignored; wrote `warrant/fx.lib.proofs`
+fx (lib): 10 verified (2 under their `requires`), 1 trusted, 5 failed, 4 not recorded, 1 ignored; wrote `warrant/fx.lib.proofs`
   verified: <Fx as std::clone::Clone>::clone, <Fx as std::ops::Add>::add, Fx::half, Pair::first, clamp24, loose::halve, mul24_clamped, table::get
   verified, requires: mul24, positive
   trusted: isqrt
+  failed: calls_ignored
+    use of ignored function `triple_ignored`: help: try ignoring or trusting this code (src/lib.rs:175:5)
   failed: div_or_zero
     assertion might fail: possible division with overflow (src/lib.rs:43:17)
   failed: mul24_unclamped
@@ -991,6 +1485,103 @@ fx (lib): 10 verified (2 under their `requires`), 1 trusted, 4 failed, 4 not rec
         let unpinned = expected("[warrant_lint]\nverifier = \"flux\"\n").unwrap();
         assert_eq!(unpinned.commit, None);
         assert_eq!(unpinned.pointer_widths, [usize::BITS]);
+    }
+
+    /// `--lib` and `--bin`, the units cargo builds before each, and what
+    /// `prove` says of a unit cargo stopped before (#110).
+    #[test]
+    fn targets_and_what_stops_them() {
+        let unit = |name: &str, kind: &str| (name.to_owned(), kind.to_owned());
+        let member = |name: &str, targets: &[Unit], on: &[&str]| collect::Member {
+            name: name.to_owned(),
+            version: "0.1.0".to_owned(),
+            dir: PathBuf::from(format!("/w/{name}")),
+            targets: targets.to_vec(),
+            proc_macro: false,
+            sources: Vec::new(),
+            flux: true,
+            flux_ignore: false,
+            depends_on: on.iter().map(|id| format!("{id}-id")).collect(),
+        };
+        // `app` (a library and two binaries) depends on `kern`, which
+        // depends on `base`.
+        let workspace = Workspace {
+            members: BTreeMap::from([
+                (
+                    "app-id".to_owned(),
+                    member(
+                        "app",
+                        &[
+                            unit("app", "lib"),
+                            unit("app", "bin"),
+                            unit("app_cli", "bin"),
+                        ],
+                        &["kern"],
+                    ),
+                ),
+                (
+                    "kern-id".to_owned(),
+                    member("kern", &[unit("kern", "lib")], &["base"]),
+                ),
+                (
+                    "base-id".to_owned(),
+                    member("base", &[unit("base", "lib")], &[]),
+                ),
+            ]),
+            targets: BTreeSet::new(),
+            target_dir: PathBuf::from("/w/target"),
+        };
+        let dependencies = unit_dependencies(&workspace);
+        let on = |name: &str, kind: &str| -> Vec<Unit> {
+            dependencies[&unit(name, kind)].iter().cloned().collect()
+        };
+        assert_eq!(on("base", "lib"), []);
+        assert_eq!(on("kern", "lib"), [unit("base", "lib")]);
+        assert_eq!(on("app", "lib"), [unit("base", "lib"), unit("kern", "lib")]);
+        assert_eq!(
+            on("app_cli", "bin"),
+            [unit("app", "lib"), unit("base", "lib"), unit("kern", "lib")]
+        );
+
+        let units: BTreeSet<Unit> = dependencies.keys().cloned().collect();
+        assert_eq!(choose(&units, false, &[]), Ok(units.clone()));
+        assert_eq!(
+            choose(&units, true, &strings(&["app-cli"])),
+            Ok(BTreeSet::from([
+                unit("app", "lib"),
+                unit("app_cli", "bin"),
+                unit("base", "lib"),
+                unit("kern", "lib")
+            ]))
+        );
+        assert_eq!(
+            choose(&units, false, &strings(&["kern"])),
+            Err("`--bin kern` names no binary of a selected member that enables Flux".to_owned())
+        );
+        let binaries: BTreeSet<Unit> = BTreeSet::from([unit("app", "bin")]);
+        assert_eq!(
+            choose(&binaries, true, &[]),
+            Err("`--lib`: no selected member that enables Flux has a library".to_owned())
+        );
+
+        assert_eq!(
+            not_checked(&[(32, vec![unit("kern", "lib")])], &[32]),
+            "not checked: `kern` (lib) has Flux errors"
+        );
+        assert_eq!(
+            not_checked(
+                &[
+                    (32, vec![unit("base", "lib"), unit("kern", "lib")]),
+                    (64, vec![unit("base", "lib"), unit("kern", "lib")])
+                ],
+                &[32, 64]
+            ),
+            "not checked: `base` (lib) and `kern` (lib) have Flux errors"
+        );
+        assert_eq!(
+            not_checked(&[(32, vec![unit("kern", "lib")])], &[32, 64]),
+            "for 32-bit targets: not checked: `kern` (lib) has Flux errors"
+        );
     }
 
     #[test]

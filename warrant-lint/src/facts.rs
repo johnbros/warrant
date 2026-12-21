@@ -27,7 +27,7 @@ use rustc_lint::LateContext;
 use rustc_middle::ty::TyCtxt;
 use rustc_span::{FileName, Span};
 use warrant_core::facts::{
-    DefHash, Exceeds, FACTS_EXTENSION, Facts, Follows, Function, ImplOf, Location, Vouched,
+    DefHash, Exceeds, Extent, FACTS_EXTENSION, Facts, Follows, Function, ImplOf, Location, Vouched,
 };
 
 use crate::VouchedAt;
@@ -57,7 +57,7 @@ const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
 /// the impls a check found a function with claims reaches through generic
 /// code (v9), and `function_fps` each function's fingerprint, when
 /// `dylint.toml` names a verifier (v9, M3c), with `sites`, where each is
-/// defined (v10).
+/// defined (v10) and where its body is (v16, #111).
 /// `fingerprints` are the items a fingerprint covers, what each reaches in
 /// the workspace, and their ends (M3c, see [`crate::fingerprint`]); a
 /// `uses` edge already a `call` edge is left out. A file that can't be
@@ -256,6 +256,22 @@ pub fn location(tcx: TyCtxt<'_>, span: Span, workspace: &Workspace) -> Option<Lo
         loc.line,
         loc.col.0 + 1
     ))
+}
+
+/// Where `span` is, as [`location`] gives its start, with the line and
+/// column just past its end (#111): `src/lib.rs:12:30-14:2`. `None` where
+/// [`location`] gives none, or the span ends in another file.
+pub fn extent(tcx: TyCtxt<'_>, span: Span, workspace: &Workspace) -> Option<Extent> {
+    let start = location(tcx, span, workspace)?;
+    let source_map = tcx.sess.source_map();
+    let (lo, hi) = (
+        source_map.lookup_char_pos(span.lo()),
+        source_map.lookup_char_pos(span.hi()),
+    );
+    if !std::sync::Arc::ptr_eq(&lo.file, &hi.file) {
+        return None;
+    }
+    Extent::parse(&format!("{start}-{}:{}", hi.line, hi.col.0 + 1))
 }
 
 /// `def_id`'s `DefPathHash`.

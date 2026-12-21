@@ -136,8 +136,8 @@ pub mod loose {
     }
 }
 
-/// `x * 3`, which Flux does not check at all (nothing Flux checks may call
-/// it).
+/// `x * 3`, which Flux does not check at all: a call to it from code Flux
+/// checks is an error, in the caller's body (`calls_ignored`).
 #[warrant(effects(may_panic))]
 #[cfg_attr(flux, flux::ignore)]
 pub fn triple_ignored(x: i64) -> i64 {
@@ -165,4 +165,12 @@ pub fn positive(x: i64) -> i64 {
 #[cfg_attr(flux, flux::should_fail)]
 pub fn sum_should_fail(a: i64, b: i64) -> i64 {
     a + b
+}
+
+/// `x * 3`, by `triple_ignored`: Flux reports "use of ignored function" in
+/// its body, with no note naming the item, and `prove` pins the error to
+/// the function whose body holds it (#111).
+#[warrant(effects(may_panic))]
+pub fn calls_ignored(x: i64) -> i64 {
+    triple_ignored(x)
 }

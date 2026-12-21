@@ -84,7 +84,8 @@ Usage: cargo warrant diff [--dir <dir>] [--fail-on <class>] [--format <format>]
        cargo warrant check [--since <base>] [-- <dylint args>...]
        cargo warrant wire [--keep <const>]... [-- <dylint args>...]
        cargo warrant facts [-- <dylint args>...]
-       cargo warrant prove [--check] [-p <package>]... [-- <dylint args>...]
+       cargo warrant prove [--check] [-p <package>]... [--lib] [--bin <name>]...
+                           [-- <dylint args>...]
        cargo warrant --version
 
 `diff` compares the claims snapshots committed at git revision <base> with
@@ -180,7 +181,12 @@ the file states, or took on trust, with the fingerprint the lint computes.
 commit (`[warrant_lint] verifier = { name = \"flux\", commit = \"<commit>\" }`),
 and `cargo flux -Vv` must name that commit. It runs `cargo dylint` first, as
 `check` does, without printing its diagnostics. With `--check`, it writes
-nothing and lists each entry that differs from the committed file.
+nothing and lists each entry that differs from the committed file. `--lib`
+and `--bin <name>` prove only those targets of the members selected (Flux
+still checks the units they depend on). When cargo stops at a unit's Flux
+errors before a unit that depends on it, `prove` runs Flux again for it,
+with that unit's functions that have no proofs entry left out, so that a
+call to one fails the caller; a unit it still can't reach is not checked.
 
 `check`, `facts` and `diff --consumers` read facts the lint writes, so they
 note on stderr when the workspace has Dylint build warrant-lint from a git
@@ -213,6 +219,9 @@ Options:
                 writing them.
   -p, --package <package>
                 For `prove`: prove this member only (repeatable).
+  --lib         For `prove`: prove the selected members' libraries.
+  --bin <name>  For `prove`: prove this binary of the selected members
+                (repeatable). With neither, every library and binary.
   -h, --help    Print this help.
   -V, --version Print the version and the commit this binary was built from,
                 e.g. `cargo-warrant 0.0.0 (db0d429 2026-12-10)` (`-dirty` after
@@ -221,9 +230,12 @@ Options:
 
 Exit status: 0 when nothing is voided (for `check`, nothing found; with
 `--fail-on weakened`, nothing voided or weakened; for `risk`, always; for
-`prove`, every unit proven and, with `--check`, every file as committed; for
-`wire`, no group refused), 1 when something is, 2 when the diff, check, risk
-map, proofs or wire files could not be made.
+`prove`, every function proven, Flux's own `trusted` and `ignore` aside, and
+with `--check`, every file as committed; for `wire`, no group refused), 1
+when something is (for `prove`, a function failed, not recorded or not
+checked, while every unit was checked and its file written), 2 when the
+diff, check, risk map, proofs or wire files could not be made (for `prove`,
+also when a unit was not checked).
 ";
 
 fn main() -> ExitCode {
@@ -409,6 +421,8 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
         "diff" | "risk" => {}
         "prove" => {
             let mut check = false;
+            let mut lib = false;
+            let mut bins = Vec::new();
             let mut packages = Vec::new();
             let mut rest = rest.iter();
             while let Some(arg) = rest.next() {
@@ -421,8 +435,23 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
                 } else {
                     arg.strip_prefix("--package=").map(str::to_owned)
                 };
+                let bin = if arg == "--bin" {
+                    Some(rest.next().ok_or("`--bin` needs a binary")?.clone())
+                } else {
+                    arg.strip_prefix("--bin=").map(str::to_owned)
+                };
                 if let Some(package) = package {
                     packages.push(package);
+                } else if let Some(bin) = bin {
+                    if bins.contains(&bin) {
+                        return Err(format!("`--bin {bin}` given twice"));
+                    }
+                    bins.push(bin);
+                } else if arg == "--lib" {
+                    if lib {
+                        return Err("`--lib` given twice".to_owned());
+                    }
+                    lib = true;
                 } else if arg == "--check" {
                     if check {
                         return Err("`--check` given twice".to_owned());
@@ -437,6 +466,8 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
             return Ok(Some(Subcommand::Prove(prove::Prove {
                 check,
                 packages,
+                lib,
+                bins,
                 dylint: dylint.unwrap_or_default(),
             })));
         }
@@ -1579,6 +1610,8 @@ mod tests {
             Ok(Some(Subcommand::Prove(prove::Prove {
                 check: false,
                 packages: Vec::new(),
+                lib: false,
+                bins: Vec::new(),
                 dylint: Vec::new(),
             })))
         );
@@ -1589,6 +1622,10 @@ mod tests {
                 "-p",
                 "a",
                 "--package=b",
+                "--lib",
+                "--bin",
+                "cli",
+                "--bin=tool",
                 "--",
                 "--path",
                 "lint"
@@ -1596,8 +1633,22 @@ mod tests {
             Ok(Some(Subcommand::Prove(prove::Prove {
                 check: true,
                 packages: strings(&["a", "b"]),
+                lib: true,
+                bins: strings(&["cli", "tool"]),
                 dylint: strings(&["--path", "lint"]),
             })))
+        );
+        assert_eq!(
+            parse(&["prove", "--bin"]),
+            Err("`--bin` needs a binary".to_owned())
+        );
+        assert_eq!(
+            parse(&["prove", "--lib", "--lib"]),
+            Err("`--lib` given twice".to_owned())
+        );
+        assert_eq!(
+            parse(&["prove", "--bin", "a", "--bin=a"]),
+            Err("`--bin a` given twice".to_owned())
         );
         assert_eq!(parse(&["prove", "--help"]), Ok(None));
         assert_eq!(

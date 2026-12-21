@@ -1,0 +1,6 @@
+# Passed to the `capped_fail` UI test as the workspace's `dylint.toml`. The
+# snapshot would go to `ui/capped`; under `--cap-lints` the lint writes none.
+
+[warrant_lint]
+implicit_panics = ["bounds"]
+snapshot = "ui/capped"

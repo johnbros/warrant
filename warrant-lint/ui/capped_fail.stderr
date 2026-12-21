@@ -1,0 +1,13 @@
+warning: `first` is declared `pure` but indexes `v` with an index not known to be in bounds, which has effect `may_panic`
+  --> $DIR/capped_fail.rs:12:5
+   |
+LL |     v[0]
+   |     ^^^^
+   |
+   = note: rustc checks the index against the length when this runs, and panics if it is out of bounds; an index known to be in bounds (a constant below an array's length, or `i % N` or `i & M` that is) leaves no check to charge
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `bounds`: `implicit_panics = ["bounds"]`
+   = help: if the index can be out of bounds, look it up with `get` (or `get_mut`), which returns `None` instead of panicking
+   = note: `#[warn(warrant_effects)]` on by default
+
+warning: 1 warning emitted
+

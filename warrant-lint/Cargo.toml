@@ -177,6 +177,11 @@ path = "ui/default_fail.rs"
 name = "consts_pass"
 path = "ui/consts_pass.rs"
 
+# Run with `ui/capped_fail.dylint.toml` and `--cap-lints=warn` (#110).
+[[example]]
+name = "capped_fail"
+path = "ui/capped_fail.rs"
+
 # Run with `ui/implicit_pass.dylint.toml` and `ui/implicit_fail.dylint.toml`,
 # which charge the standard library's implicit panics (#57).
 [[example]]

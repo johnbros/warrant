@@ -1,0 +1,4 @@
+# warrant claims v9: crate `fx` (bin). Written by warrant-lint; do not edit.
+ratio = effects(may_panic)
+square = pure
+sum3 = effects(may_panic)

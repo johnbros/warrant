@@ -6,7 +6,7 @@
 //! `warrant_core::prove` errs towards no entry on anything missing.
 //!
 //! Pure functions of the texts and the workspace root, so the tests replay
-//! recorded output (`cargo-warrant/tests/fx/flux/`) without Flux.
+//! recorded output (`cargo-warrant/tests/flux/`) without Flux.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
@@ -115,6 +115,40 @@ pub fn read_messages(text: &str, root: &Path) -> BTreeMap<(String, String), Vec<
             .push(read_error(diagnostic, root));
     }
     errors
+}
+
+/// The error messages in cargo's JSON messages, by unit, as a recording
+/// keeps them: each `compiler-message` at an error level, with only the
+/// target's name and kind, one JSON line each.
+pub fn error_messages(text: &str) -> BTreeMap<(String, String), Vec<String>> {
+    let mut kept: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for line in text.lines() {
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if message["reason"].as_str() != Some("compiler-message")
+            || !message["message"]["level"]
+                .as_str()
+                .is_some_and(|level| level.starts_with("error"))
+        {
+            continue;
+        }
+        let Some(unit) = unit_of(&message["target"]) else {
+            continue;
+        };
+        let normalized = serde_json::json!({
+            "reason": "compiler-message",
+            "target": { "name": message["target"]["name"], "kind": message["target"]["kind"] },
+            "message": message["message"],
+        });
+        kept.entry(unit).or_default().push(normalized.to_string());
+    }
+    kept
+}
+
+/// The name of the timings file `-Ftimings` writes for `crate_name`.
+pub fn timings_file(crate_name: &str) -> String {
+    format!("{crate_name}-timings.json")
 }
 
 /// One error diagnostic: see [`read_messages`].
@@ -282,7 +316,7 @@ pub fn read_unit(dir: &Path, crate_name: &str, root: &Path) -> Result<FluxUnit, 
             dir.join(name).display()
         )
     };
-    let timings = format!("{crate_name}-timings.json");
+    let timings = timings_file(crate_name);
     let checked = match read(&timings)? {
         Some(text) => Some(read_timings(&text).map_err(|problem| named(&timings, problem))?),
         None => None,

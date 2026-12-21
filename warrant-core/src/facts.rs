@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v15: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v16: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -107,13 +107,17 @@
 //!   `dylint.toml` names a verifier (`[warrant_lint] verifier`): its
 //!   fingerprint as the lint computed it, the one a proofs file's entry
 //!   for it must match to be honoured (`crate::proofs`).
-//! - `site <hash> <at> <key>` (v10, M3c) for each function of the unit, when
-//!   `dylint.toml` names a verifier: where its definition starts (rustc's
-//!   `def_span`, the signature from its visibility on, as a [`Location`],
-//!   or `(unknown)`), and its definition path in the form rustc gives file
-//!   names (`DefPath::to_filename_friendly_no_crate`: `{impl#0}-half`,
-//!   `table-get`). `cargo warrant prove` joins Flux's output to the
-//!   unit's functions by them (`crate::prove`).
+//! - `site <hash> <at> <key> <body>` (v10, M3c; `body` since v16, #111) for
+//!   each function of the unit, when `dylint.toml` names a verifier: where
+//!   its definition starts (rustc's `def_span`, the signature from its
+//!   visibility on, as a [`Location`], or `(unknown)`), its definition path
+//!   in the form rustc gives file names
+//!   (`DefPath::to_filename_friendly_no_crate`: `{impl#0}-half`,
+//!   `table-get`), and where its body's block starts and ends (an
+//!   [`Extent`], `src/lib.rs:12:30-14:2`, or `(unknown)`). `cargo warrant
+//!   prove` joins Flux's output to the unit's functions by the first two,
+//!   and pins an error Flux names no item for to the function whose body
+//!   holds it by the third (`crate::prove`).
 //! - `flux <hash> <depth> <scope> <attribute>` (v11, #102) for each Flux
 //!   attribute that changes what Flux's verdict on a function of the unit
 //!   means, when `dylint.toml` names a verifier: found on the function
@@ -207,8 +211,9 @@ use crate::{Claims, Marks};
 /// the open ends and impls generic code outside the workspace reaches.
 /// `14` adds `codec`, the round-trip and canonical-form claims, and test
 /// units, of kind `test`, with their `tested` records (M4b). `15` adds
-/// `also`, the further version constants of wire claims (#106).
-pub const FACTS_VERSION: u32 = 15;
+/// `also`, the further version constants of wire claims (#106). `16` gives
+/// each `site` record the extent of the function's body (#111).
+pub const FACTS_VERSION: u32 = 16;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -370,6 +375,56 @@ impl Location {
     }
 }
 
+/// A stretch of a source file of the workspace (#111): where it starts, a
+/// [`Location`], and the line and column, counted from 1, just past its
+/// end, in the same file. Written `src/lib.rs:12:30-14:2`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Extent {
+    /// Where it starts.
+    pub start: Location,
+    /// The line it ends on, from 1.
+    pub end_line: u32,
+    /// The column just past its last character, from 1, in characters.
+    pub end_column: u32,
+}
+
+impl fmt::Display for Extent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{}:{}", self.start, self.end_line, self.end_column)
+    }
+}
+
+impl Extent {
+    /// Reads `src/lib.rs:12:30-14:2`: a [`Location`], `-`, then the line
+    /// and column it ends at, not before where it starts.
+    pub fn parse(text: &str) -> Option<Extent> {
+        let (start, end) = text.rsplit_once('-')?;
+        let start = Location::parse(start)?;
+        let (line, column) = end.split_once(':')?;
+        let end_line = line.parse::<u32>().ok().filter(|&n| n > 0)?;
+        let end_column = column.parse::<u32>().ok().filter(|&n| n > 0)?;
+        ((end_line, end_column) >= (start.line, start.column)).then_some(Extent {
+            start,
+            end_line,
+            end_column,
+        })
+    }
+
+    /// Whether `at` is in it: in its file, at or after its start and
+    /// before its end.
+    pub fn contains(&self, at: &Location) -> bool {
+        at.file == self.start.file
+            && (at.line, at.column) >= (self.start.line, self.start.column)
+            && (at.line, at.column) < (self.end_line, self.end_column)
+    }
+
+    /// Whether `other` lies wholly in it.
+    pub fn holds(&self, other: &Extent) -> bool {
+        self.contains(&other.start)
+            && (other.end_line, other.end_column) <= (self.end_line, self.end_column)
+    }
+}
+
 /// A place where a function with claims took a table entry's word for an
 /// impl method with no `#[warrant]` in the workspace (M2c).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -421,6 +476,9 @@ pub struct Site {
     /// Its definition path in the form rustc gives file names
     /// (`{impl#0}-half`), which names Flux's dumps of the item.
     pub key: String,
+    /// Where its body's block is (v16, #111), `None` if the lint could not
+    /// say where relative to the workspace root.
+    pub body: Option<Extent>,
 }
 
 /// A Flux attribute on a function or an item around it (v11, #102).
@@ -791,12 +849,15 @@ impl Facts {
         sites.dedup();
         let sites = sites.into_iter().map(|site| {
             format!(
-                "site\t{}\t{}\t{}",
+                "site\t{}\t{}\t{}\t{}",
                 site.function,
                 site.at
                     .as_ref()
                     .map_or_else(|| UNKNOWN.to_owned(), Location::to_string),
-                site.key
+                site.key,
+                site.body
+                    .as_ref()
+                    .map_or_else(|| UNKNOWN.to_owned(), Extent::to_string),
             )
         });
         let mut flux = self.flux.clone();
@@ -938,7 +999,7 @@ impl Facts {
                 ["fp", function, digest] => facts
                     .fingerprints
                     .push((hash(function)?, Digest::parse(digest).ok_or_else(bad)?)),
-                ["site", function, at, key] if !key.is_empty() && !key.contains(' ') => {
+                ["site", function, at, key, body] if !key.is_empty() && !key.contains(' ') => {
                     facts.sites.push(Site {
                         function: hash(function)?,
                         at: match at {
@@ -946,6 +1007,10 @@ impl Facts {
                             at => Some(Location::parse(at).ok_or_else(bad)?),
                         },
                         key: key.to_owned(),
+                        body: match body {
+                            UNKNOWN => None,
+                            body => Some(Extent::parse(body).ok_or_else(bad)?),
+                        },
                     })
                 }
                 ["flux", function, depth, scope, text] if !scope.is_empty() && !text.is_empty() => {
@@ -1170,7 +1235,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v15: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v16: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -1354,11 +1419,13 @@ mod tests {
                     function: h(2),
                     at: Location::parse("store/src/pricing.rs:4:1"),
                     key: "pricing-sales_tax".to_owned(),
+                    body: Extent::parse("store/src/pricing.rs:4:40-6:2"),
                 },
                 Site {
                     function: h(1),
                     at: None,
                     key: "{impl#0}-next".to_owned(),
+                    body: None,
                 },
             ],
             reached: vec![(h(1), h(5)), (h(1), h(5))],
@@ -1438,7 +1505,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v15: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v16: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -1460,8 +1527,8 @@ mod tests {
              end\t00000000000000000000000000000002\tcore\tcore::num::<impl u32>::to_le_bytes\twritten\n\
              end\t00000000000000000000000000000009\t-\tfn(u32) -> u32\topen\n\
              fp\t00000000000000000000000000000002\t1f2e3d4c5b6a7980\n\
-             site\t00000000000000000000000000000001\t(unknown)\t{impl#0}-next\n\
-             site\t00000000000000000000000000000002\tstore/src/pricing.rs:4:1\tpricing-sales_tax\n\
+             site\t00000000000000000000000000000001\t(unknown)\t{impl#0}-next\t(unknown)\n\
+             site\t00000000000000000000000000000002\tstore/src/pricing.rs:4:1\tpricing-sales_tax\tstore/src/pricing.rs:4:40-6:2\n\
              flux\t00000000000000000000000000000002\t0\tfn\ttrusted\n\
              flux\t00000000000000000000000000000002\t1\tmod pricing\topts(check_overflow = \"none\")\n\
              wire\t00000000000000000000000000000001\t0000000000000000000000000000000b\tids\tsave::VERSION\t-1\n\
@@ -1537,7 +1604,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v15: crate `frames` (test), warrant-lint 0.0.0\n\
+            "# warrant facts v16: crate `frames` (test), warrant-lint 0.0.0\n\
              tested\tcanonical_frames\tcanonical\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n\
              tested\troundtrip_frames\troundtrip\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n"
         );
@@ -1550,7 +1617,7 @@ mod tests {
             "codec\t00000000000000000000000000000002\troundtrip\t::e\t0000000000000000000000000000000c\tids\t::d",
         ] {
             let text =
-                format!("# warrant facts v15: crate `a` (test), warrant-lint 0.0.0\n{bad}\n");
+                format!("# warrant facts v16: crate `a` (test), warrant-lint 0.0.0\n{bad}\n");
             assert_eq!(Facts::parse(&text), Err(FactsError::Record(2)), "{bad}");
         }
     }
@@ -1593,6 +1660,34 @@ mod tests {
     }
 
     #[test]
+    fn extents() {
+        let body = Extent::parse("src/my-lib.rs:12:30-14:2").unwrap();
+        assert_eq!(body.start.to_string(), "src/my-lib.rs:12:30");
+        assert_eq!((body.end_line, body.end_column), (14, 2));
+        assert_eq!(body.to_string(), "src/my-lib.rs:12:30-14:2");
+        let at = |text: &str| Location::parse(text).unwrap();
+        assert!(body.contains(&at("src/my-lib.rs:12:30")));
+        assert!(body.contains(&at("src/my-lib.rs:13:1")));
+        assert!(body.contains(&at("src/my-lib.rs:14:1")));
+        assert!(!body.contains(&at("src/my-lib.rs:14:2")));
+        assert!(!body.contains(&at("src/my-lib.rs:12:29")));
+        assert!(!body.contains(&at("src/other.rs:13:1")));
+        let inner = Extent::parse("src/my-lib.rs:13:5-13:20").unwrap();
+        assert!(body.holds(&inner) && !inner.holds(&body) && body.holds(&body));
+        for bad in [
+            "src/a.rs:1:1",
+            "src/a.rs:1:1-",
+            "src/a.rs:1:1-2",
+            "src/a.rs:2:1-1:9",
+            "src/a.rs:1:5-1:4",
+            "src/a.rs:1:1-0:1",
+            "/a.rs:1:1-2:1",
+        ] {
+            assert_eq!(Extent::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn no_snapshot_and_no_records() {
         let facts = Facts {
             lint_version: "1.2.3".to_owned(),
@@ -1603,7 +1698,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v15: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v16: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -1649,7 +1744,7 @@ mod tests {
             Facts::parse("# warrant facts v9: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(9))
         );
-        let header = "# warrant facts v15: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v16: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -1662,8 +1757,11 @@ mod tests {
             "fp\t00000000000000000000000000000001",
             "site\t00000000000000000000000000000001\t(unknown)",
             "site\t00000000000000000000000000000001\t(unknown)\t",
-            "site\t00000000000000000000000000000001\t/abs/a.rs:1:1\tf",
-            "site\t00000000000000000000000000000001\ta.rs:1:1\ta b",
+            "site\t00000000000000000000000000000001\t/abs/a.rs:1:1\tf\t(unknown)",
+            "site\t00000000000000000000000000000001\ta.rs:1:1\ta b\t(unknown)",
+            "site\t00000000000000000000000000000001\ta.rs:1:1\tf",
+            "site\t00000000000000000000000000000001\ta.rs:1:1\tf\ta.rs:2:1",
+            "site\t00000000000000000000000000000001\ta.rs:1:1\tf\ta.rs:2:5-1:1",
             "exceeds\t00000000000000000000000000000001\tT::m\tpure\tpure\tdoes",
             "exceeds\t00000000000000000000000000000001\tT::m\tnot claims\tpure\tdoes\tnote",
             // v3's record, without `<more>`.
@@ -1712,7 +1810,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v15"
+            "line 1: the facts are format v1, and this reader reads v16"
         );
     }
 }
