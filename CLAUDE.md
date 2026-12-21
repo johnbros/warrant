@@ -84,12 +84,15 @@ Don't start later milestones without being asked.
   with the `codec` records into the wire files' evidence lines
   (`warrant_core::wire::evidence`). Golden lines (M4c) join the test
   units' `golden` records with the groups' roots
-  (`warrant_core::wire::golden`), counting each golden file's values; the
+  (`warrant_core::wire::golden`), counting each golden file's values, with
+  outside lines for what of a group no covered root reaches (each root's
+  own reach is `Group::reach`); the
   test pass also runs for them, and when a unit has a wire root and a
   member depends on `warrant-testing`. `diff` reads both revisions' golden
   files from git (`warrant_core::diff::GoldenBytes`), and a kept group
-  whose golden files did not change is coverage; `risk` lists a kept group
-  with golden bytes as tested. The lint and `check` honour a proofs file
+  whose golden files did not change and whose changed members are all
+  inside is coverage; `risk` lists a kept group with golden bytes and no
+  outside lines as tested. The lint and `check` honour a proofs file
   only if its header matches the pin, `prove`'s settings and the widths
   (#102).
   `WARRANT_PROVE_REPLAY=<dir>` reads a recording of Flux's output instead of
@@ -181,8 +184,8 @@ Don't start later milestones without being asked.
   dependency outside the workspace) for the version-bump check (M4a),
   with codec claims on `encode_frame` and `encode_log` and their tests
   (a unit test over a list, `codec/tests/frames.rs` with proptest, M4b),
-  golden tests for the protocol's and the action log's groups, whose files
-  are committed in `codec/golden/` (M4c),
+  golden tests for the protocol's, the index's and the action log's
+  groups, whose files are committed in `codec/golden/` (M4c),
   a document format under two constants (`wire(version = DOC_FORMAT, also
   = DOC_RULES)`, its decoder generic through `impl Read`) and `relay`'s
   bundle, an envelope naming `codec::DOC_FORMAT` with `also`, whose group

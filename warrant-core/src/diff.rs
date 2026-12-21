@@ -1418,9 +1418,12 @@ fn side_text((version, also, fp): &WireSide) -> String {
 
 /// What a fingerprint changed and kept under the same version is in a
 /// diff (M4c): coverage when the head's golden lines for the group name
-/// files with values that the base's lines named too, and every golden
-/// file either side names for the group is byte-identical at both;
-/// otherwise warrant weakened, saying why.
+/// files with values that the base's lines named too, every golden file
+/// either side names for the group is byte-identical at both, and every
+/// member that changed, was added or was removed is reached by a root a
+/// golden call covers, at each revision that has it (no outside line names
+/// it there): golden bytes test what the encoder writes, and say nothing
+/// of a decoder. Otherwise warrant weakened, saying why.
 fn kept_change(
     constant: &str,
     old_file: Option<&WireFile>,
@@ -1462,6 +1465,39 @@ fn kept_change(
         .map(|line| line.path.as_str())
         .collect();
     if !covered.is_empty() {
+        let blocks = old_file
+            .and_then(|file| file.block(constant))
+            .zip(new_file.and_then(|file| file.block(constant)));
+        let outside = |file: Option<&WireFile>| -> BTreeSet<String> {
+            file.map(|file| {
+                file.outside_of(constant)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+        };
+        let (old_outside, new_outside) = (outside(old_file), outside(new_file));
+        let mut beyond: Vec<String> = Vec::new();
+        if let Some((old, new)) = blocks {
+            let (changed, added, removed) = crate::wire::changed_members(old, new);
+            for member in changed {
+                if old_outside.contains(&member) || new_outside.contains(&member) {
+                    beyond.push(member);
+                }
+            }
+            beyond.extend(added.into_iter().filter(|m| new_outside.contains(m)));
+            beyond.extend(removed.into_iter().filter(|m| old_outside.contains(m)));
+        }
+        if !beyond.is_empty() {
+            return Change::new(
+                Some(Class::Weakened),
+                format!(
+                    "{kept}, and golden bytes do not cover: {}",
+                    beyond.join(", ")
+                ),
+            );
+        }
         return Change::new(
             Some(Class::Coverage),
             format!("kept; golden bytes unchanged: {}", quoted(&covered)),
@@ -2688,9 +2724,26 @@ store (lib)
                 .map(|constant| block(constant, fp, kept))
                 .concat()
         };
+        // A group whose decoder no golden call covers: a change to it is
+        // not covered.
+        let decoder = |fp: &str, digest: &str, kept: bool| {
+            format!(
+                "version codec::DECODER = 7, fp {fp}\n  roots: codec::decode, codec::encode\n  \
+                 fn codec::decode {digest}\n  fn codec::encode 1111111111111111\n{}\n",
+                if kept {
+                    "  # kept from fp aaaaaaaaaaaaaaaa\n"
+                } else {
+                    ""
+                }
+            )
+        };
+        let outside = "outside golden codec::DECODER: fn codec::decode\n";
         let base = wire(&format!(
-            "{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}",
             blocks(a, false),
+            decoder(a, "2222222222222222", false),
+            line("DECODER", "d.hex", "1 value"),
+            outside,
             line("CHANGED", "c.hex", "2 values"),
             line("COVERED", "a.hex", "3 values"),
             line("COVERED", "b.hex", "1 value"),
@@ -2699,8 +2752,11 @@ store (lib)
             line("MORE", "m.hex", "3 values"),
         ));
         let head = wire(&format!(
-            "{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}",
             blocks(b, true),
+            decoder(b, "3333333333333333", true),
+            line("DECODER", "d.hex", "1 value"),
+            outside,
             line("CHANGED", "c.hex", "2 values"),
             line("COVERED", "a.hex", "3 values"),
             line("COVERED", "b.hex", "1 value"),
@@ -2714,6 +2770,7 @@ store (lib)
             ("a.hex", "a", "a"),
             ("b.hex", "b", "b"),
             ("c.hex", "c", "c changed"),
+            ("d.hex", "d", "d"),
             ("f.hex", "f", "f"),
         ] {
             golden.base.insert(path.to_owned(), bytes(base).unwrap());
@@ -2721,10 +2778,12 @@ store (lib)
         }
         assert_eq!(
             golden_paths(std::slice::from_ref(&head)),
-            ["a.hex", "b.hex", "c.hex", "f.hex", "l.hex", "m.hex"]
-                .map(str::to_owned)
-                .into_iter()
-                .collect()
+            [
+                "a.hex", "b.hex", "c.hex", "d.hex", "f.hex", "l.hex", "m.hex"
+            ]
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
         );
         let golden_report = diff_with_golden(
             [base.clone()],
@@ -2742,6 +2801,9 @@ wire codec.lib.wire
   warrant weakened:
     version codec::CHANGED = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
       fingerprint changed under version 7, kept: a person says the bytes did not change, and golden bytes changed: `c.hex`
+    version codec::DECODER = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      fingerprint changed under version 7, kept: a person says the bytes did not change, and golden bytes do not cover: fn codec::decode
+      changed: fn codec::decode
     version codec::FRESH = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
       fingerprint changed under version 7, kept: a person says the bytes did not change; its golden bytes were first recorded in this change, so they say nothing of the bytes before it
     version codec::NONE = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
@@ -2761,7 +2823,7 @@ wire codec.lib.wire
         );
         // Without the golden files' bytes, no kept change is covered.
         let report = report(&[base], &[head]);
-        assert_eq!(report.count(Class::Weakened), 7);
+        assert_eq!(report.count(Class::Weakened), 8);
     }
 
     /// Each class of a wire block's change (M4a), under the file's heading

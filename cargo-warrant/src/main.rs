@@ -1011,7 +1011,8 @@ fn evidence_pass(
     }
     let mut evidence = warrant_core::wire::evidence(&collected.units, &tests.units);
     let read = |path: &str| std::fs::read_to_string(root.join(path)).ok();
-    evidence.golden = warrant_core::wire::golden(groups, &collected.units, &tests.units, &read);
+    (evidence.golden, evidence.outside) =
+        warrant_core::wire::golden(groups, &collected.units, &tests.units, &read);
     Ok(Evidence::Gathered(evidence))
 }
 

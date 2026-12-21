@@ -6,10 +6,13 @@
 //! check (M4b); the action log's claims a round trip no test checks. The
 //! document's header carries a second version, its rules', named with
 //! `also` (#106), and its decoder reads from any `impl Read`, named by a
-//! plain path in the encoder's round-trip claim (#107). The protocol's and
-//! the action log's bytes for chosen values are committed as golden bytes,
-//! `golden/frames.hex` and `golden/log.hex`, which the tests here and in
-//! `tests/frames.rs` compare them with (M4c).
+//! plain path in the encoder's round-trip claim (#107). The protocol's,
+//! the index's and the action log's bytes for chosen values are committed
+//! as golden bytes, `golden/frames.hex`, `golden/index.hex` and
+//! `golden/log.hex`, which the tests here and in `tests/frames.rs` compare
+//! them with (M4c). Golden bytes test what an encoder writes: the index's
+//! encoder is its group's only root, and the protocol's and the action
+//! log's groups have decoders no golden call covers.
 
 use std::collections::BTreeMap;
 
@@ -205,6 +208,25 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    /// The index's bytes for chosen indexes, compared with the committed
+    /// `golden/index.hex` (M4c).
+    #[test]
+    fn golden_index() {
+        let indexes = [
+            vec![],
+            vec![((1, 2), 3)],
+            vec![((2, 0), 9), ((1, u32::MAX), 0)],
+        ];
+        golden("golden/index.hex", indexes, |entries| {
+            let index: BTreeMap<Key, u8> = entries
+                .into_iter()
+                .map(|((a, b), value)| (Key { a, b }, value))
+                .collect();
+            encode_index(&index)
+        })
+        .unwrap();
     }
 
     /// The action log's bytes for chosen entries, compared with the

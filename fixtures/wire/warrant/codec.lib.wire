@@ -124,5 +124,31 @@ roundtrip codec::encode_doc -> codec::read_doc: tested by `frames::roundtrip_doc
 roundtrip codec::encode_frame -> codec::decode_frame: tested by `codec::tests::listed`, `frames::roundtrip_frames`
 canonical codec::encode_frame -> codec::decode_frame: tested by `frames::canonical_frames`
 roundtrip codec::encode_log -> codec::decode_log: not tested
+golden codec::INDEX_VERSION `codec/golden/index.hex`: 3 values, by `codec::tests::golden_index`
 golden codec::LOG_VERSION `codec/golden/log.hex`: 3 values, by `codec::tests::golden_log`
 golden codec::PROTOCOL_VERSION `codec/golden/frames.hex`: 3 values, by `frames::golden_frames`
+outside golden codec::LOG_VERSION: fn codec::decode_log
+outside golden codec::LOG_VERSION: fn types::<Frame as std::convert::From<Entry>>::from
+outside golden codec::LOG_VERSION: fn types::bytes::get_u32
+outside golden codec::LOG_VERSION: end core::<[_]>::get
+outside golden codec::LOG_VERSION: end core::<u32>::from_le_bytes
+outside golden codec::LOG_VERSION: end core::<usize>::checked_add
+outside golden codec::LOG_VERSION: end core::convert::From::from
+outside golden codec::LOG_VERSION: end core::convert::TryInto::try_into
+outside golden codec::LOG_VERSION: end core::option::Option
+outside golden codec::LOG_VERSION: end core::option::Option::map
+outside golden codec::LOG_VERSION: end core::result::Result::ok
+outside golden codec::LOG_VERSION: open core::convert::From::from
+outside golden codec::PROTOCOL_VERSION: fn codec::decode_frame
+outside golden codec::PROTOCOL_VERSION: fn codec::same
+outside golden codec::PROTOCOL_VERSION: fn types::bytes::get_u32
+outside golden codec::PROTOCOL_VERSION: end core::<[_]>::first
+outside golden codec::PROTOCOL_VERSION: end core::<[_]>::get
+outside golden codec::PROTOCOL_VERSION: end core::<[_]>::len
+outside golden codec::PROTOCOL_VERSION: end core::<bool>::then_some
+outside golden codec::PROTOCOL_VERSION: end core::<u32>::from_le_bytes
+outside golden codec::PROTOCOL_VERSION: end core::<usize>::checked_add
+outside golden codec::PROTOCOL_VERSION: end core::cmp::PartialEq::eq
+outside golden codec::PROTOCOL_VERSION: end core::convert::TryInto::try_into
+outside golden codec::PROTOCOL_VERSION: end core::option::Option
+outside golden codec::PROTOCOL_VERSION: end core::result::Result::ok

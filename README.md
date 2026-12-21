@@ -879,7 +879,14 @@ The path is relative to the package, and the file is plain text: a header line, 
 golden codec::PROTOCOL_VERSION `codec/golden/frames.hex`: 3 values, by `frames::golden_frames`
 ```
 
-Then, in `cargo warrant diff`, a kept fingerprint whose golden files did not change between the two revisions reads ``kept; golden bytes unchanged: `codec/golden/frames.hex` `` and is coverage, so `--fail-on weakened` lets it through. It stays a weakened warrant when a golden file of the group changed in the same diff (the bytes moved, and the test was told to accept them), when the golden line is new in that diff, and when the group has none. `cargo warrant risk` lists a kept group with golden bytes as *tested*, under `tested`, with its files and their counts of values. Tested, not proven: the golden bytes cover the values in the file and no others, and they check what the encoder writes, not the decoder. `check` reports the wire file stale when a golden test is added or removed, and the test targets are checked whenever a wire file has a golden line, or a crate with wire claims depends on `warrant-testing`. Not covered: a `--keep` whose header bytes changed; name the header's constants with `also` instead.
+Golden bytes check what the encoder writes, and nothing a decoder does, so under the golden lines the file lists what of the group no root a golden call covers reaches: the decoder, and what only it reaches.
+
+```text
+outside golden codec::PROTOCOL_VERSION: fn codec::decode_frame
+outside golden codec::PROTOCOL_VERSION: fn codec::same
+```
+
+Then, in `cargo warrant diff`, a kept fingerprint whose golden files did not change between the two revisions, and whose changed members are all inside, reads ``kept; golden bytes unchanged: `codec/golden/frames.hex` `` and is coverage, so `--fail-on weakened` lets it through. It stays a weakened warrant when a changed member is outside (``golden bytes do not cover: fn codec::decode_frame``: a refactor of the decoder is not covered), when a golden file of the group changed in the same diff (the bytes moved, and the test was told to accept them), when the golden line is new in that diff, and when the group has none. `cargo warrant risk` can't see which members a keep changed, so it lists a kept group as *tested*, under `tested` with its files and their counts of values, only when its golden bytes reach the whole group (an encoder that is its group's only root); otherwise the group stays asserted, listed with what its golden bytes don't reach. Tested, not proven: the golden bytes cover the values in the file and no others. `check` reports the wire file stale when a golden test is added or removed, and the test targets are checked whenever a wire file has a golden line, or a crate with wire claims depends on `warrant-testing`. Not covered: a `--keep` whose header bytes changed; name the header's constants with `also` instead.
 
 ## Checking in CI
 

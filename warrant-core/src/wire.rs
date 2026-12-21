@@ -78,10 +78,23 @@
 //! `golden` records); the file is named by its path from the workspace
 //! root, with how many values it holds as `cargo warrant wire` read it
 //! (`no file`, `not a golden file` when it could not), and the tests by
-//! their crate and path ([`golden`]). A kept block with a golden line that
-//! counts values is *tested* rather than *asserted* ([`WireFile::level`]),
-//! and `diff` counts a kept change as covered when such a file is
-//! byte-identical at both revisions.
+//! their crate and path ([`golden`]).
+//!
+//! Golden bytes test what an encoder writes, so after a group's golden
+//! lines come its *outside lines*, one for each member, end, package and
+//! open end of its block that no root a golden call covers reaches (a
+//! decoder, and what only the decoder calls), in the block's order:
+//!
+//! ```text
+//! outside golden codec::PROTOCOL_VERSION: fn codec::decode_frame
+//! outside golden codec::PROTOCOL_VERSION: end core::<[_]>::first
+//! ```
+//!
+//! A group with no golden line has none. A kept block with a golden line
+//! that counts values and no outside lines is *tested* rather than
+//! *asserted* ([`WireFile::level`]); `diff` counts a kept change as covered
+//! when such a file is byte-identical at both revisions and every member
+//! that changed is inside, at each revision that has it.
 //!
 //! `cargo warrant wire` writes the files ([`write`]), `cargo warrant check`
 //! compares them with what the code is now ([`check`]), and `diff` and
@@ -160,6 +173,101 @@ pub struct WireFile {
     pub evidence: Vec<Evidence>,
     /// Its golden lines (M4c), sorted by constant, then file.
     pub golden: Vec<GoldenEvidence>,
+    /// Its outside lines (M4c), sorted by constant, each group's in its
+    /// block's order.
+    pub outside: Vec<Outside>,
+}
+
+/// One outside line (M4c): a member of a group with golden lines that no
+/// root a golden call covers reaches, as [`member_lines`] names it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Outside {
+    /// The group's constant.
+    pub constant: String,
+    /// The member: `fn codec::decode_frame`, `end core::<[_]>::first`,
+    /// `package adler2 2.0.1 registry`, `open types::Sink::write`.
+    pub member: String,
+}
+
+impl Outside {
+    /// The line, without its newline.
+    pub fn render(&self) -> String {
+        format!("{OUTSIDE}{}: {}", self.constant, self.member)
+    }
+
+    /// Reads a line [`Outside::render`] wrote; `None` if it is not one.
+    fn parse(line: &str) -> Option<Outside> {
+        let (constant, member) = line.strip_prefix(OUTSIDE)?.split_once(": ")?;
+        (!constant.is_empty() && !member.is_empty() && !constant.contains(' ')).then(|| Outside {
+            constant: constant.to_owned(),
+            member: member.to_owned(),
+        })
+    }
+}
+
+/// What starts an outside line (M4c).
+const OUTSIDE: &str = "outside golden ";
+
+/// The names of a block's members, ends, packages and open ends, in its
+/// order, as outside lines and `diff` name them: `fn codec::encode_frame`,
+/// `end core::<u32>::to_le_bytes`, `package adler2 2.0.1 registry`, and
+/// `open types::Sink::write`, an open end by its name alone (where it is
+/// says which members are, and they are named themselves).
+pub fn member_lines(block: &Block) -> Vec<String> {
+    block
+        .members
+        .iter()
+        .map(|(kind, name, _)| format!("{kind} {name}"))
+        .chain(block.ends.iter().map(|end| format!("end {end}")))
+        .chain(
+            block
+                .packages
+                .iter()
+                .map(|package| format!("package {package}")),
+        )
+        .chain(block.open.iter().map(|open| {
+            let name = open
+                .split_once(": ")
+                .map_or(open.as_str(), |(name, _)| name);
+            format!("open {name}")
+        }))
+        .collect()
+}
+
+/// What changed between two blocks for one constant, as [`member_lines`]
+/// names it: `(changed, added, removed)`, a member whose own digest moved
+/// changed, and the rest added or removed.
+pub fn changed_members(old: &Block, new: &Block) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let digests = |block: &Block| -> BTreeMap<String, Option<Digest>> {
+        let mut map: BTreeMap<String, Option<Digest>> = member_lines(block)
+            .into_iter()
+            .map(|line| (line, None))
+            .collect();
+        for (kind, name, digest) in &block.members {
+            map.insert(format!("{kind} {name}"), Some(*digest));
+        }
+        map
+    };
+    let (was, now) = (digests(old), digests(new));
+    let order = member_lines(new);
+    let changed = order
+        .iter()
+        .filter(|line| {
+            was.get(*line)
+                .is_some_and(|digest| Some(digest) != now.get(*line))
+        })
+        .cloned()
+        .collect();
+    let added = order
+        .iter()
+        .filter(|line| !was.contains_key(*line))
+        .cloned()
+        .collect();
+    let removed = member_lines(old)
+        .into_iter()
+        .filter(|line| !now.contains_key(line))
+        .collect();
+    (changed, added, removed)
 }
 
 /// One codec claim's evidence line (M4b): the claim, and the tests that
@@ -329,6 +437,8 @@ pub struct Evidences {
     pub codec: BTreeMap<String, Vec<Evidence>>,
     /// The golden lines.
     pub golden: BTreeMap<String, Vec<GoldenEvidence>>,
+    /// The outside lines.
+    pub outside: BTreeMap<String, Vec<Outside>>,
 }
 
 impl Evidences {
@@ -339,12 +449,16 @@ impl Evidences {
 
     /// Whether there are no lines.
     pub fn is_empty(&self) -> bool {
-        self.codec.is_empty() && self.golden.is_empty()
+        self.codec.is_empty() && self.golden.is_empty() && self.outside.is_empty()
     }
 
     /// The files with lines.
     fn files(&self) -> BTreeSet<&String> {
-        self.codec.keys().chain(self.golden.keys()).collect()
+        self.codec
+            .keys()
+            .chain(self.golden.keys())
+            .chain(self.outside.keys())
+            .collect()
     }
 }
 
@@ -450,6 +564,9 @@ pub enum WireErrorKind {
     NotEvidence,
     /// A line that starts with `golden` and is not a golden line (M4c).
     NotGolden,
+    /// A line that starts with `outside golden` and is not an outside line
+    /// (M4c).
+    NotOutside,
     /// Two evidence lines for one claim (M4b), or golden lines for one
     /// group and file (M4c).
     RepeatedEvidence(String),
@@ -489,6 +606,9 @@ impl fmt::Display for WireErrorKind {
                 "a golden line reads ``golden <constant> `<file>`: <n> values, by `<test>`, ...``, \
                  its tests sorted, or `no file` or `not a golden file` for the count",
             ),
+            WireErrorKind::NotOutside => {
+                f.write_str("an outside line reads `outside golden <constant>: <member>`")
+            }
             WireErrorKind::RepeatedEvidence(subject) => {
                 write!(f, "a second evidence line for `{subject}`")
             }
@@ -800,7 +920,9 @@ impl WireFile {
             }
             text.push_str(&block.render());
         }
-        if !self.blocks.is_empty() && !(self.evidence.is_empty() && self.golden.is_empty()) {
+        if !self.blocks.is_empty()
+            && !(self.evidence.is_empty() && self.golden.is_empty() && self.outside.is_empty())
+        {
             text.push('\n');
         }
         for evidence in &self.evidence {
@@ -809,6 +931,10 @@ impl WireFile {
         }
         for golden in &self.golden {
             text.push_str(&golden.render());
+            text.push('\n');
+        }
+        for outside in &self.outside {
+            text.push_str(&outside.render());
             text.push('\n');
         }
         text
@@ -845,6 +971,7 @@ impl WireFile {
             blocks: Vec::new(),
             evidence: Vec::new(),
             golden: Vec::new(),
+            outside: Vec::new(),
         };
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut lines = lines.peekable();
@@ -874,6 +1001,18 @@ impl WireFile {
                     ));
                 }
                 file.golden.push(golden);
+                continue;
+            }
+            if line.starts_with(OUTSIDE) {
+                let outside =
+                    Outside::parse(line).ok_or_else(|| error(number, WireErrorKind::NotOutside))?;
+                if file.outside.contains(&outside) {
+                    return Err(error(
+                        number,
+                        WireErrorKind::RepeatedEvidence(outside.render()),
+                    ));
+                }
+                file.outside.push(outside);
                 continue;
             }
             let (constant, version, also, fingerprint) = Block::parse_title(line)
@@ -933,6 +1072,7 @@ impl WireFile {
         file.blocks.sort_by(|a, b| a.constant.cmp(&b.constant));
         file.evidence.sort_by(|a, b| a.key().cmp(&b.key()));
         file.golden.sort_by(|a, b| a.key().cmp(&b.key()));
+        file.outside.sort_by(|a, b| a.constant.cmp(&b.constant));
         Ok(file)
     }
 
@@ -949,15 +1089,28 @@ impl WireFile {
             .collect()
     }
 
+    /// The outside lines of `constant`'s group (M4c): the members no root
+    /// a golden call covers reaches.
+    pub fn outside_of(&self, constant: &str) -> Vec<&str> {
+        self.outside
+            .iter()
+            .filter(|outside| outside.constant == constant)
+            .map(|outside| outside.member.as_str())
+            .collect()
+    }
+
     /// The level of `block`, one of this file's, in the risk map: a kept
-    /// block with a golden line that counts values is *tested* (M4c);
-    /// otherwise as [`Block::level`] says.
+    /// block with a golden line that counts values and no outside lines is
+    /// *tested* (M4c): the map does not know which members the keep
+    /// changed, so golden bytes must reach them all. Otherwise as
+    /// [`Block::level`] says.
     pub fn level(&self, block: &Block) -> Level {
         if block.kept_from.is_some()
             && self
                 .golden_of(&block.constant)
                 .iter()
                 .any(|golden| golden.values.backs())
+            && self.outside_of(&block.constant).is_empty()
         {
             Level::Tested
         } else {
@@ -979,6 +1132,9 @@ pub struct Group {
     pub file: Option<String>,
     /// The block the file should hold.
     pub block: Block,
+    /// What each root reaches on its own (M4c), as [`member_lines`] names
+    /// it: by the root's hash.
+    pub reach: BTreeMap<DefHash, BTreeSet<String>>,
 }
 
 /// The wire groups of a run's units, by constant: every root naming one
@@ -1091,6 +1247,21 @@ pub fn groups(units: &[Facts], origins: &Origins) -> Vec<Group> {
                 .iter()
                 .filter_map(|also| constants.get(also).cloned())
                 .collect();
+            // Each root's own reach, for the outside lines (M4c).
+            let reach: BTreeMap<DefHash, BTreeSet<String>> = roots
+                .iter()
+                .map(|root| {
+                    let alone = joined.closure(&[*root], &left_out, origins);
+                    let block = Block::of(
+                        String::new(),
+                        String::new(),
+                        BTreeMap::new(),
+                        BTreeSet::new(),
+                        &alone,
+                    );
+                    (*root, member_lines(&block).into_iter().collect())
+                })
+                .collect();
             Group {
                 hash,
                 crate_name: crate_name.to_owned(),
@@ -1102,6 +1273,7 @@ pub fn groups(units: &[Facts], origins: &Origins) -> Vec<Group> {
                     names,
                     &closure,
                 ),
+                reach,
             }
         })
         .collect();
@@ -1168,7 +1340,7 @@ pub fn evidence(units: &[Facts], tests: &[Facts]) -> Evidences {
     }
     Evidences {
         codec: found,
-        golden: BTreeMap::new(),
+        ..Evidences::default()
     }
 }
 
@@ -1179,14 +1351,19 @@ pub fn evidence(units: &[Facts], tests: &[Facts]) -> Evidences {
 /// (its path from the workspace root in, its text out, `None` if there is
 /// no file) and the tests, by their test target's crate and path. Each in
 /// the wire file of the group's constant; a group with no file is left
-/// out (`write` refuses it).
+/// out (`write` refuses it). With them, each such group's outside lines:
+/// what of its block no root a golden call covers reaches on its own
+/// ([`Group::reach`]).
 pub fn golden(
     groups: &[Group],
     units: &[Facts],
     tests: &[Facts],
     read: &dyn Fn(&str) -> Option<String>,
-) -> BTreeMap<String, Vec<GoldenEvidence>> {
-    let mut roots: BTreeMap<Keyed, BTreeSet<DefHash>> = BTreeMap::new();
+) -> (
+    BTreeMap<String, Vec<GoldenEvidence>>,
+    BTreeMap<String, Vec<Outside>>,
+) {
+    let mut roots: BTreeMap<Keyed, BTreeSet<(DefHash, DefHash)>> = BTreeMap::new();
     for unit in units.iter().filter(|unit| unit.kind != "test") {
         for root in &unit.wire {
             roots
@@ -1195,17 +1372,20 @@ pub fn golden(
                     key: root.key.clone(),
                 })
                 .or_default()
-                .insert(root.constant);
+                .insert((root.constant, root.root));
         }
     }
     let mut found: BTreeMap<(String, String, String), BTreeSet<String>> = BTreeMap::new();
+    // The roots golden calls cover, by group.
+    let mut covered: BTreeMap<DefHash, BTreeSet<DefHash>> = BTreeMap::new();
     for test in tests {
         for record in &test.golden {
-            for constant in roots.get(&record.root).into_iter().flatten() {
+            for (constant, root) in roots.get(&record.root).into_iter().flatten() {
                 for group in groups.iter().filter(|group| group.hash == *constant) {
                     let Some(file) = &group.file else {
                         continue;
                     };
+                    covered.entry(group.hash).or_default().insert(*root);
                     found
                         .entry((
                             file.clone(),
@@ -1228,7 +1408,29 @@ pub fn golden(
             tests: tests.into_iter().collect(),
         });
     }
-    lines
+    let mut outside: BTreeMap<String, Vec<Outside>> = BTreeMap::new();
+    for group in groups {
+        let (Some(covered), Some(file)) = (covered.get(&group.hash), &group.file) else {
+            continue;
+        };
+        let inside: BTreeSet<&String> = covered
+            .iter()
+            .filter_map(|root| group.reach.get(root))
+            .flatten()
+            .collect();
+        let lines: Vec<Outside> = member_lines(&group.block)
+            .into_iter()
+            .filter(|member| !inside.contains(member))
+            .map(|member| Outside {
+                constant: group.block.constant.clone(),
+                member,
+            })
+            .collect();
+        if !lines.is_empty() {
+            outside.entry(file.clone()).or_default().extend(lines);
+        }
+    }
+    (lines, outside)
 }
 
 /// How a group's versions moved from a block a file holds to the block of
@@ -1508,6 +1710,9 @@ pub struct Written {
     pub evidence: Vec<(String, Evidence, EvidenceOutcome)>,
     /// What happened to each golden line (M4c), as for `evidence`.
     pub golden: Vec<(String, GoldenEvidence, EvidenceOutcome)>,
+    /// The groups whose outside lines changed (M4c): file, constant, and
+    /// how many there are now and were. By file, then constant.
+    pub outside: Vec<(String, String, usize, usize)>,
     /// Notes: a `--keep` that kept nothing.
     pub notes: Vec<String>,
 }
@@ -1681,6 +1886,27 @@ pub fn write(
     written
         .golden
         .sort_by(|a, b| (&a.0, a.1.key()).cmp(&(&b.0, b.1.key())));
+    for name in &all {
+        let name = *name;
+        let old: &[Outside] = files.get(name).map_or(&[], |file| &file.outside);
+        let new: &[Outside] = evidence.outside.get(name).map_or(&[], Vec::as_slice);
+        let constants: BTreeSet<&String> = old.iter().chain(new).map(|o| &o.constant).collect();
+        for constant in constants {
+            let of = |lines: &[Outside]| -> Vec<String> {
+                lines
+                    .iter()
+                    .filter(|o| &o.constant == constant)
+                    .map(|o| o.member.clone())
+                    .collect()
+            };
+            let (was, now) = (of(old), of(new));
+            if was != now {
+                written
+                    .outside
+                    .push((name.clone(), constant.clone(), now.len(), was.len()));
+            }
+        }
+    }
     for name in all {
         let old: &[Evidence] = files.get(name).map_or(&[], |file| &file.evidence);
         let new: &[Evidence] = evidence.codec.get(name).map_or(&[], Vec::as_slice);
@@ -1713,25 +1939,29 @@ pub fn write(
         let blocks = new_files.get(name).cloned().unwrap_or_default();
         let lines = evidence.codec.get(name).cloned().unwrap_or_default();
         let golden = evidence.golden.get(name).cloned().unwrap_or_default();
-        let text = (!blocks.is_empty() || !lines.is_empty() || !golden.is_empty()).then(|| {
-            let (crate_name, kind) = name
-                .strip_suffix(&format!(".{WIRE_EXTENSION}"))
-                .and_then(|stem| stem.rsplit_once('.'))
-                .map(|(krate, kind)| (krate.to_owned(), kind.to_owned()))
-                .unwrap_or_default();
-            let mut blocks = blocks;
-            blocks.sort_by(|a, b| a.constant.cmp(&b.constant));
-            let mut golden = golden;
-            golden.sort_by(|a, b| a.key().cmp(&b.key()));
-            WireFile {
-                crate_name,
-                kind,
-                blocks,
-                evidence: lines,
-                golden,
-            }
-            .render()
-        });
+        let outside = evidence.outside.get(name).cloned().unwrap_or_default();
+        let text =
+            (!blocks.is_empty() || !lines.is_empty() || !golden.is_empty() || !outside.is_empty())
+                .then(|| {
+                    let (crate_name, kind) = name
+                        .strip_suffix(&format!(".{WIRE_EXTENSION}"))
+                        .and_then(|stem| stem.rsplit_once('.'))
+                        .map(|(krate, kind)| (krate.to_owned(), kind.to_owned()))
+                        .unwrap_or_default();
+                    let mut blocks = blocks;
+                    blocks.sort_by(|a, b| a.constant.cmp(&b.constant));
+                    let mut golden = golden;
+                    golden.sort_by(|a, b| a.key().cmp(&b.key()));
+                    WireFile {
+                        crate_name,
+                        kind,
+                        blocks,
+                        evidence: lines,
+                        golden,
+                        outside,
+                    }
+                    .render()
+                });
         let was = existing
             .iter()
             .find(|(file, _)| file == name)
@@ -1793,6 +2023,14 @@ impl fmt::Display for Written {
                 )?,
             }
         }
+        for (file, constant, now, was) in &self.outside {
+            writeln!(
+                f,
+                "{file}: outside golden {constant}: {}, was {}",
+                members(*now),
+                members(*was)
+            )?;
+        }
         for (.., outcome) in &self.outcomes {
             if let Outcome::Refused(diagnostic) = outcome {
                 writeln!(f)?;
@@ -1803,6 +2041,15 @@ impl fmt::Display for Written {
             writeln!(f, "note: {note}")?;
         }
         Ok(())
+    }
+}
+
+/// A count of outside lines: `none`, `1 member`, `3 members`.
+fn members(count: usize) -> String {
+    match count {
+        0 => "none".to_owned(),
+        1 => "1 member".to_owned(),
+        _ => format!("{count} members"),
     }
 }
 
@@ -2038,6 +2285,61 @@ fn check_evidence(
                 helps: help.clone(),
             });
         }
+        let old_outside: &[Outside] = read.get(name).map_or(&[], |file| &file.outside);
+        let new_outside: &[Outside] = evidence.outside.get(name).map_or(&[], Vec::as_slice);
+        let constants: BTreeSet<&String> = old_outside
+            .iter()
+            .chain(new_outside)
+            .map(|o| &o.constant)
+            .collect();
+        for constant in constants {
+            let of = |lines: &[Outside]| -> Vec<String> {
+                lines
+                    .iter()
+                    .filter(|o| &o.constant == constant)
+                    .map(|o| o.member.clone())
+                    .collect()
+            };
+            let (was, now) = (of(old_outside), of(new_outside));
+            // A group with golden lines on one side only is reported by
+            // its golden lines.
+            let golden_on =
+                |lines: &[GoldenEvidence]| lines.iter().any(|g| &g.constant == constant);
+            if was == now || !golden_on(old_golden) || !golden_on(new_golden) {
+                continue;
+            }
+            let mut notes = Vec::new();
+            let added: Vec<&String> = now.iter().filter(|m| !was.contains(m)).collect();
+            let removed: Vec<&String> = was.iter().filter(|m| !now.contains(m)).collect();
+            if !added.is_empty() {
+                notes.push(format!(
+                    "now outside them: {}",
+                    added
+                        .iter()
+                        .map(|m| m.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            if !removed.is_empty() {
+                notes.push(format!(
+                    "no longer outside them: {}",
+                    removed
+                        .iter()
+                        .map(|m| m.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            found.push(Diagnostic {
+                message: format!(
+                    "`{place}` is stale: what the golden bytes of `{constant}` reach changed"
+                ),
+                at: None,
+                notes,
+                helps: help.clone(),
+            });
+        }
     }
     found
 }
@@ -2119,6 +2421,92 @@ mod tests {
     /// `Sink` impl; `codec` with the protocol's encoder and decoder, a save
     /// encoder through `dyn Sink`, a tag, the two version constants, and
     /// a package and a path dependency.
+    /// The outside lines (M4c): with only the protocol's encoder covered by
+    /// a golden call, its decoder is outside, and what the encoder reaches
+    /// too (`types::Join`) is not; written after the golden lines, read
+    /// back, checked, and reported when they change.
+    fn outside_lines(units: &[Facts]) {
+        let groups = groups(units, &origins());
+        let test = Facts {
+            crate_name: "codec".to_owned(),
+            kind: "test".to_owned(),
+            golden: vec![crate::facts::Golden {
+                test: "tests::golden".to_owned(),
+                root: keyed("codec", "codec::encode_frame"),
+                path: "codec/golden/a.hex".to_owned(),
+            }],
+            ..Facts::default()
+        };
+        let read = |_: &str| None;
+        let mut found = Evidences::new();
+        (found.golden, found.outside) = golden(&groups, units, &[test], &read);
+        let outside = Outside {
+            constant: "codec::PROTOCOL_VERSION".to_owned(),
+            member: "fn codec::decode_frame".to_owned(),
+        };
+        assert_eq!(
+            found.outside["codec.lib.wire"],
+            std::slice::from_ref(&outside)
+        );
+        let written = write(&groups, &found, &[], "warrant", &[]).unwrap();
+        let text = written.files[0].1.clone().unwrap();
+        assert!(
+            text.ends_with(
+                "golden codec::PROTOCOL_VERSION `codec/golden/a.hex`: no file, by \
+                 `codec::tests::golden`\n\
+                 outside golden codec::PROTOCOL_VERSION: fn codec::decode_frame\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            written.to_string().contains(
+                "codec.lib.wire: outside golden codec::PROTOCOL_VERSION: 1 member, was none\n"
+            ),
+            "{written}"
+        );
+        let parsed = WireFile::parse(&text).unwrap();
+        assert_eq!(parsed.outside, [outside]);
+        assert_eq!(
+            parsed.outside_of("codec::PROTOCOL_VERSION"),
+            ["fn codec::decode_frame"]
+        );
+        assert_eq!(parsed.render(), text);
+        assert_eq!(
+            WireFile::parse(&format!("{text}outside golden codec::P fn x\n"))
+                .unwrap_err()
+                .kind,
+            WireErrorKind::NotOutside
+        );
+        let committed = vec![("codec.lib.wire".to_owned(), text)];
+        let all = |_: &str| true;
+        assert_eq!(
+            check(&groups, Some(&found), &committed, "warrant", &all),
+            []
+        );
+        found.outside.clear();
+        let stale: Vec<String> = check(&groups, Some(&found), &committed, "warrant", &all)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            stale,
+            [
+                "error: `warrant/codec.lib.wire` is stale: what the golden bytes of \
+              `codec::PROTOCOL_VERSION` reach changed\n  \
+              = note: no longer outside them: fn codec::decode_frame\n  \
+              = help: run `cargo warrant wire`, and commit `warrant/codec.lib.wire`\n"
+            ]
+        );
+        // A kept block with an outside line is asserted in the risk map, not
+        // tested; with none, tested.
+        let mut file = parsed.clone();
+        file.blocks[0].kept_from = Some(Digest(1));
+        file.golden[0].values = GoldenValues::Count(3);
+        assert_eq!(file.level(&file.blocks[0]), Level::Asserted);
+        file.outside.clear();
+        assert_eq!(file.level(&file.blocks[0]), Level::Tested);
+    }
+
     fn units(protocol: &str, save: &str) -> Vec<Facts> {
         let types = Facts {
             crate_name: "types".to_owned(),
@@ -3060,6 +3448,7 @@ mod tests {
             blocks: Vec::new(),
             evidence: found.codec["codec.lib.wire"].clone(),
             golden: Vec::new(),
+            outside: Vec::new(),
         };
         assert_eq!(WireFile::parse(&only.render()).unwrap(), only);
         let written = write(&[], &found, &[], "warrant", &[]).unwrap();
@@ -3077,6 +3466,7 @@ mod tests {
     #[test]
     fn golden_lines() {
         let units = units("3", "1");
+        outside_lines(&units);
         let groups = groups(&units, &origins());
         let golden_test = |krate: &str, test: &str, root: &str, path: &str| Facts {
             crate_name: krate.to_owned(),
@@ -3126,7 +3516,9 @@ mod tests {
             _ => None,
         };
         let mut found = evidence(&units, &tests);
-        found.golden = golden(&groups, &units, &tests, &read);
+        (found.golden, found.outside) = golden(&groups, &units, &tests, &read);
+        // Both of the protocol's roots are covered: nothing is outside.
+        assert_eq!(found.outside, BTreeMap::new());
         let lines: Vec<String> = found.golden["codec.lib.wire"]
             .iter()
             .map(GoldenEvidence::render)
@@ -3208,7 +3600,7 @@ mod tests {
             _ => None,
         };
         let now = Evidences {
-            golden: golden(&groups, &units, &tests[1..3], &more),
+            golden: golden(&groups, &units, &tests[1..3], &more).0,
             ..found.clone()
         };
         let stale: Vec<String> = check(&groups, Some(&now), &committed, "warrant", &all)
@@ -3232,7 +3624,7 @@ mod tests {
             ]
         );
         let none = Evidences {
-            golden: golden(&groups, &units, &tests[2..3], &more),
+            golden: golden(&groups, &units, &tests[2..3], &more).0,
             ..found.clone()
         };
         let messages: Vec<String> = check(&groups, Some(&none), &committed, "warrant", &all)
