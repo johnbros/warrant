@@ -172,6 +172,7 @@ version = "0.0.0"
 dependencies = [
  "codec",
  "types",
+ "warrant-macros",
 ]
 
 [[package]]

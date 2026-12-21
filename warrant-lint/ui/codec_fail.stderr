@@ -1,5 +1,5 @@
 error: `LIMIT` is not a function
-  --> $DIR/codec_fail.rs:15:21
+  --> $DIR/codec_fail.rs:16:21
    |
 LL | #[warrant(roundtrip(LIMIT))]
    |                     ^^^^^
@@ -9,7 +9,7 @@ LL | #[warrant(roundtrip(LIMIT))]
    = note: `#[deny(warrant_wire)]` on by default
 
 error: `TABLE` is not a function
-  --> $DIR/codec_fail.rs:20:27
+  --> $DIR/codec_fail.rs:21:27
    |
 LL | #[warrant(pure, canonical(TABLE))]
    |                           ^^^^^
@@ -18,7 +18,7 @@ LL | #[warrant(pure, canonical(TABLE))]
    = help: name a function or a method, e.g. `canonical(decode_frame)`
 
 error: `Frame` is not a function
-  --> $DIR/codec_fail.rs:25:21
+  --> $DIR/codec_fail.rs:26:21
    |
 LL | #[warrant(roundtrip(Frame))]
    |                     ^^^^^
@@ -26,8 +26,17 @@ LL | #[warrant(roundtrip(Frame))]
    = note: a `roundtrip(...)` claim names the decoder: the function that reads what this one writes
    = help: name a function or a method, e.g. `roundtrip(decode_frame)`
 
+error: `decoders` is not a function
+  --> $DIR/codec_fail.rs:33:21
+   |
+LL | #[warrant(roundtrip(decoders))]
+   |                     ^^^^^^^^
+   |
+   = note: a `roundtrip(...)` claim names the decoder: the function that reads what this one writes
+   = help: name a function or a method, e.g. `roundtrip(decode_frame)`
+
 error: `<dyn Read as Read>::read` is a trait method with no one impl here
-  --> $DIR/codec_fail.rs:40:21
+  --> $DIR/codec_fail.rs:48:21
    |
 LL | #[warrant(roundtrip(<dyn Read as Read>::read))]
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^
@@ -36,7 +45,7 @@ LL | #[warrant(roundtrip(<dyn Read as Read>::read))]
    = help: name the impl's method, e.g. `roundtrip(<Frame as Decode>::decode)`
 
 error: `itself` is this function itself
-  --> $DIR/codec_fail.rs:45:21
+  --> $DIR/codec_fail.rs:53:21
    |
 LL | #[warrant(canonical(itself))]
    |                     ^^^^^^
@@ -45,7 +54,7 @@ LL | #[warrant(canonical(itself))]
    = help: name the function that reads what this one writes
 
 error: `twice` has 2 `roundtrip(...)` claims
-  --> $DIR/codec_fail.rs:58:1
+  --> $DIR/codec_fail.rs:66:1
    |
 LL | pub fn twice(frame: &Frame) -> Vec<u8> {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -53,5 +62,5 @@ LL | pub fn twice(frame: &Frame) -> Vec<u8> {
    = note: a `roundtrip(...)` claim names the one decoder that reads what the function writes
    = help: keep one `roundtrip(PATH)` claim, in one `#[warrant(...)]` attribute
 
-error: aborting due to 6 previous errors
+error: aborting due to 7 previous errors
 

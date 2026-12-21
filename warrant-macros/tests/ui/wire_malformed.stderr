@@ -10,7 +10,7 @@ error: `wire(...)` needs the version constant: `wire(version = PATH)`
 8 | #[warrant(wire())]
   |           ^^^^
 
-error: `wire(...)` takes one key, `version`: `wire(version = PATH)`
+error: `wire(...)` takes the keys `version` and `also`: `wire(version = PATH)`, or `wire(version = PATH, also = PATH)` for a further version constant
   --> tests/ui/wire_malformed.rs:11:16
    |
 11 | #[warrant(wire(A))]

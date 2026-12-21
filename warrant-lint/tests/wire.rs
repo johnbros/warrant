@@ -2,10 +2,12 @@
 //! hand-written codec, for the version-bump check (Milestone 4, M4a).
 //!
 //! `wire_files` writes the fixture's wire files afresh with `cargo warrant
-//! wire` and requires them to equal the committed ones byte for byte, then
-//! `check` to pass and a second `wire` to change nothing. When the files
-//! change on purpose, the test fails and leaves the new ones in place in
-//! `fixtures/wire/warrant/`: review them with `git diff` and commit them.
+//! wire`, in a copy of the fixture so that an interrupted run changes
+//! nothing (#105), and requires its snapshot directory to equal the
+//! committed one byte for byte, then `check` to pass and a second `wire` to
+//! change nothing. When the files change on purpose, the test fails and
+//! copies the new ones into `fixtures/wire/warrant/`: review them with `git
+//! diff` and commit them.
 //!
 //! `bumps_on_a_copy` changes a temporary copy of the fixture, in a git
 //! repository, and runs `check`, `wire`, `wire --keep`, `diff` and `risk`
@@ -29,6 +31,14 @@
 //! file stale; a unit test whose decode closure reaches another decoder
 //! is evidence for no claim. `check`, `wire`, `diff` and `risk` run on each.
 //!
+//! `also_on_a_copy` changes the document format's further version constant
+//! (#106): raised, `wire` writes the document's group and the bundle's,
+//! which names the document's constant with `also`, with no `--keep`;
+//! lowered, both are refused; a change to the document's encoder under a
+//! bump of its constant counts for the bundle, and without one the
+//! bundle's help names the inner group; with the bundle's `also` removed,
+//! the help suggests it.
+//!
 //! Needs `cargo-dylint` and `dylint-link` on `PATH`, as `tests/shop.rs`
 //! does. Fingerprints are digests of source tokens and paths, so the
 //! expected outputs are the same on every machine with the pinned
@@ -43,51 +53,51 @@ use std::sync::{Mutex, OnceLock};
 static TURN: Mutex<()> = Mutex::new(());
 
 /// The fixture's wire files, by name.
-const WIRE_FILES: &[&str] = &["codec.lib.wire"];
+const WIRE_FILES: &[&str] = &["codec.lib.wire", "relay.lib.wire"];
 
 #[test]
 fn wire_files() {
     let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let fixture = fixture_dir();
-    let dir = fixture.join("warrant");
-    let committed: Vec<String> = WIRE_FILES
-        .iter()
-        .map(|name| std::fs::read_to_string(dir.join(name)).unwrap_or_default())
-        .collect();
-    for name in WIRE_FILES {
-        let _ = std::fs::remove_file(dir.join(name));
+    // A copy, so that an interrupted run leaves the fixture as it was
+    // (#105); its `target/` is kept from one run to the next.
+    let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wire-files");
+    if copy.exists() {
+        for entry in std::fs::read_dir(&copy).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() == "target" {
+                continue;
+            }
+            if entry.path().is_dir() {
+                std::fs::remove_dir_all(entry.path()).unwrap();
+            } else {
+                std::fs::remove_file(entry.path()).unwrap();
+            }
+        }
     }
-    let output = warrant(&fixture, &["wire"]);
+    copy_fixture(&copy);
+    for name in WIRE_FILES {
+        let _ = std::fs::remove_file(copy.join("warrant").join(name));
+    }
+    let output = warrant(&copy, &["wire"]);
     assert_eq!(
         (stdout(&output).as_str(), output.status.code()),
-        (
-            "codec.lib.wire: `codec::INDEX_VERSION` = 1: added\n\
-             codec.lib.wire: `codec::LOG_VERSION` = 1: added\n\
-             codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: added\n\
-             codec.lib.wire: `codec::SAVE_VERSION` = 1: added\n\
-             codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: added, tested \
-             by `codec::tests::listed`, `frames::roundtrip_frames`\n\
-             codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: added, tested \
-             by `frames::canonical_frames`\n\
-             codec.lib.wire: roundtrip codec::encode_log -> codec::decode_log: added, not \
-             tested\n",
-            Some(0)
-        ),
+        (WIRE_ADDED, Some(0)),
         "\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let written: Vec<String> = WIRE_FILES
-        .iter()
-        .map(|name| std::fs::read_to_string(dir.join(name)).unwrap_or_default())
-        .collect();
-    if written != committed {
+    // The snapshot directory, wire files and claims, as committed.
+    let committed = fixture_dir().join("warrant");
+    let differ = sync_snapshot(&copy.join("warrant"), &committed);
+    if !differ.is_empty() {
         panic!(
-            "the wire files of fixtures/wire differ from the committed ones; the new files are \
-             in place: review them with `git diff`, and commit them if they are right"
+            "fixtures/wire/warrant differs from what the lint and `cargo warrant wire` write: \
+             {}; the new files are in place: review them with `git diff`, and commit them if \
+             they are right",
+            differ.join(", ")
         );
     }
     // The claims snapshot is the lint's, and the wire files are fresh.
-    let output = warrant(&fixture, &["check"]);
+    let output = warrant(&copy, &["check"]);
     assert_eq!(
         (stdout(&output).as_str(), output.status.code()),
         ("check passed\n", Some(0)),
@@ -95,21 +105,74 @@ fn wire_files() {
         String::from_utf8_lossy(&output.stderr)
     );
     // The same code writes the same files.
-    let output = warrant(&fixture, &["wire"]);
+    let output = warrant(&copy, &["wire"]);
     assert_eq!(
         stdout(&output),
-        format!(
-            "codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
-         codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
-         codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: unchanged\n\
-         codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n{EVIDENCE_UNCHANGED}"
-        )
+        format!("{GROUPS_UNCHANGED}{EVIDENCE_UNCHANGED}")
     );
 }
+
+/// What `wire` says when it writes the fixture's wire files afresh.
+const WIRE_ADDED: &str = "\
+codec.lib.wire: `codec::DOC_FORMAT` = 1 (also codec::DOC_RULES = 7): added
+codec.lib.wire: `codec::INDEX_VERSION` = 1: added
+codec.lib.wire: `codec::LOG_VERSION` = 1: added
+codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: added
+codec.lib.wire: `codec::SAVE_VERSION` = 1: added
+relay.lib.wire: `relay::BUNDLE_VERSION` = 1 (also codec::DOC_FORMAT = 1, codec::DOC_RULES = 7): added
+codec.lib.wire: roundtrip codec::encode_doc -> codec::read_doc: added, tested by `frames::roundtrip_docs`
+codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: added, tested by `codec::tests::listed`, `frames::roundtrip_frames`
+codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: added, tested by `frames::canonical_frames`
+codec.lib.wire: roundtrip codec::encode_log -> codec::decode_log: added, not tested
+";
+
+/// Makes the files of `committed` those of `written`, the snapshot
+/// directory of a copy of the fixture: the names of those that differed.
+fn sync_snapshot(written: &Path, committed: &Path) -> Vec<String> {
+    let names = |dir: &Path| -> std::collections::BTreeSet<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let mut differ = Vec::new();
+    for name in names(written).union(&names(committed)) {
+        let new = std::fs::read(written.join(name)).ok();
+        let old = std::fs::read(committed.join(name)).ok();
+        if new == old {
+            continue;
+        }
+        match new {
+            Some(bytes) => std::fs::write(committed.join(name), bytes).unwrap(),
+            None => std::fs::remove_file(committed.join(name)).unwrap(),
+        }
+        differ.push(name.clone());
+    }
+    differ
+}
+
+/// What `wire` says of the fixture's groups when they are as committed.
+const GROUPS_UNCHANGED: &str = "\
+codec.lib.wire: `codec::DOC_FORMAT` = 1 (also codec::DOC_RULES = 7): unchanged
+codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged
+codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged
+codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: unchanged
+codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged
+relay.lib.wire: `relay::BUNDLE_VERSION` = 1 (also codec::DOC_FORMAT = 1, codec::DOC_RULES = 7): unchanged
+";
+
+/// What `wire` says of the documents' group when it is as committed.
+const DOC_UNCHANGED: &str =
+    "codec.lib.wire: `codec::DOC_FORMAT` = 1 (also codec::DOC_RULES = 7): unchanged\n";
+
+/// What `wire` says of the bundle's group when it is as committed.
+const RELAY_UNCHANGED: &str = "relay.lib.wire: `relay::BUNDLE_VERSION` = 1 (also \
+                               codec::DOC_FORMAT = 1, codec::DOC_RULES = 7): unchanged\n";
 
 /// What `wire` says of the fixture's evidence lines when they are as
 /// committed.
 const EVIDENCE_UNCHANGED: &str = "\
+codec.lib.wire: roundtrip codec::encode_doc -> codec::read_doc: unchanged
 codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: unchanged
 codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: unchanged
 codec.lib.wire: roundtrip codec::encode_log -> codec::decode_log: unchanged
@@ -241,9 +304,11 @@ fn bumps_on_a_copy() {
             format!(
                 "error: the code that encodes under `codec::PROTOCOL_VERSION` changed and it is still 3\n  \
                  = note: changed: fn codec::same\n  \
+                 = note: added: fn codec::<Doc as std::cmp::PartialEq>::eq\n  \
                  = note: added: fn relay::<Mode as std::cmp::PartialEq>::eq\n  \
                  = note: added: fn types::<Frame as std::cmp::PartialEq>::eq\n  \
                  = note: added: fn types::<Key as std::cmp::PartialEq>::eq\n  \
+                 = note: added: type codec::Doc\n  \
                  = note: added: type relay::Mode\n  \
                  = note: added: type types::Key\n  \
                  = note: end added: core::cmp::PartialEq\n  \
@@ -315,10 +380,10 @@ fn bumps_on_a_copy() {
         run(&["wire"]),
         (
             format!(
-                "codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
+                "{DOC_UNCHANGED}codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: refused\n\
-                 codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n{EVIDENCE_UNCHANGED}\n\
+                 codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n{RELAY_UNCHANGED}{EVIDENCE_UNCHANGED}\n\
                  {protocol_moved}\n{save_moved}"
             ),
             Some(1)
@@ -337,10 +402,10 @@ fn bumps_on_a_copy() {
         run(&["wire"]),
         (
             format!(
-                "codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
+                "{DOC_UNCHANGED}codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: written, version 3 -> 4\n\
-                 codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n{EVIDENCE_UNCHANGED}\n\
+                 codec.lib.wire: `codec::SAVE_VERSION` = 1: refused\n{RELAY_UNCHANGED}{EVIDENCE_UNCHANGED}\n\
                  {save_moved}"
             ),
             Some(1)
@@ -351,12 +416,12 @@ fn bumps_on_a_copy() {
         run(&["wire", "--keep", "codec::SAVE_VERSION"]),
         (
             format!(
-                "codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
+                "{DOC_UNCHANGED}codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: unchanged\n\
                  codec.lib.wire: `codec::SAVE_VERSION` = 1: kept under 1: a person says the \
                  bytes did not change (first recorded as fp b60c73a6fd6484c7)\n\
-                 {EVIDENCE_UNCHANGED}"
+                 {RELAY_UNCHANGED}{EVIDENCE_UNCHANGED}"
             ),
             Some(0)
         )
@@ -388,8 +453,8 @@ wire codec.lib.wire
     assert_eq!(code, Some(0));
     assert!(
         risk.contains(
-            "\nwire: 4 versions in 1 file: 2 proven, 1 conditional, 1 asserted (kept); 3 codec \
-             claims: 2 tested, 1 asserted (not tested); std is trusted by the pinned toolchain, \
+            "\nwire: 6 versions in 2 files: 3 proven, 2 conditional, 1 asserted (kept); 4 codec \
+             claims: 3 tested, 1 asserted (not tested); std is trusted by the pinned toolchain, \
              and each dependency by its version\n"
         ),
         "{risk}"
@@ -421,10 +486,10 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
         run(&["wire"]),
         (
             format!(
-                "codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
+                "{DOC_UNCHANGED}codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::PROTOCOL_VERSION` = 2: refused\n\
-                 codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n{EVIDENCE_UNCHANGED}\n\
+                 codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged\n{RELAY_UNCHANGED}{EVIDENCE_UNCHANGED}\n\
                  {lowered}"
             ),
             Some(1)
@@ -478,8 +543,9 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
     assert!(
         String::from_utf8_lossy(&output.stderr).contains(
             "error: `--keep codec::NO_SUCH_VERSION` names no version constant a `wire(...)` \
-             claim names; they are: `codec::INDEX_VERSION`, `codec::LOG_VERSION`, \
-             `codec::PROTOCOL_VERSION`, `codec::SAVE_VERSION`"
+             claim names; they are: `codec::DOC_FORMAT`, `codec::INDEX_VERSION`, \
+             `codec::LOG_VERSION`, `codec::PROTOCOL_VERSION`, `codec::SAVE_VERSION`, \
+             `relay::BUNDLE_VERSION`"
         ),
         "{}",
         String::from_utf8_lossy(&output.stderr)
@@ -494,11 +560,11 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
         run(&["wire"]),
         (
             format!(
-                "codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
+                "{DOC_UNCHANGED}codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged\n\
                  codec.lib.wire: `codec::LOG_VERSION` = 2: written, version 1 -> 2\n\
                  codec.lib.wire: `codec::PROTOCOL_VERSION` = 5: written, version 4 -> 5\n\
                  codec.lib.wire: `codec::SAVE_VERSION` = 2: written, version 1 -> 2\n\
-                 {EVIDENCE_UNCHANGED}"
+                 {RELAY_UNCHANGED}{EVIDENCE_UNCHANGED}"
             ),
             Some(0)
         )
@@ -521,7 +587,7 @@ error: `codec::PROTOCOL_VERSION` is 2, lower than the 4 `warrant/codec.lib.wire`
     );
     let (risk, _) = run_plain(&wire, &["risk"]);
     assert!(
-        risk.contains("\nwire: 4 versions in 1 file: 2 proven, 2 conditional; "),
+        risk.contains("\nwire: 6 versions in 2 files: 3 proven, 3 conditional; "),
         "{risk}"
     );
     // The save's group is conditional on the function pointer too (#104),
@@ -546,12 +612,6 @@ fn evidence_on_a_copy() {
     };
     let codec = wire.join("codec/src/lib.rs");
     let frames = wire.join("codec/tests/frames.rs");
-    let groups_unchanged = "\
-codec.lib.wire: `codec::INDEX_VERSION` = 1: unchanged
-codec.lib.wire: `codec::LOG_VERSION` = 1: unchanged
-codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: unchanged
-codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged
-";
     let help = "  = help: run `cargo warrant wire`, and commit `warrant/codec.lib.wire`\n";
 
     // The canonical-form test removed: its claim is not tested, and the
@@ -577,7 +637,8 @@ codec.lib.wire: `codec::SAVE_VERSION` = 1: unchanged
         run(&["wire"]),
         (
             format!(
-                "{groups_unchanged}\
+                "{GROUPS_UNCHANGED}\
+                 codec.lib.wire: roundtrip codec::encode_doc -> codec::read_doc: unchanged\n\
                  codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: unchanged\n\
                  codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: not tested \
                  (was tested by `frames::canonical_frames`)\n\
@@ -606,7 +667,7 @@ wire codec.lib.wire
     // `risk`: the claim is asserted.
     let (risk, _) = run_plain(&wire, &["risk"]);
     assert!(
-        risk.contains("; 3 codec claims: 1 tested, 2 asserted (not tested); "),
+        risk.contains("; 4 codec claims: 2 tested, 2 asserted (not tested); "),
         "{risk}"
     );
     assert!(
@@ -620,7 +681,8 @@ wire codec.lib.wire
     assert!(
         risk.ends_with(
             "\ntested: a test runs Warrant's check over both functions\n  codec (lib)\n    \
-             roundtrip codec::encode_frame -> codec::decode_frame\n      by \
+             roundtrip codec::encode_doc -> codec::read_doc\n      by \
+             `frames::roundtrip_docs`\n    roundtrip codec::encode_frame -> codec::decode_frame\n      by \
              `codec::tests::listed`\n      by `frames::roundtrip_frames`\n"
         ),
         "{risk}"
@@ -707,6 +769,10 @@ wire codec.lib.wire
             "\n",
         )
         .replace(", roundtrip(decode_log::<Entry>))", ")")
+        .replace(
+            ", also = DOC_RULES), roundtrip(read_doc))",
+            ", also = DOC_RULES))",
+        )
     });
     let (out, code) = run(&["check"]);
     assert_eq!(code, Some(1));
@@ -715,6 +781,8 @@ wire codec.lib.wire
             .filter(|line| line.starts_with("error: "))
             .collect::<Vec<_>>(),
         [
+            "error: `warrant/codec.lib.wire` is stale: it has an evidence line for `roundtrip \
+             codec::encode_doc -> codec::read_doc`, which no claim makes",
             "error: `warrant/codec.lib.wire` is stale: it has an evidence line for `roundtrip \
              codec::encode_frame -> codec::decode_frame`, which no claim makes",
             "error: `warrant/codec.lib.wire` is stale: it has an evidence line for `canonical \
@@ -727,7 +795,9 @@ wire codec.lib.wire
         run(&["wire"]),
         (
             format!(
-                "{groups_unchanged}\
+                "{GROUPS_UNCHANGED}\
+                 codec.lib.wire: roundtrip codec::encode_doc -> codec::read_doc: removed: no \
+                 claim makes it any more\n\
                  codec.lib.wire: roundtrip codec::encode_frame -> codec::decode_frame: removed: \
                  no claim makes it any more\n\
                  codec.lib.wire: canonical codec::encode_frame -> codec::decode_frame: removed: \
@@ -742,6 +812,237 @@ wire codec.lib.wire
     // checked: a broken one goes unnoticed.
     edit(&frames, |text| text.replace(broken.0, broken.1));
     assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn also_on_a_copy() {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (repo, wire) = repo_copy("also");
+    let run = |args: &[&str]| -> (String, Option<i32>) {
+        let output = warrant(&wire, args);
+        (stdout(&output), output.status.code())
+    };
+    // What `wire` said of the two groups the change is about.
+    let docs = |out: &str| -> String {
+        out.lines()
+            .filter(|line| line.contains("_FORMAT` =") || line.starts_with("relay.lib.wire"))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    };
+    let codec = wire.join("codec/src/lib.rs");
+    let relay = wire.join("relay/src/lib.rs");
+    let commit = |message: &str| git(&repo, &["commit", "--quiet", "-am", message]);
+
+    // The rules raised, and nothing else: both groups that name them are
+    // stale, the envelope's through the document's constant it names, and
+    // `wire` writes them with no `--keep`.
+    edit(&codec, |text| {
+        text.replace("DOC_RULES: u32 = 7", "DOC_RULES: u32 = 8")
+    });
+    assert_eq!(
+        run(&["check"]),
+        (
+            "error: `warrant/codec.lib.wire` is stale: the version constants of the group of \
+             `codec::DOC_FORMAT` changed\n  \
+             = note: also codec::DOC_RULES 7 -> 8\n  \
+             = help: run `cargo warrant wire`, and commit `warrant/codec.lib.wire`\n\n\
+             error: `warrant/relay.lib.wire` is stale: the version constants of the group of \
+             `relay::BUNDLE_VERSION` changed\n  \
+             = note: also codec::DOC_RULES 7 -> 8\n  \
+             = help: run `cargo warrant wire`, and commit `warrant/relay.lib.wire`\n\n\
+             check failed: 2 errors\n"
+                .to_owned(),
+            Some(1)
+        )
+    );
+    let (out, code) = run(&["wire"]);
+    assert_eq!(
+        (docs(&out).as_str(), code),
+        (
+            "codec.lib.wire: `codec::DOC_FORMAT` = 1 (also codec::DOC_RULES = 8): written, also \
+             codec::DOC_RULES 7 -> 8\n\
+             relay.lib.wire: `relay::BUNDLE_VERSION` = 1 (also codec::DOC_FORMAT = 1, \
+             codec::DOC_RULES = 8): written, also codec::DOC_RULES 7 -> 8\n",
+            Some(0)
+        )
+    );
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    assert_eq!(
+        run_plain(&wire, &["diff", "HEAD"]),
+        (
+            "\
+wire codec.lib.wire
+  coverage:
+    version codec::DOC_FORMAT = 1 (also codec::DOC_RULES = 7 -> 8), fp 00fe21fbd57cbfa4
+      also codec::DOC_RULES 7 -> 8 with no change the fingerprint sees: the change may be in what it can't see (open ends, std), or the bump is not needed
+wire relay.lib.wire
+  coverage:
+    version relay::BUNDLE_VERSION = 1 (also codec::DOC_FORMAT = 1, codec::DOC_RULES = 7 -> 8), fp 414c480cb918aaca
+      also codec::DOC_RULES 7 -> 8 with no change the fingerprint sees: the change may be in what it can't see (open ends, std), or the bump is not needed
+"
+            .to_owned(),
+            Some(0)
+        )
+    );
+    commit("rules raised");
+
+    // Lowered: an error for each group, and `wire` writes nothing.
+    edit(&codec, |text| {
+        text.replace("DOC_RULES: u32 = 8", "DOC_RULES: u32 = 6")
+    });
+    let lowered = |file: &str, group: &str| {
+        format!(
+            "error: `codec::DOC_RULES` is 6, lower than the 8 `warrant/{file}` records for the \
+             group of `{group}`\n  \
+             = note: a number that old peers or old files may already hold would be reused for \
+             another encoding\n  \
+             = help: raise `codec::DOC_RULES` above 8; if a bump was undone, restore \
+             `warrant/{file}` from git instead\n"
+        )
+    };
+    let lowered = format!(
+        "{}\n{}",
+        lowered("codec.lib.wire", "codec::DOC_FORMAT"),
+        lowered("relay.lib.wire", "relay::BUNDLE_VERSION")
+    );
+    assert_eq!(
+        run(&["check"]),
+        (format!("{lowered}\ncheck failed: 2 errors\n"), Some(1))
+    );
+    let (out, code) = run(&["wire"]);
+    assert_eq!(
+        (docs(&out).as_str(), code),
+        (
+            "codec.lib.wire: `codec::DOC_FORMAT` = 1 (also codec::DOC_RULES = 6): refused\n\
+             relay.lib.wire: `relay::BUNDLE_VERSION` = 1 (also codec::DOC_FORMAT = 1, \
+             codec::DOC_RULES = 6): refused\n",
+            Some(1)
+        )
+    );
+    assert!(out.ends_with(&format!("\n{lowered}")), "{out}");
+    assert_eq!(
+        git_output(&repo, &["status", "--porcelain", "wire/warrant"]),
+        ""
+    );
+    edit(&codec, |text| {
+        text.replace("DOC_RULES: u32 = 6", "DOC_RULES: u32 = 8")
+    });
+
+    // The document's encoder changed: the envelope's help says the change
+    // is the inner format's, which it names, and whose bump counts for it.
+    let reordered = (
+        "    out.extend_from_slice(&doc.turn.to_le_bytes());\n    \
+         out.extend_from_slice(&doc.score.to_le_bytes());\n",
+        "    out.extend_from_slice(&doc.score.to_le_bytes());\n    \
+         out.extend_from_slice(&doc.turn.to_le_bytes());\n",
+    );
+    edit(&codec, |text| text.replace(reordered.0, reordered.1));
+    let relay_help = "  = help: bump `relay::BUNDLE_VERSION` and run `cargo warrant wire`, or, if \
+                      the bytes really are the same (a refactor, a rename), run `cargo warrant \
+                      wire --keep relay::BUNDLE_VERSION`; then commit `warrant/relay.lib.wire`\n";
+    assert_eq!(
+        run(&["check"]),
+        (
+            format!(
+                "error: the code that encodes under `codec::DOC_FORMAT` changed and it is still 1 \
+                 (also codec::DOC_RULES = 8)\n  \
+                 = note: changed: fn codec::encode_doc\n{}\n\
+                 error: the code that encodes under `relay::BUNDLE_VERSION` changed and it is \
+                 still 1 (also codec::DOC_FORMAT = 1, codec::DOC_RULES = 8)\n  \
+                 = note: changed: fn codec::encode_doc\n{relay_help}  \
+                 = help: every member that changed belongs to the group of `codec::DOC_FORMAT` \
+                 too, which this group names with `also`: bump `codec::DOC_FORMAT`, and the bump \
+                 counts for this group\n\n\
+                 check failed: 2 errors\n",
+                bump_help("codec::DOC_FORMAT")
+            ),
+            Some(1)
+        )
+    );
+    // The inner bump counts for the envelope.
+    edit(&codec, |text| {
+        text.replace("DOC_FORMAT: u16 = 1", "DOC_FORMAT: u16 = 2")
+    });
+    let (out, code) = run(&["wire"]);
+    assert_eq!(
+        (docs(&out).as_str(), code),
+        (
+            "codec.lib.wire: `codec::DOC_FORMAT` = 2 (also codec::DOC_RULES = 8): written, \
+             version 1 -> 2\n\
+             relay.lib.wire: `relay::BUNDLE_VERSION` = 1 (also codec::DOC_FORMAT = 2, \
+             codec::DOC_RULES = 8): written, also codec::DOC_FORMAT 1 -> 2\n",
+            Some(0)
+        )
+    );
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    let (out, code) = run_plain(&wire, &["diff", "HEAD"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        out.ends_with(
+            "wire relay.lib.wire\n  coverage:\n    version relay::BUNDLE_VERSION = 1 (also \
+             codec::DOC_FORMAT = 1 -> 2, codec::DOC_RULES = 8), fp 414c480cb918aaca -> \
+             b59cd218839f0086\n      also codec::DOC_FORMAT 1 -> 2\n      changed: fn \
+             codec::encode_doc\n"
+        ),
+        "{out}"
+    );
+    commit("inner bump");
+
+    // The envelope's `also` removed: the document's constants join its
+    // fingerprint, which changes under the same version, and the help
+    // suggests the `also` back, since the change is all the inner group's.
+    edit(&relay, |text| {
+        text.replace(
+            "wire(version = BUNDLE_VERSION, also = codec::DOC_FORMAT)",
+            "wire(version = BUNDLE_VERSION)",
+        )
+    });
+    assert_eq!(
+        run(&["check"]),
+        (
+            format!(
+                "error: the code that encodes under `relay::BUNDLE_VERSION` changed and it is \
+                 still 1 (also codec::DOC_FORMAT = 2, codec::DOC_RULES = 8)\n  \
+                 = note: added: const codec::DOC_FORMAT\n  \
+                 = note: added: const codec::DOC_RULES\n{relay_help}  \
+                 = help: every member that changed belongs to the group of `codec::DOC_FORMAT` \
+                 too, whose roots this group reaches: if these bytes embed that format, add \
+                 `also = codec::DOC_FORMAT` to this group's `wire(...)` claims, so that its bump \
+                 counts for this group\n\n\
+                 check failed: 1 error\n"
+            ),
+            Some(1)
+        )
+    );
+    // Kept, the removal is a weakened warrant.
+    let (out, code) = run(&["wire", "--keep", "relay::BUNDLE_VERSION"]);
+    assert_eq!(
+        (docs(&out).as_str(), code),
+        (
+            "codec.lib.wire: `codec::DOC_FORMAT` = 2 (also codec::DOC_RULES = 8): unchanged\n\
+             relay.lib.wire: `relay::BUNDLE_VERSION` = 1: kept under 1: a person says the bytes \
+             did not change (first recorded as fp b59cd218839f0086)\n",
+            Some(0)
+        )
+    );
+    assert_eq!(
+        run_plain(&wire, &["diff", "HEAD"]),
+        (
+            "\
+wire relay.lib.wire
+  warrant weakened:
+    version relay::BUNDLE_VERSION = 1 (also codec::DOC_FORMAT = 2 (removed), codec::DOC_RULES = 8 (removed)), fp b59cd218839f0086 -> 3ddcc325ddd02b54
+      also codec::DOC_FORMAT = 2 removed: it no longer versions the group
+      also codec::DOC_RULES = 8 removed: it no longer versions the group
+      fingerprint changed under version 1, kept: a person says the bytes did not change
+      added: const codec::DOC_FORMAT
+      added: const codec::DOC_RULES
+"
+            .to_owned(),
+            Some(0)
+        )
+    );
     std::fs::remove_dir_all(&repo).unwrap();
 }
 

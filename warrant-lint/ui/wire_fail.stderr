@@ -1,5 +1,5 @@
 error: `NAME` is a constant of type `&'static str`, not an integer
-  --> $DIR/wire_fail.rs:22:26
+  --> $DIR/wire_fail.rs:25:26
    |
 LL | #[warrant(wire(version = NAME))]
    |                          ^^^^
@@ -9,7 +9,7 @@ LL | #[warrant(wire(version = NAME))]
    = note: `#[deny(warrant_wire)]` on by default
 
 error: `STATIC_VERSION` is not a constant
-  --> $DIR/wire_fail.rs:25:32
+  --> $DIR/wire_fail.rs:28:32
    |
 LL | #[warrant(pure, wire(version = STATIC_VERSION))]
    |                                ^^^^^^^^^^^^^^
@@ -18,7 +18,7 @@ LL | #[warrant(pure, wire(version = STATIC_VERSION))]
    = help: name a `const` item or an associated constant of an integer type
 
 error: `helper` is not a constant
-  --> $DIR/wire_fail.rs:30:26
+  --> $DIR/wire_fail.rs:33:26
    |
 LL | #[warrant(wire(version = helper))]
    |                          ^^^^^^
@@ -27,7 +27,7 @@ LL | #[warrant(wire(version = helper))]
    = help: name a `const` item or an associated constant of an integer type
 
 error: `Frame::VERSION` has no one value here
-  --> $DIR/wire_fail.rs:33:26
+  --> $DIR/wire_fail.rs:36:26
    |
 LL | #[warrant(wire(version = Frame::VERSION))]
    |                          ^^^^^^^^^^^^^^
@@ -36,7 +36,7 @@ LL | #[warrant(wire(version = Frame::VERSION))]
    = help: name the constant itself: a `const` item, or one of an impl with no generic parameters
 
 error: `twice` has 2 `wire(...)` claims
-  --> $DIR/wire_fail.rs:39:1
+  --> $DIR/wire_fail.rs:42:1
    |
 LL | pub fn twice() {
    | ^^^^^^^^^^^^^^
@@ -44,5 +44,41 @@ LL | pub fn twice() {
    = note: a function writes or reads one encoding, versioned by one constant
    = help: keep one `wire(version = PATH)` claim, in one `#[warrant(...)]` attribute
 
-error: aborting due to 5 previous errors
+error: `NAME` is a constant of type `&'static str`, not an integer
+  --> $DIR/wire_fail.rs:57:36
+   |
+LL | #[warrant(wire(version = A, also = NAME, also = STATIC_VERSION))]
+   |                                    ^^^^
+   |
+   = note: a version is compared as a number, so `cargo warrant check` can tell a bump from a change that kept it
+   = help: give the encoding an integer version, e.g. `const NAME: u32 = 1;`
+
+error: `STATIC_VERSION` is not a constant
+  --> $DIR/wire_fail.rs:57:49
+   |
+LL | #[warrant(wire(version = A, also = NAME, also = STATIC_VERSION))]
+   |                                                 ^^^^^^^^^^^^^^
+   |
+   = note: a `wire(also = ...)` claim names the `const` whose value versions the encoding
+   = help: name a `const` item or an associated constant of an integer type
+
+error: `crate::A` is the group's own version constant
+  --> $DIR/wire_fail.rs:60:36
+   |
+LL | #[warrant(wire(version = A, also = crate::A))]
+   |                                    ^^^^^^^^
+   |
+   = note: an `also = PATH` names a further constant that versions the group beside the one `version` names
+   = help: remove this `also`
+
+error: `also_alone` names a further version constant with no `wire(...)` claim
+  --> $DIR/wire_fail.rs:63:1
+   |
+LL | pub fn also_alone() {
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: an `also = PATH` is a further version constant of a group, which a `version` names
+   = help: write both in one claim: `wire(version = PATH, also = PATH)`
+
+error: aborting due to 9 previous errors
 

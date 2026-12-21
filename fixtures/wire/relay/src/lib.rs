@@ -2,6 +2,30 @@
 //! so `codec` can't see `Conn`'s impl of `std::io::Write`; `send` hands it
 //! to `codec::encode_log`, which `relay`'s facts record (`given`), and the
 //! action log's group follows it from there.
+//!
+//! A bundle of documents is an envelope around `codec`'s document format:
+//! its encoder writes each document with `codec::encode_doc`, so it names
+//! the document's version constant with `also`, and a bump of the
+//! document's format, its layout or its rules, counts for the bundle too
+//! (#106).
+
+use warrant_macros::warrant;
+
+/// The bundle's own version: its header and framing.
+pub const BUNDLE_VERSION: u8 = 1;
+
+/// Writes `docs` as a bundle: its version, the count, then each document,
+/// its length first.
+#[warrant(wire(version = BUNDLE_VERSION, also = codec::DOC_FORMAT))]
+pub fn encode_bundle(docs: &[codec::Doc]) -> Vec<u8> {
+    let mut out = vec![BUNDLE_VERSION, docs.len() as u8];
+    for doc in docs {
+        let bytes = codec::encode_doc(doc);
+        out.push(bytes.len() as u8);
+        out.extend_from_slice(&bytes);
+    }
+    out
+}
 
 /// A connection's writer.
 pub struct Conn {

@@ -159,3 +159,29 @@ fn a_refused_encoding_fails_the_round_trip() {
         "round trip: Pair { a: 1, b: 2 } encodes to [01 02], which the decoder refuses: \"no\""
     );
 }
+
+#[test]
+fn a_long_encoding_is_abbreviated() {
+    // A page of 64 bytes whose decoder zeroes the byte at 40: the message
+    // shows the ends and the bytes around 40, not all 64 twice.
+    let encode = |page: &Vec<u8>| page.clone();
+    let zeroing = |bytes: &[u8]| {
+        let mut page = bytes.to_vec();
+        page[40] = 0;
+        Some(page)
+    };
+    let page: Vec<u8> = (1..=64).collect();
+    let error = roundtrip(&page, encode, zeroing).unwrap_err();
+    assert!(matches!(error, Failure::Differs { .. }));
+    let error = canonical(&page, zeroing, encode).unwrap_err();
+    assert_eq!(
+        format!("{error:?}"),
+        format!(
+            "NotCanonical {{ bytes: [01 02 03 04 05 06 07 08 .. @32 21 22 23 24 25 26 27 28 29 \
+             2a 2b 2c 2d 2e 2f 30 .. @56 39 3a 3b 3c 3d 3e 3f 40] (64 bytes), decoded: {:?}, \
+             again: [01 02 03 04 05 06 07 08 .. @32 21 22 23 24 25 26 27 28 00 2a 2b 2c 2d 2e 2f \
+             30 .. @56 39 3a 3b 3c 3d 3e 3f 40] (64 bytes) }}",
+            format!("{:?}", zeroing(&page).unwrap())
+        )
+    );
+}

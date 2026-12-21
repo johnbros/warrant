@@ -360,12 +360,13 @@ pub(crate) enum What {
         default: Unset,
         count: String,
     },
-    /// A wire file's block (M4a), by its version constant: its version and
+    /// A wire file's block (M4a), by its version constant: its version,
+    /// its further version constants with their values (#106), and its
     /// fingerprint on each side.
     Wire {
         constant: String,
-        old: Option<(String, Digest)>,
-        new: Option<(String, Digest)>,
+        old: Option<WireSide>,
+        new: Option<WireSide>,
     },
     /// A wire file's evidence line (M4b), by what it is about
     /// (`roundtrip a::encode -> a::decode`): its state on each side
@@ -524,24 +525,47 @@ impl fmt::Display for What {
                 )
             }
             What::Wire { constant, old, new } => match (old, new) {
-                (Some((old_version, old_fp)), Some((new_version, new_fp))) => {
-                    let version = if old_version == new_version {
-                        old_version.clone()
-                    } else {
-                        format!("{old_version} -> {new_version}")
+                (Some((old_version, old_also, old_fp)), Some((new_version, new_also, new_fp))) => {
+                    let arrow = |was: &String, is: &String| {
+                        if was == is {
+                            was.clone()
+                        } else {
+                            format!("{was} -> {is}")
+                        }
                     };
-                    let fp = if old_fp == new_fp {
-                        old_fp.to_string()
-                    } else {
-                        format!("{old_fp} -> {new_fp}")
-                    };
+                    let mut version = arrow(old_version, new_version);
+                    let names: BTreeSet<&String> = old_also
+                        .iter()
+                        .chain(new_also)
+                        .map(|(name, _)| name)
+                        .collect();
+                    if !names.is_empty() {
+                        let value = |side: &[(String, String)], name: &String| {
+                            side.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
+                        };
+                        let also: Vec<String> = names
+                            .into_iter()
+                            .map(
+                                |name| match (value(old_also, name), value(new_also, name)) {
+                                    (Some(was), Some(is)) => {
+                                        format!("{name} = {}", arrow(&was, &is))
+                                    }
+                                    (None, Some(is)) => format!("{name} = {is} (added)"),
+                                    (Some(was), None) => format!("{name} = {was} (removed)"),
+                                    (None, None) => unreachable!("named on a side"),
+                                },
+                            )
+                            .collect();
+                        version = format!("{version} (also {})", also.join(", "));
+                    }
+                    let fp = arrow(&old_fp.to_string(), &new_fp.to_string());
                     write!(f, "version {constant} = {version}, fp {fp}")
                 }
-                (None, Some((version, fp))) => {
-                    write!(f, "added: version {constant} = {version}, fp {fp}")
+                (None, Some(side)) => {
+                    write!(f, "added: version {constant} = {}", side_text(side))
                 }
-                (Some((version, fp)), None) => {
-                    write!(f, "removed: version {constant} = {version}, fp {fp}")
+                (Some(side), None) => {
+                    write!(f, "removed: version {constant} = {}", side_text(side))
                 }
                 (None, None) => unreachable!("a block is on at least one side"),
             },
@@ -1297,9 +1321,26 @@ fn wire_files(
     reports
 }
 
+/// One side of a wire block in a diff: its version, its further version
+/// constants with their values (#106), and its fingerprint.
+pub type WireSide = (String, Vec<(String, String)>, Digest);
+
+/// A side of a block added or removed: `1 (also codec::RULES = 7), fp
+/// <hex>`.
+fn side_text((version, also, fp): &WireSide) -> String {
+    if also.is_empty() {
+        return format!("{version}, fp {fp}");
+    }
+    let also: Vec<String> = also
+        .iter()
+        .map(|(name, value)| format!("{name} = {value}"))
+        .collect();
+    format!("{version} (also {}), fp {fp}", also.join(", "))
+}
+
 /// The entry for one constant's block, `None` if it did not change.
 fn wire_entry(constant: &str, old: Option<&Block>, new: Option<&Block>) -> Option<Entry> {
-    let pair = |block: &Block| (block.version.clone(), block.fingerprint);
+    let pair = |block: &Block| (block.version.clone(), block.also.clone(), block.fingerprint);
     let mut changes = Vec::new();
     match (old, new) {
         (None, None) => return None,
@@ -1321,27 +1362,63 @@ fn wire_entry(constant: &str, old: Option<&Block>, new: Option<&Block>) -> Optio
                 return None;
             }
             let same_fp = old.fingerprint == new.fingerprint;
-            match crate::wire::compare_versions(&new.version, &old.version) {
-                std::cmp::Ordering::Greater if same_fp => changes.push(Change::new(
-                    Some(Class::Coverage),
-                    format!(
-                        "version {} -> {} with no change the fingerprint sees: the change may be in what it can't see (open ends, std), or the bump is not needed",
-                        old.version, new.version
-                    ),
-                )),
-                std::cmp::Ordering::Greater => changes.push(Change::new(
-                    Some(Class::Coverage),
-                    format!("version {} -> {}", old.version, new.version),
-                )),
-                std::cmp::Ordering::Less => changes.push(Change::new(
+            let versioning = crate::wire::Versioning::of(old, new);
+            // What each version constant did (#106): its own, then the
+            // further ones.
+            let phrase = |name: &String, was: &String, is: &String| {
+                if name == constant {
+                    format!("version {was} -> {is}")
+                } else {
+                    format!("also {name} {was} -> {is}")
+                }
+            };
+            for (name, was, is) in &versioning.lowered {
+                changes.push(Change::new(
                     Some(Class::Voided),
                     format!(
-                        "version {} -> {}: lowered, so a number old peers or old files may hold is reused",
-                        old.version, new.version
+                        "{}: lowered, so a number old peers or old files may hold is reused",
+                        phrase(name, was, is)
                     ),
-                )),
-                std::cmp::Ordering::Equal if same_fp => {}
-                std::cmp::Ordering::Equal if new.kept_from.is_some() => {
+                ));
+            }
+            for (name, was, is) in &versioning.raised {
+                let text = if same_fp {
+                    format!(
+                        "{} with no change the fingerprint sees: the change may be in what it can't see (open ends, std), or the bump is not needed",
+                        phrase(name, was, is)
+                    )
+                } else {
+                    phrase(name, was, is)
+                };
+                changes.push(Change::new(Some(Class::Coverage), text));
+            }
+            for (name, value) in &versioning.added {
+                // Named with another constant raised, or with no change the
+                // fingerprint sees, it is part of the bump. Alone with a
+                // changed fingerprint, it is what lets the change through.
+                let change = if !versioning.raised.is_empty() || same_fp {
+                    Change::new(
+                        Some(Class::Coverage),
+                        format!("also {name} = {value} added: it versions the group now"),
+                    )
+                } else {
+                    Change::new(
+                        Some(Class::Weakened),
+                        format!(
+                            "also {name} = {value} added, with no version raised: the fingerprint changed, and it passes as a bump only because the group names a further version constant now"
+                        ),
+                    )
+                };
+                changes.push(change);
+            }
+            for (name, value) in &versioning.removed {
+                changes.push(Change::new(
+                    Some(Class::Coverage),
+                    format!("also {name} = {value} removed: it no longer versions the group"),
+                ));
+            }
+            if versioning.lowered.is_empty() && !versioning.bumped() && !same_fp {
+                if new.kept_from.is_some() {
                     changes.push(Change::new(
                         Some(Class::Weakened),
                         format!(
@@ -1349,11 +1426,12 @@ fn wire_entry(constant: &str, old: Option<&Block>, new: Option<&Block>) -> Optio
                             new.version
                         ),
                     ))
+                } else {
+                    changes.push(Change::new(
+                        Some(Class::Voided),
+                        format!("fingerprint changed without a version bump (still {})", new.version),
+                    ))
                 }
-                std::cmp::Ordering::Equal => changes.push(Change::new(
-                    Some(Class::Voided),
-                    format!("fingerprint changed without a version bump (still {})", new.version),
-                )),
             }
             for line in crate::wire::moved(old, new) {
                 let class = if line.starts_with("open end added: ") {
@@ -2461,6 +2539,77 @@ wire codec.lib.wire
         assert!(
             markdown.contains(
                 "version `codec::V`: `7, fp aaaaaaaaaaaaaaaa` → `8, fp aaaaaaaaaaaaaaaa`"
+            ),
+            "{markdown}"
+        );
+    }
+
+    /// Each class of a change to a group's further version constants
+    /// (#106).
+    #[test]
+    fn further_version_constants() {
+        let block = |constant: &str, also: &str, fp: &str| {
+            format!(
+                "version codec::{constant} = 1{also}, fp {fp}\n  roots: codec::encode\n  \
+                 fn codec::encode 1111111111111111\n"
+            )
+        };
+        let (a, b) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb");
+        let base = wire(
+            &[
+                block("ADDED", "", a),
+                block("NAMED", "", a),
+                block("LOWERED", " (also codec::R = 7)", a),
+                block("RAISED", " (also codec::R = 7)", a),
+                block("REMOVED", " (also codec::R = 7)", a),
+                block("STILL", " (also codec::R = 7)", a),
+            ]
+            .join("\n"),
+        );
+        let head = wire(
+            &[
+                block("ADDED", " (also codec::R = 7)", b),
+                block("NAMED", " (also codec::R = 7)", a),
+                block("LOWERED", " (also codec::R = 6)", a),
+                block("RAISED", " (also codec::R = 8)", b),
+                block("REMOVED", "", a),
+                block("STILL", " (also codec::R = 7)", b),
+            ]
+            .join("\n"),
+        );
+        let report = report(std::slice::from_ref(&base), &[head]);
+        assert_eq!(
+            report.to_string(),
+            "\
+wire codec.lib.wire
+  voided:
+    version codec::LOWERED = 1 (also codec::R = 7 -> 6), fp aaaaaaaaaaaaaaaa
+      also codec::R 7 -> 6: lowered, so a number old peers or old files may hold is reused
+    version codec::STILL = 1 (also codec::R = 7), fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      fingerprint changed without a version bump (still 1)
+  warrant weakened:
+    version codec::ADDED = 1 (also codec::R = 7 (added)), fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      also codec::R = 7 added, with no version raised: the fingerprint changed, and it passes as a bump only because the group names a further version constant now
+  coverage:
+    version codec::NAMED = 1 (also codec::R = 7 (added)), fp aaaaaaaaaaaaaaaa
+      also codec::R = 7 added: it versions the group now
+    version codec::RAISED = 1 (also codec::R = 7 -> 8), fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      also codec::R 7 -> 8
+    version codec::REMOVED = 1 (also codec::R = 7 (removed)), fp aaaaaaaaaaaaaaaa
+      also codec::R = 7 removed: it no longer versions the group
+"
+        );
+        // Markdown names the further constants too.
+        let markdown = diff(
+            vec![wire(&block("V", " (also codec::R = 7)", a))],
+            vec![wire(&block("V", " (also codec::R = 8)", a))],
+        )
+        .unwrap()
+        .markdown(Class::Voided);
+        assert!(
+            markdown.contains(
+                "version `codec::V`: `1 (also codec::R = 7), fp aaaaaaaaaaaaaaaa` → `1 (also \
+                 codec::R = 8), fp aaaaaaaaaaaaaaaa`"
             ),
             "{markdown}"
         );

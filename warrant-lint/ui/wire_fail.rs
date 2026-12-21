@@ -3,6 +3,9 @@
 // constant, a `static`, a function, a trait's associated constant read
 // through a type. And a function with two of the items the attribute
 // inserts, written by hand (the attribute refuses a second claim itself).
+// The same for further version constants named with `also` (#106), and
+// an `also` naming the group's own constant by another path, or with no
+// `version`, written by hand.
 
 use warrant_macros::warrant;
 
@@ -51,6 +54,21 @@ pub fn twice() {
     };
 }
 
+#[warrant(wire(version = A, also = NAME, also = STATIC_VERSION))]
+pub fn also_not_integers() {}
+
+#[warrant(wire(version = A, also = crate::A))]
+pub fn also_itself() {}
+
+pub fn also_alone() {
+    const _: () = {
+        const __WARRANT_WIRE_ALSO: () = {
+            let _ = B;
+        };
+        __WARRANT_WIRE_ALSO
+    };
+}
+
 // The level in force at the function counts.
 #[allow(warrant_wire)]
 #[warrant(wire(version = NAME))]
@@ -62,5 +80,8 @@ fn main() {
     by_function();
     by_trait();
     twice();
+    also_not_integers();
+    also_itself();
+    also_alone();
     allowed();
 }

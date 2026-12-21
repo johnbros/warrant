@@ -1,0 +1,29 @@
+error: expected `=`
+ --> tests/ui/wire_also_malformed.rs:7:33
+  |
+7 | #[warrant(wire(version = A, also))]
+  |                                 ^
+
+error: expected identifier
+  --> tests/ui/wire_also_malformed.rs:10:36
+   |
+10 | #[warrant(wire(version = A, also = 7))]
+   |                                    ^
+
+error: `also = B` is given more than once
+  --> tests/ui/wire_also_malformed.rs:14:39
+   |
+14 | #[warrant(wire(version = A, also = B, also = B))]
+   |                                       ^^^^^^^^
+
+error: `also = A` names the version constant itself, which versions the group already
+  --> tests/ui/wire_also_malformed.rs:17:11
+   |
+17 | #[warrant(wire(also = A, version = A))]
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `wire(...)` needs the version constant: `wire(version = PATH)`
+  --> tests/ui/wire_also_malformed.rs:21:11
+   |
+21 | #[warrant(wire(also = B))]
+   |           ^^^^^^^^^^^^^^

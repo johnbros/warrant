@@ -62,7 +62,8 @@ const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
 /// the workspace, and their ends (M3c, see [`crate::fingerprint`]); a
 /// `uses` edge already a `call` edge is left out. A file that can't be
 /// written is a warning: the check itself is not affected. `wire` are the
-/// crate's wire roots (v12, M4a, see [`crate::wire`]), `codec` its codec
+/// crate's wire roots (v12, M4a, see [`crate::wire`]) and the further
+/// version constants they name (v15, #106), `codec` its codec
 /// claims (v14, M4b, see [`crate::codec`]), and `given` the
 /// impls of traits outside the workspace it hands to generic code (v13,
 /// #103, see [`crate::fingerprint`]).
@@ -79,7 +80,10 @@ pub fn write(
     vouched: &[VouchedAt],
     follows: &[(DefId, DefId, Vec<String>)],
     fingerprints: Fingerprints,
-    wire: Vec<warrant_core::facts::WireRoot>,
+    wire: (
+        Vec<warrant_core::facts::WireRoot>,
+        Vec<warrant_core::facts::WireRoot>,
+    ),
     codec: Vec<warrant_core::facts::CodecClaim>,
     given: Vec<warrant_core::facts::Given>,
     workspace: Option<&Workspace>,
@@ -169,7 +173,7 @@ pub fn write(
         .filter(|edge| !calls.contains(edge))
         .collect();
     facts.ends = ends.into_iter().map(|(_, end)| end).collect();
-    facts.wire = wire;
+    (facts.wire, facts.also) = wire;
     facts.codec = codec;
     facts.given = given;
     write_file(tcx, &facts);

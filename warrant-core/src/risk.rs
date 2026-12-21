@@ -827,7 +827,7 @@ impl Report {
     fn listed_wire(&self, level: WireLevel) -> Vec<(&str, Vec<WireLine>)> {
         let mut groups: Vec<(&str, Vec<WireLine>)> = Vec::new();
         for (heading, block) in self.wire.iter().filter(|(_, b)| b.level() == level) {
-            let line = format!("{} = {}", block.constant, block.version);
+            let line = format!("{} = {}", block.constant, block.version_text());
             let details = match level {
                 WireLevel::Asserted => vec![format!(
                     "kept from fp {}",
@@ -1659,7 +1659,7 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
     #[test]
     fn wire_groups() {
         let header =
-            "# warrant wire v1: crate `codec` (lib). Written by cargo-warrant; do not edit.\n";
+            "# warrant wire v2: crate `codec` (lib). Written by cargo-warrant; do not edit.\n";
         let fp = "0123456789abcdef";
         let wire = format!(
             "{header}version codec::PROTOCOL_VERSION = 3, fp {fp}\n  roots: codec::encode_frame\n  \
@@ -1667,7 +1667,8 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
              version codec::SAVE_VERSION = 1, fp {fp}\n  roots: codec::encode_save\n  \
              fn codec::encode_save {fp}\n  open types::Sink::write: dynamic dispatch, or a \
              generic parameter whose type is not known\n\n\
-             version codec::STATE_VERSION = 2, fp {fp}\n  roots: codec::encode_state\n  \
+             version codec::STATE_VERSION = 2 (also codec::RULES = 5), fp {fp}\n  roots: \
+             codec::encode_state\n  \
              fn codec::encode_state {fp}\n  # kept from fp fedcba9876543210\n"
         );
         let files = [
@@ -1690,7 +1691,8 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
             sections,
             ": a person kept a changed fingerprint under the same version (`cargo warrant wire \
              --keep`), and nothing checked that the bytes did not change\n  codec (lib)\n    \
-             codec::STATE_VERSION = 2\n      kept from fp fedcba9876543210\n\n\
+             codec::STATE_VERSION = 2 (also codec::RULES = 5)\n      kept from fp \
+             fedcba9876543210\n\n\
              wire, conditional: the encoding changes only with its version, apart from open \
              ends the fingerprint can't see into\n  codec (lib)\n    codec::SAVE_VERSION = 1\n      \
              open end types::Sink::write: dynamic dispatch, or a generic parameter whose type \

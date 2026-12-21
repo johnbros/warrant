@@ -13,13 +13,16 @@
 //! ```
 //!
 //! (`__WARRANT_CANONICAL` for `canonical(...)`), so rustc resolves `PATH`
-//! where the encoder is. The lint reads what it resolves to: a function, or
-//! a trait method resolved to the impl's method. Anything else is reported
-//! under `warrant_wire`.
+//! where the encoder is. A plain path to a function is named by a `use`
+//! item instead, `#[allow(unused_imports)] use PATH as _;`, which rustc
+//! resolves by name without inferring the decoder's type arguments (#107),
+//! so a decoder with an argument-position `impl Trait` can be named. The
+//! lint reads what it resolves to: a function, or a trait method resolved
+//! to the impl's method. Anything else is reported under `warrant_wire`.
 
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LOCAL_CRATE, LocalDefId};
-use rustc_hir::{ExprKind, StmtKind};
+use rustc_hir::{ExprKind, ItemKind, StmtKind};
 use rustc_lint::LateContext;
 use rustc_middle::ty::print::{with_crate_prefix, with_no_visible_paths};
 use rustc_middle::ty::{self, TyCtxt};
@@ -185,7 +188,8 @@ enum Named {
 }
 
 /// What the inserted item `inserted` names, and where the claim writes it.
-/// `None` if its body is not the attribute's.
+/// `None` if its body is not the attribute's. A plain path is named by a
+/// `use` item, resolved by name (#107); any other by `let _ = PATH;`.
 fn named(tcx: TyCtxt<'_>, inserted: LocalDefId) -> Option<(Named, Span)> {
     let body = tcx.hir_body_owned_by(inserted);
     let ExprKind::Block(block, _) = body.value.kind else {
@@ -194,6 +198,17 @@ fn named(tcx: TyCtxt<'_>, inserted: LocalDefId) -> Option<(Named, Span)> {
     let [stmt] = block.stmts else {
         return None;
     };
+    if let StmtKind::Item(item) = stmt.kind {
+        let ItemKind::Use(tree) = tcx.hir_item(item).kind else {
+            return None;
+        };
+        let path = tree.prefix;
+        let named = match path.res.value_ns {
+            Some(Res::Def(DefKind::Fn, def_id)) => Named::Function(def_id),
+            _ => Named::Other,
+        };
+        return Some((named, path.span));
+    }
     let StmtKind::Let(local) = stmt.kind else {
         return None;
     };

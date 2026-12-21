@@ -38,15 +38,31 @@ use crate::{ClaimDiag, WARRANT_WIRE, facts, snapshot};
 /// `WIRE_ITEM`).
 const WIRE_ITEM: &str = "__WARRANT_WIRE";
 
+/// The name of the constant the attribute inserts for each `also = PATH`
+/// of a `wire(...)` claim (#106; `warrant-macros`' `ALSO_ITEM`).
+const ALSO_ITEM: &str = "__WARRANT_WIRE_ALSO";
+
 /// The items the attribute inserted for `wire(...)` claims, and for
 /// `roundtrip(...)` and `canonical(...)` claims (M4b, [`crate::codec`]):
-/// each `__WARRANT_WIRE`, `__WARRANT_ROUNDTRIP` and `__WARRANT_CANONICAL`,
-/// and the anonymous constant around it.
+/// each `__WARRANT_WIRE`, `__WARRANT_WIRE_ALSO` (#106),
+/// `__WARRANT_ROUNDTRIP` and `__WARRANT_CANONICAL`, the anonymous
+/// constant around it, and the `use` item in it that names a decoder by
+/// name (#107).
 pub fn items(tcx: TyCtxt<'_>) -> HashSet<LocalDefId> {
     let mut found = HashSet::new();
     for owner in tcx.hir_crate_items(()).owners() {
         let def_id = owner.def_id;
-        if is_inserted(tcx, def_id) || crate::codec::inserted(tcx, def_id).is_some() {
+        if matches!(tcx.def_kind(def_id), DefKind::Use) {
+            let parent = tcx.local_parent(def_id);
+            if crate::codec::inserted(tcx, parent).is_some() {
+                found.insert(def_id);
+            }
+            continue;
+        }
+        if is_inserted(tcx, def_id)
+            || is_also(tcx, def_id)
+            || crate::codec::inserted(tcx, def_id).is_some()
+        {
             found.insert(def_id);
             let parent = tcx.local_parent(def_id);
             if matches!(tcx.def_kind(parent), DefKind::Const { .. })
@@ -61,36 +77,70 @@ pub fn items(tcx: TyCtxt<'_>) -> HashSet<LocalDefId> {
 
 /// Whether `def_id` is a `__WARRANT_WIRE` constant.
 fn is_inserted(tcx: TyCtxt<'_>, def_id: LocalDefId) -> bool {
+    is_named(tcx, def_id, WIRE_ITEM)
+}
+
+/// Whether `def_id` is a `__WARRANT_WIRE_ALSO` constant (#106).
+fn is_also(tcx: TyCtxt<'_>, def_id: LocalDefId) -> bool {
+    is_named(tcx, def_id, ALSO_ITEM)
+}
+
+/// Whether `def_id` is a constant named `name`.
+fn is_named(tcx: TyCtxt<'_>, def_id: LocalDefId, name: &str) -> bool {
     matches!(tcx.def_kind(def_id), DefKind::Const { .. })
         && tcx
             .opt_item_name(def_id.to_def_id())
-            .is_some_and(|name| name.as_str() == WIRE_ITEM)
+            .is_some_and(|item| item.as_str() == name)
+}
+
+/// The roots of a crate's wire claims (M4a), and the further version
+/// constants they name with `also` (#106): one [`WireRoot`] each, `root`
+/// the root and `constant` the constant named.
+pub struct Roots {
+    /// The roots and their version constants (`wire` records).
+    pub wire: Vec<WireRoot>,
+    /// Their further version constants (`also` records).
+    pub also: Vec<WireRoot>,
 }
 
 /// The crate's wire roots, each with its constant's crate, path and value,
-/// reporting `warrant_wire` where a claim names no integer constant, or a
-/// function has two.
-pub fn roots(cx: &LateContext<'_>) -> Vec<WireRoot> {
+/// and the further version constants each names with `also` (#106),
+/// reporting `warrant_wire` where a claim names no integer constant, a
+/// function has two claims, or an `also` names the group's own constant
+/// or comes with no `version`.
+pub fn roots(cx: &LateContext<'_>) -> Roots {
     let tcx = cx.tcx;
     // For each root, the inserted items in it, in the order rustc lists
-    // them.
-    let mut by_root: Vec<(LocalDefId, Vec<LocalDefId>)> = Vec::new();
+    // them: its `__WARRANT_WIRE`s, then its `__WARRANT_WIRE_ALSO`s.
+    let mut by_root: Vec<(LocalDefId, Vec<LocalDefId>, Vec<LocalDefId>)> = Vec::new();
     for owner in tcx.hir_crate_items(()).owners() {
         let def_id = owner.def_id;
-        if !is_inserted(tcx, def_id) {
+        let also = is_also(tcx, def_id);
+        if !also && !is_inserted(tcx, def_id) {
             continue;
         }
         let parent = tcx.local_parent(def_id);
         let root = tcx.local_parent(parent);
         if matches!(tcx.def_kind(root), DefKind::Fn | DefKind::AssocFn) {
-            match by_root.iter_mut().find(|(known, _)| *known == root) {
-                Some((_, inserted)) => inserted.push(def_id),
-                None => by_root.push((root, vec![def_id])),
+            let index = match by_root.iter().position(|(known, ..)| *known == root) {
+                Some(index) => index,
+                None => {
+                    by_root.push((root, Vec::new(), Vec::new()));
+                    by_root.len() - 1
+                }
+            };
+            if also {
+                by_root[index].2.push(def_id);
+            } else {
+                by_root[index].1.push(def_id);
             }
         }
     }
-    let mut roots = Vec::new();
-    for (root, inserted) in by_root {
+    let mut roots = Roots {
+        wire: Vec::new(),
+        also: Vec::new(),
+    };
+    for (root, inserted, also) in by_root {
         let root_span = tcx.def_span(root);
         if inserted.len() > 1 {
             let name = snapshot::snapshot_path(tcx, root.to_def_id());
@@ -109,108 +159,171 @@ pub fn roots(cx: &LateContext<'_>) -> Vec<WireRoot> {
             );
             continue;
         }
-        let Some((constant, span)) = named(tcx, inserted[0]) else {
+        let Some(&version) = inserted.first() else {
+            let name = snapshot::snapshot_path(tcx, root.to_def_id());
+            emit(
+                cx,
+                root,
+                root_span,
+                format!("`{name}` names a further version constant with no `wire(...)` claim"),
+                vec![
+                    "an `also = PATH` is a further version constant of a group, which a \
+                     `version` names"
+                        .to_owned(),
+                ],
+                vec!["write both in one claim: `wire(version = PATH, also = PATH)`".to_owned()],
+            );
             continue;
         };
-        let written = tcx
-            .sess
-            .source_map()
-            .span_to_snippet(span)
-            .unwrap_or_else(|_| "the version".to_owned());
-        let constant = match constant {
-            Some(constant) => constant,
-            None => {
+        let Some(constant) = read_constant(cx, root, version, "version") else {
+            continue;
+        };
+        for item in also {
+            let Some(further) = read_constant(cx, root, item, "also") else {
+                continue;
+            };
+            if further.constant == constant.constant {
+                let span = named(tcx, item).map_or(root_span, |(_, span)| span);
                 emit(
                     cx,
                     root,
                     span,
-                    format!("`{written}` is not a constant"),
+                    format!(
+                        "`{}` is the group's own version constant",
+                        snippet(tcx, span, "the constant")
+                    ),
                     vec![
-                        "a `wire(version = ...)` claim names the `const` whose value versions \
-                         the encoding"
+                        "an `also = PATH` names a further constant that versions the group \
+                         beside the one `version` names"
                             .to_owned(),
                     ],
-                    vec![
-                        "name a `const` item or an associated constant of an integer type"
-                            .to_owned(),
-                    ],
+                    vec!["remove this `also`".to_owned()],
                 );
                 continue;
             }
-        };
-        let ty = tcx.type_of(constant).instantiate_identity().skip_norm_wip();
-        if !matches!(ty.kind(), ty::Int(_) | ty::Uint(_)) {
-            emit(
-                cx,
-                root,
-                span,
-                format!("`{written}` is a constant of type `{ty}`, not an integer"),
-                vec![
-                    "a version is compared as a number, so `cargo warrant check` can tell a \
-                     bump from a change that kept it"
-                        .to_owned(),
-                ],
-                vec![format!(
-                    "give the encoding an integer version, e.g. `const {}: u32 = 1;`",
-                    tcx.item_name(constant)
-                )],
-            );
-            continue;
+            roots.also.push(WireRoot {
+                root: facts::hash(tcx, root.to_def_id()),
+                ..further
+            });
         }
-        let value = if tcx.generics_of(constant).count() != 0 {
-            None
-        } else {
-            match tcx.const_eval_poly(constant).ok() {
-                Some(mir::ConstValue::Scalar(mir::interpret::Scalar::Int(int))) => {
-                    Some(if ty.is_signed() {
-                        int.to_int(int.size()).to_string()
-                    } else {
-                        int.to_uint(int.size()).to_string()
-                    })
-                }
-                _ => None,
-            }
-        };
-        let Some(value) = value else {
-            emit(
-                cx,
-                root,
-                span,
-                format!("`{written}` has no one value here"),
-                vec![
-                    "a constant of a trait, or of a generic impl, depends on the type it is \
-                     read through"
-                        .to_owned(),
-                ],
-                vec![
-                    "name the constant itself: a `const` item, or one of an impl with no \
-                     generic parameters"
-                        .to_owned(),
-                ],
-            );
-            continue;
-        };
-        let crate_name = tcx.crate_name(constant.krate).to_string();
-        let path = if constant.is_local() {
-            snapshot::snapshot_path(tcx, constant)
-        } else {
-            let path = with_no_visible_paths!(snapshot::snapshot_path(tcx, constant));
-            path.strip_prefix(&format!("{crate_name}::"))
-                .map(str::to_owned)
-                .unwrap_or(path)
-        };
-        roots.push(WireRoot {
+        roots.wire.push(WireRoot {
             root: facts::hash(tcx, root.to_def_id()),
-            constant: facts::hash(tcx, constant),
-            crate_name,
-            path,
-            value,
+            ..constant
         });
     }
     roots
 }
 
-/// What the `__WARRANT_WIRE` item `inserted` names, and where the claim
+/// The source text at `span`, or `otherwise`.
+fn snippet(tcx: TyCtxt<'_>, span: Span, otherwise: &str) -> String {
+    tcx.sess
+        .source_map()
+        .span_to_snippet(span)
+        .unwrap_or_else(|_| otherwise.to_owned())
+}
+
+/// The constant the inserted item `inserted` of `root` names, as a record
+/// whose `root` is left for the caller, with its crate, path and value;
+/// `None`, having reported `warrant_wire`, if it is not an integer
+/// constant with one value. `key` is the claim's key the item is for,
+/// `version` or `also`.
+fn read_constant(
+    cx: &LateContext<'_>,
+    root: LocalDefId,
+    inserted: LocalDefId,
+    key: &str,
+) -> Option<WireRoot> {
+    let tcx = cx.tcx;
+    let (constant, span) = named(tcx, inserted)?;
+    let written = snippet(tcx, span, "the version");
+    let constant = match constant {
+        Some(constant) => constant,
+        None => {
+            emit(
+                cx,
+                root,
+                span,
+                format!("`{written}` is not a constant"),
+                vec![format!(
+                    "a `wire({key} = ...)` claim names the `const` whose value versions the \
+                     encoding"
+                )],
+                vec!["name a `const` item or an associated constant of an integer type".to_owned()],
+            );
+            return None;
+        }
+    };
+    let ty = tcx.type_of(constant).instantiate_identity().skip_norm_wip();
+    if !matches!(ty.kind(), ty::Int(_) | ty::Uint(_)) {
+        emit(
+            cx,
+            root,
+            span,
+            format!("`{written}` is a constant of type `{ty}`, not an integer"),
+            vec![
+                "a version is compared as a number, so `cargo warrant check` can tell a bump \
+                 from a change that kept it"
+                    .to_owned(),
+            ],
+            vec![format!(
+                "give the encoding an integer version, e.g. `const {}: u32 = 1;`",
+                tcx.item_name(constant)
+            )],
+        );
+        return None;
+    }
+    let value = if tcx.generics_of(constant).count() != 0 {
+        None
+    } else {
+        match tcx.const_eval_poly(constant).ok() {
+            Some(mir::ConstValue::Scalar(mir::interpret::Scalar::Int(int))) => {
+                Some(if ty.is_signed() {
+                    int.to_int(int.size()).to_string()
+                } else {
+                    int.to_uint(int.size()).to_string()
+                })
+            }
+            _ => None,
+        }
+    };
+    let Some(value) = value else {
+        emit(
+            cx,
+            root,
+            span,
+            format!("`{written}` has no one value here"),
+            vec![
+                "a constant of a trait, or of a generic impl, depends on the type it is read \
+                 through"
+                    .to_owned(),
+            ],
+            vec![
+                "name the constant itself: a `const` item, or one of an impl with no generic \
+                 parameters"
+                    .to_owned(),
+            ],
+        );
+        return None;
+    };
+    let crate_name = tcx.crate_name(constant.krate).to_string();
+    let path = if constant.is_local() {
+        snapshot::snapshot_path(tcx, constant)
+    } else {
+        let path = with_no_visible_paths!(snapshot::snapshot_path(tcx, constant));
+        path.strip_prefix(&format!("{crate_name}::"))
+            .map(str::to_owned)
+            .unwrap_or(path)
+    };
+    Some(WireRoot {
+        root: facts::hash(tcx, root.to_def_id()),
+        constant: facts::hash(tcx, constant),
+        crate_name,
+        path,
+        value,
+    })
+}
+
+/// What the `__WARRANT_WIRE` (or `__WARRANT_WIRE_ALSO`) item `inserted` names, and where the claim
 /// writes it: `Some` constant, or `None` for anything else. `None` overall
 /// if its body is not the attribute's.
 fn named(tcx: TyCtxt<'_>, inserted: LocalDefId) -> Option<(Option<DefId>, Span)> {

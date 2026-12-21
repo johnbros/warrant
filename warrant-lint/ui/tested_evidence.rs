@@ -5,7 +5,9 @@
 // that call them, function items passed as they are, a method call
 // resolved to the impl's method, local helpers with no claims (followed as
 // #66 follows them), and a check in a helper the test calls, inside a
-// closure as a property-testing tool runs it.
+// closure as a property-testing tool runs it. And a decoder generic over
+// its input through an argument-position `impl Trait`, named by a plain
+// path (#107), reached through a closure that calls it.
 
 #![warn(warrant_tested)]
 
@@ -42,6 +44,21 @@ pub fn decode_frame(bytes: &[u8]) -> Option<Frame> {
 #[warrant(roundtrip(<Frame as Decode>::decode))]
 pub fn write_frame(frame: &Frame) -> Vec<u8> {
     encode_frame(frame)
+}
+
+#[warrant(roundtrip(read_payload))]
+pub fn write_payload(payload: &Vec<u8>) -> Vec<u8> {
+    let mut out = vec![payload.len() as u8];
+    out.extend_from_slice(payload);
+    out
+}
+
+pub fn read_payload(r: &mut impl std::io::Read) -> std::io::Result<Vec<u8>> {
+    let mut len = [0u8; 1];
+    r.read_exact(&mut len)?;
+    let mut payload = vec![0u8; usize::from(len[0])];
+    r.read_exact(&mut payload)?;
+    Ok(payload)
 }
 
 // A helper with no claims: followed into.
@@ -103,6 +120,11 @@ mod tests {
     #[test]
     fn helpers() {
         check_all(&[0, 1, 255]);
+    }
+
+    #[test]
+    fn streams() {
+        roundtrip(&vec![1, 2], write_payload, |b| read_payload(&mut &b[..])).unwrap();
     }
 }
 

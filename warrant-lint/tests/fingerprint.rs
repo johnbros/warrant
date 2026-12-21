@@ -362,8 +362,10 @@ fn fingerprints_follow_f1() {
 }
 
 /// A crate for [`helpers_and_collections`]: a private generic helper,
-/// called with `u8` only (#108), and a function writing a map in its key
-/// order, which a type of the crate's `Ord` decides (#109).
+/// called with `u8` only (#108), and functions writing a map in its key
+/// order, which a type of the crate's `Ord` decides (#109), handed the map
+/// or one of its iterators or ranges, and one handed a hash set's iterator,
+/// whose order its element type's `Hash` decides.
 const GENERIC: &str = r#"//! Generic helpers and ordered collections in the crate scope.
 use std::collections::BTreeMap;
 
@@ -405,17 +407,38 @@ pub fn keys(map: &BTreeMap<Key, u8>) -> Vec<u8> {
 pub fn borrowed<'a>(map: &BTreeMap<&'a Key, u8>) -> usize {
     map.len()
 }
+
+pub fn walk(keys: std::collections::btree_map::Keys<'_, Key, u8>) -> Vec<u8> {
+    keys.map(|key| key.0).collect()
+}
+
+pub fn ranged(range: std::collections::btree_set::Range<'_, Key>) -> Vec<u8> {
+    range.map(|key| key.1).collect()
+}
+
+#[derive(PartialEq, Eq)]
+pub struct Tag(pub u8);
+
+impl std::hash::Hash for Tag {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state)
+    }
+}
+
+pub fn hashed(tags: std::collections::hash_set::Iter<'_, Tag>) -> Vec<u8> {
+    tags.map(|tag| tag.0).collect()
+}
 "#;
 
 /// The steps of [`helpers_and_collections`], each an edit of the text the
 /// one before left: its name, its `(from, to)` replacements, and what it
-/// does to the fingerprints of `same`, `check`, `keys` and `borrowed`
-/// against the step before.
-const STEPS: &[(&str, &[(&str, &str)], [Fp; 4])] = &[
+/// does to the fingerprints of `same`, `check`, `keys`, `borrowed`, `walk`,
+/// `ranged` and `hashed` against the step before.
+const STEPS: &[(&str, &[(&str, &str)], [Fp; 7])] = &[
     (
         "an impl of the helper's bound that no use of it runs, changed",
         &[("self.0 == other.0", "other.0 == self.0")],
-        [Same, Same, Same, Same],
+        [Same, Same, Same, Same, Same, Same, Same],
     ),
     (
         "a use with a type of the crate added",
@@ -423,12 +446,12 @@ const STEPS: &[(&str, &[(&str, &str)], [Fp; 4])] = &[
             "pub fn keys",
             "pub fn check_b(x: B) -> bool {\n    same(x, B(1))\n}\n\npub fn keys",
         )],
-        [Moves, Moves, Same, Same],
+        [Moves, Moves, Same, Same, Same, Same, Same],
     ),
     (
         "that type's impl changed, which the new use runs",
         &[("other.0 == self.0", "self.0 == other.0")],
-        [Moves, Moves, Same, Same],
+        [Moves, Moves, Same, Same, Same, Same, Same],
     ),
     (
         "a generic caller added: the end at the bound is open again",
@@ -436,7 +459,7 @@ const STEPS: &[(&str, &[(&str, &str)], [Fp; 4])] = &[
             "pub fn keys",
             "pub fn check_t<T: PartialEq>(a: T, b: T) -> bool {\n    same(a, b)\n}\n\npub fn keys",
         )],
-        [Moves, Moves, Same, Same],
+        [Moves, Moves, Same, Same, Same, Same, Same],
     ),
     (
         "the key type's order changed, which no call of `keys` names",
@@ -444,7 +467,15 @@ const STEPS: &[(&str, &[(&str, &str)], [Fp; 4])] = &[
             "(self.1, self.0).cmp(&(other.1, other.0))",
             "(self.0, self.1).cmp(&(other.0, other.1))",
         )],
-        [Same, Same, Moves, Moves],
+        [Same, Same, Moves, Moves, Moves, Moves, Same],
+    ),
+    (
+        "the hash set's element type's `Hash` changed",
+        &[(
+            "        self.0.hash(state)",
+            "        (self.0, 1u8).hash(state)",
+        )],
+        [Same, Same, Same, Same, Same, Same, Moves],
     ),
 ];
 
@@ -452,7 +483,9 @@ const STEPS: &[(&str, &[(&str, &str)], [Fp; 4])] = &[
 /// its bound with the types it is called with (#108), so an impl no use
 /// runs is no member, and one a use runs is; and a function naming a
 /// `BTreeMap` reaches its key type's `Ord` (#109), a reference to it with
-/// a lifetime of the signature's included.
+/// a lifetime of the signature's included, as one naming its `Keys` or a
+/// `BTreeSet`'s `Range` does, and one naming a `HashSet`'s `Iter` its
+/// element type's `Hash`.
 #[test]
 fn helpers_and_collections() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("generic");
@@ -477,7 +510,9 @@ fn helpers_and_collections() {
     let mut dump = facts(&dir);
     assert!(!dump.contains(open), "{dump}");
     let mut text = GENERIC.to_owned();
-    let functions = ["same", "check", "keys", "borrowed"];
+    let functions = [
+        "same", "check", "keys", "borrowed", "walk", "ranged", "hashed",
+    ];
     let mut wrong = Vec::new();
     for (name, edits, expected) in STEPS {
         for (from, to) in *edits {

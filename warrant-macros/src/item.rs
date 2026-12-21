@@ -21,8 +21,59 @@ pub(crate) const WIRE_ITEM: &str = "__WARRANT_WIRE";
 pub(crate) const ROUNDTRIP_ITEM: &str = "__WARRANT_ROUNDTRIP";
 pub(crate) const CANONICAL_ITEM: &str = "__WARRANT_CANONICAL";
 
+/// The name of the item each `also = PATH` of a `wire(...)` claim puts
+/// into the body (#106), as [`WIRE_ITEM`] is put, naming a further version
+/// constant of the group.
+pub(crate) const ALSO_ITEM: &str = "__WARRANT_WIRE_ALSO";
+
 /// Every name of an item an attribute inserts.
-const INSERTED: [&str; 3] = [WIRE_ITEM, ROUNDTRIP_ITEM, CANONICAL_ITEM];
+const INSERTED: [&str; 4] = [WIRE_ITEM, ALSO_ITEM, ROUNDTRIP_ITEM, CANONICAL_ITEM];
+
+/// The body of an inserted item that names `path` as a value, `let _ =
+/// PATH;`: rustc resolves and type-checks it.
+pub(crate) fn by_value(path: TokenStream) -> TokenStream {
+    quote::quote!(let _ = #path;)
+}
+
+/// The body of an inserted item that names a codec claim's decoder
+/// (M4b). A plain path through modules to a function (no qualified `Self`,
+/// no generic arguments, every segment starting with a lowercase letter or
+/// `_`, none a primitive type's name) is named by a `use` item, which
+/// rustc resolves by name before types are checked (#107), so a decoder
+/// whose type arguments can't be inferred from the path alone (an
+/// argument-position `impl Trait`, `fn read_frame(r: &mut impl Read)`)
+/// works with no turbofish: `#[allow(unused_imports)] use PATH as _;`.
+/// Any other path (`Frame::decode`, `<Frame as Decode>::decode`,
+/// `decode_log::<Entry>`) can't be imported, and is named as a value
+/// ([`by_value`]). The segments' case is the naming convention rustc's own
+/// lints hold modules and functions to, and types (`Frame`) to the other.
+pub(crate) fn decoder(path: &syn::TypePath) -> TokenStream {
+    const PRIMITIVES: [&str; 17] = [
+        "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32",
+        "i64", "i128", "isize", "f32", "f64",
+    ];
+    let plain = path.qself.is_none()
+        && path.path.segments.iter().all(|segment| {
+            let name = segment.ident.to_string();
+            let name = name.strip_prefix("r#").unwrap_or(&name);
+            segment.arguments.is_none()
+                && name.starts_with(|c: char| c.is_lowercase() || c == '_')
+                && !PRIMITIVES.contains(&name)
+        });
+    if plain {
+        // Spanned at the path, so an unresolved import points at it.
+        let span = quote::quote!(#path)
+            .into_iter()
+            .next()
+            .map_or_else(Span::call_site, |token| token.span());
+        quote::quote_spanned! {span=>
+            #[allow(unused_imports)]
+            use #path as _;
+        }
+    } else {
+        by_value(quote::quote!(#path))
+    }
+}
 
 /// Checks that the item is a function or method and carries no other claim,
 /// and, for a claim that inserts an item (`inserts`: `wire`, `roundtrip`,
@@ -166,12 +217,13 @@ fn has_body(rest: &[TokenTree]) -> syn::Result<()> {
 }
 
 /// The function's tokens, `rest` (after its outer attributes), with, for
-/// each `(name, PATH)` of `items`, `const _: () = { const <name>: () = {
-/// let _ = PATH; }; <name> };` put first in its body, after the body's
-/// inner attributes (M4a, M4b). `rustc` then resolves and type-checks each
-/// path, so a typo is a compile error, and `warrant-lint` reads the path's
-/// resolution from the item. The caller has checked that the tokens end
-/// with a body ([`has_body`]).
+/// each `(name, BODY)` of `items`, `const _: () = { const <name>: () = {
+/// BODY }; <name> };` put first in its body, after the body's inner
+/// attributes (M4a, M4b). `BODY` names a path, `let _ = PATH;`
+/// ([`by_value`]) or a `use` item ([`decoder`]): `rustc` then resolves
+/// each path, so a typo is a compile error, and `warrant-lint` reads the
+/// path's resolution from the item. The caller has checked that the
+/// tokens end with a body ([`has_body`]).
 pub(crate) fn insert(rest: TokenStream, items: &[(&str, TokenStream)]) -> TokenStream {
     let mut tokens = flatten(rest);
     let Some(TokenTree::Group(body)) = tokens.pop() else {
@@ -199,12 +251,12 @@ pub(crate) fn insert(rest: TokenStream, items: &[(&str, TokenStream)]) -> TokenS
     // would be `dead_code` otherwise.
     let inserted: TokenStream = items
         .iter()
-        .map(|(name, path)| {
+        .map(|(name, body)| {
             let name = proc_macro2::Ident::new(name, Span::call_site());
             quote::quote! {
                 const _: () = {
                     const #name: () = {
-                        let _ = #path;
+                        #body
                     };
                     #name
                 };
@@ -346,7 +398,7 @@ mod tests {
                     1
                 }
             ),
-            &[(WIRE_ITEM, quote!(#path))],
+            &[(WIRE_ITEM, by_value(quote!(#path)))],
         )
         .to_string();
         assert_eq!(
@@ -370,7 +422,7 @@ mod tests {
             quote!(
                 fn f() {}
             ),
-            &[(WIRE_ITEM, quote!(#path))],
+            &[(WIRE_ITEM, by_value(quote!(#path)))],
         );
         assert!(check(claimed.clone(), false).is_err());
         assert!(check(claimed, true).is_err());
@@ -384,8 +436,8 @@ mod tests {
                 fn f() {}
             ),
             &[
-                (ROUNDTRIP_ITEM, quote!(#decoder)),
-                (CANONICAL_ITEM, quote!(#decoder)),
+                (ROUNDTRIP_ITEM, by_value(quote!(#decoder))),
+                (CANONICAL_ITEM, by_value(quote!(#decoder))),
             ],
         );
         assert_eq!(
@@ -414,7 +466,7 @@ mod tests {
                 quote!(
                     fn f() {}
                 ),
-                &[(name, quote!(#decoder))],
+                &[(name, by_value(quote!(#decoder)))],
             );
             assert!(check(claimed, false).is_err(), "{name}");
         }
@@ -511,6 +563,45 @@ mod tests {
         ] {
             let text = item.to_string();
             assert!(!accepts(item), "{text}");
+        }
+    }
+
+    #[test]
+    fn decoders_by_name_or_by_value() {
+        let body = |path: syn::TypePath| decoder(&path).to_string();
+        let by_name = |path: &str| {
+            format!(
+                "# [allow (unused_imports)] use {path} as _ ;",
+                path = path.replace("::", " :: ")
+            )
+        };
+        // Plain paths to functions: imported, so no type is inferred
+        // (#107).
+        for path in [
+            "read_frame",
+            "crate::wire::read_frame",
+            "self::decode",
+            "super::_decode",
+            "::codec::decode",
+        ] {
+            let parsed: syn::TypePath = syn::parse_str(path).unwrap();
+            assert_eq!(
+                body(parsed).replace("  ", " "),
+                by_name(path).replace(":: ::", "::").replace("  ", " "),
+                "{path}"
+            );
+        }
+        // Through a type, qualified, or with generic arguments: a value.
+        for path in [
+            "Frame::decode",
+            "wire::Frame::decode",
+            "<Frame as Decode>::decode",
+            "decode_log::<Entry>",
+            "u32::from_le_bytes",
+            "Self::decode",
+        ] {
+            let parsed: syn::TypePath = syn::parse_str(path).unwrap();
+            assert!(body(parsed).starts_with("let _ ="), "{path}");
         }
     }
 

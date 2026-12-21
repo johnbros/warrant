@@ -761,7 +761,10 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             facts::write_tested(cx, tested);
             return;
         }
-        let wire_roots = wire::roots(cx);
+        let wire::Roots {
+            wire: wire_roots,
+            also: wire_also,
+        } = wire::roots(cx);
         let codec_claims: Vec<warrant_core::facts::CodecClaim> = codec::claims(cx, true)
             .iter()
             .map(|claim| codec::record(cx.tcx, claim))
@@ -862,7 +865,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             &vouched,
             &follows,
             fingerprints,
-            wire_roots,
+            (wire_roots, wire_also),
             codec_claims,
             self.reach.given(cx.tcx),
             self.workspace(),

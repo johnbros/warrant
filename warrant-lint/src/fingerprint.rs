@@ -156,19 +156,103 @@ struct Deferred {
 }
 
 /// std's collections whose behaviour comes from impls of one of their type
-/// arguments (#109), by diagnostic item: which argument, and the traits
-/// whose impls for it decide what the collection does. Iterating a
+/// arguments (#109), by diagnostic item: which type argument, and the
+/// traits whose impls for it decide what the collection does. Iterating a
 /// `BTreeMap` calls no `Ord`, but the order it yields is its key type's
 /// `Ord`, fixed by whoever inserted; so a function naming one of these
 /// types, in its signature or its body, reaches the impls of these traits
 /// for a type of the workspace in that argument, and a generic parameter
-/// there is an open end at each trait. Data, extended as needed.
-const ELEMENT_IMPLS: &[(&str, usize, &[&str])] = &[
-    ("BTreeMap", 0, &["Ord", "PartialOrd", "PartialEq", "Eq"]),
-    ("BTreeSet", 0, &["Ord", "PartialOrd", "PartialEq", "Eq"]),
-    ("BinaryHeap", 0, &["Ord", "PartialOrd", "PartialEq", "Eq"]),
-    ("HashMap", 0, &["Hash", "PartialEq", "Eq"]),
-    ("HashSet", 0, &["Hash", "PartialEq", "Eq"]),
+/// there is an open end at each trait. The last column names the types of
+/// the collection's module that yield or hold its elements in the order it
+/// keeps (its iterators, ranges, set operations, entries), whose same type
+/// argument decides the same way: a function handed `btree_map::Keys<'_,
+/// Key, V>` reads keys in `Key`'s order as one handed the map does. Data,
+/// extended as needed.
+const ELEMENT_IMPLS: &[(&str, usize, &[&str], &[&str])] = &[
+    (
+        "BTreeMap",
+        0,
+        &["Ord", "PartialOrd", "PartialEq", "Eq"],
+        &[
+            "Entry",
+            "ExtractIf",
+            "IntoIter",
+            "IntoKeys",
+            "IntoValues",
+            "Iter",
+            "IterMut",
+            "Keys",
+            "OccupiedEntry",
+            "Range",
+            "RangeMut",
+            "VacantEntry",
+            "Values",
+            "ValuesMut",
+        ],
+    ),
+    (
+        "BTreeSet",
+        0,
+        &["Ord", "PartialOrd", "PartialEq", "Eq"],
+        &[
+            "Difference",
+            "ExtractIf",
+            "Intersection",
+            "IntoIter",
+            "Iter",
+            "Range",
+            "SymmetricDifference",
+            "Union",
+        ],
+    ),
+    (
+        "BinaryHeap",
+        0,
+        &["Ord", "PartialOrd", "PartialEq", "Eq"],
+        &[
+            "Drain",
+            "DrainSorted",
+            "IntoIter",
+            "IntoIterSorted",
+            "Iter",
+            "PeekMut",
+        ],
+    ),
+    (
+        "HashMap",
+        0,
+        &["Hash", "PartialEq", "Eq"],
+        &[
+            "Drain",
+            "Entry",
+            "ExtractIf",
+            "IntoIter",
+            "IntoKeys",
+            "IntoValues",
+            "Iter",
+            "IterMut",
+            "Keys",
+            "OccupiedEntry",
+            "VacantEntry",
+            "Values",
+            "ValuesMut",
+        ],
+    ),
+    (
+        "HashSet",
+        0,
+        &["Hash", "PartialEq", "Eq"],
+        &[
+            "Difference",
+            "Drain",
+            "ExtractIf",
+            "Intersection",
+            "IntoIter",
+            "Iter",
+            "SymmetricDifference",
+            "Union",
+        ],
+    ),
 ];
 
 /// Whether `def_id` is a function whose open ends at its generic parameters
@@ -303,21 +387,30 @@ fn involves_params<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>, caller:
         }
 }
 
-/// [`ELEMENT_IMPLS`], resolved: each collection type, the index of the
-/// argument that decides, and the traits. A name std does not have here
-/// is left out.
+/// [`ELEMENT_IMPLS`], resolved: each collection type, and each public type
+/// of its module the table names, with the index of the type argument
+/// that decides, and the traits. A name std does not have here is left
+/// out.
 fn element_impls(tcx: TyCtxt<'_>) -> Vec<(DefId, usize, Vec<DefId>)> {
     let item = |name: &str| tcx.get_diagnostic_item(rustc_span::Symbol::intern(name));
-    ELEMENT_IMPLS
-        .iter()
-        .filter_map(|(collection, index, traits)| {
-            Some((
-                item(collection)?,
-                *index,
-                traits.iter().filter_map(|name| item(name)).collect(),
-            ))
-        })
-        .collect()
+    let mut rows = Vec::new();
+    for (collection, index, traits, related) in ELEMENT_IMPLS {
+        let Some(collection) = item(collection) else {
+            continue;
+        };
+        let traits: Vec<DefId> = traits.iter().filter_map(|name| item(name)).collect();
+        rows.push((collection, *index, traits.clone()));
+        let module = tcx.parent(collection);
+        for child in tcx.module_children(module) {
+            if !child.vis.is_public() || !related.contains(&child.ident.as_str()) {
+                continue;
+            }
+            if let Res::Def(DefKind::Struct | DefKind::Enum, def_id) = child.res {
+                rows.push((def_id, *index, traits.clone()));
+            }
+        }
+    }
+    rows
 }
 
 /// How [`Reach::select`] treats what it can't select an impl for.
@@ -1617,7 +1710,7 @@ pub fn records<'tcx>(
                     if adt.did() != *collection {
                         continue;
                     }
-                    let Some(key) = args.get(*index).and_then(|arg| arg.as_type()) else {
+                    let Some(key) = args.types().nth(*index) else {
                         continue;
                     };
                     // Regions don't decide which impl runs; one bound by a

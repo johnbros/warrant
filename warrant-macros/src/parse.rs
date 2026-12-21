@@ -6,15 +6,18 @@ use syn::parse::Parser;
 use warrant_core::{ClaimError, Claims, ClaimsBuilder, Property};
 
 /// What the attribute's arguments say: the effects-level claims, if any
-/// are given, the version constant of a `wire(version = PATH)` claim
-/// (M4a), if one is, and the decoders of `roundtrip(PATH)` and
-/// `canonical(PATH)` claims (M4b).
+/// are given, the version constants of a `wire(version = PATH, also =
+/// PATH, ...)` claim (M4a, #106), if one is, and the decoders of
+/// `roundtrip(PATH)` and `canonical(PATH)` claims (M4b).
 pub(crate) struct Parsed {
     /// The claims the marker records; `None` when the attribute has only
     /// wire or codec claims, which write no marker.
     pub(crate) claims: Option<Claims>,
     /// The path `wire(version = ...)` names.
     pub(crate) wire: Option<syn::Path>,
+    /// The paths each `also = ...` of the `wire(...)` claim names, in
+    /// order (#106): further version constants of the group.
+    pub(crate) also: Vec<syn::Path>,
     /// The decoder `roundtrip(...)` names: a path, which may be qualified
     /// (`<Frame as Decode>::decode`).
     pub(crate) roundtrip: Option<syn::TypePath>,
@@ -49,6 +52,7 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Parsed> {
     let mut pure = None;
     let mut deterministic = None;
     let mut wire: Option<syn::Path> = None;
+    let mut also: Vec<syn::Path> = Vec::new();
     let mut roundtrip: Option<syn::TypePath> = None;
     let mut canonical: Option<syn::TypePath> = None;
     let mut effects_level = false;
@@ -79,10 +83,26 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Parsed> {
             }
             let mut version: Option<syn::Path> = None;
             meta.parse_nested_meta(|inner| {
+                if inner.path.is_ident("also") {
+                    let path: syn::Path = inner.value()?.parse()?;
+                    let written = quote::quote!(#path).to_string();
+                    if also
+                        .iter()
+                        .any(|known| quote::quote!(#known).to_string() == written)
+                    {
+                        return Err(inner.error(format!(
+                            "`also = {}` is given more than once",
+                            written.replace(" :: ", "::")
+                        )));
+                    }
+                    also.push(path);
+                    return Ok(());
+                }
                 if !inner.path.is_ident("version") {
-                    return Err(
-                        inner.error("`wire(...)` takes one key, `version`: `wire(version = PATH)`")
-                    );
+                    return Err(inner.error(
+                        "`wire(...)` takes the keys `version` and `also`: `wire(version = PATH)`, \
+                         or `wire(version = PATH, also = PATH)` for a further version constant",
+                    ));
                 }
                 if version.is_some() {
                     return Err(inner.error("`version` is given more than once"));
@@ -90,9 +110,21 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Parsed> {
                 version = Some(inner.value()?.parse()?);
                 Ok(())
             })?;
-            wire = Some(version.ok_or_else(|| {
+            let version = version.ok_or_else(|| {
                 meta.error("`wire(...)` needs the version constant: `wire(version = PATH)`")
-            })?);
+            })?;
+            let written = quote::quote!(#version).to_string();
+            if also
+                .iter()
+                .any(|known| quote::quote!(#known).to_string() == written)
+            {
+                return Err(meta.error(format!(
+                    "`also = {}` names the version constant itself, which versions the group \
+                     already",
+                    written.replace(" :: ", "::")
+                )));
+            }
+            wire = Some(version);
             return Ok(());
         }
         if name == "roundtrip" || name == "canonical" {
@@ -177,6 +209,7 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Parsed> {
         return Ok(Parsed {
             claims: None,
             wire,
+            also,
             roundtrip,
             canonical,
         });
@@ -194,6 +227,7 @@ pub(crate) fn claims(args: TokenStream) -> syn::Result<Parsed> {
     Ok(Parsed {
         claims: Some(claims),
         wire,
+        also,
         roundtrip,
         canonical,
     })
@@ -254,6 +288,15 @@ mod tests {
                 "V".to_owned()
             )
         );
+        // `also`, in any order, repeated.
+        let parsed = claims(quote!(wire(also = R, version = V, also = m::S))).expect("parses");
+        let also: Vec<String> = parsed
+            .also
+            .iter()
+            .map(|path| quote!(#path).to_string())
+            .collect();
+        assert_eq!(also, ["R", "m :: S"]);
+        assert!(parsed.inserts());
         assert_eq!(
             wire(quote!(wire(version = V), effects(fs))),
             (
@@ -328,7 +371,21 @@ mod tests {
         assert!(error(quote!(wire, pure)).contains("`wire(version = PATH)`"));
         let message = error(quote!(wire()));
         assert!(message.contains("needs the version constant"), "{message}");
-        assert!(error(quote!(wire(versoin = A))).contains("takes one key, `version`"));
+        assert!(error(quote!(wire(versoin = A))).contains("takes the keys `version` and `also`"));
+        let message = error(quote!(wire(also = B)));
+        assert!(message.contains("needs the version constant"), "{message}");
+        let message = error(quote!(wire(version = A, also = B, also = B)));
+        assert!(
+            message.contains("`also = B` is given more than once"),
+            "{message}"
+        );
+        let message = error(quote!(wire(version = m::A, also = m::A)));
+        assert!(
+            message.contains("names the version constant itself"),
+            "{message}"
+        );
+        assert!(error(quote!(wire(version = A, also))).contains("expected `=`"));
+        assert!(error(quote!(wire(version = A, also = 7))).contains("expected identifier"));
         assert!(error(quote!(wire(version = A, version = B))).contains("more than once"));
         assert!(error(quote!(wire(version = 7))).contains("expected identifier"));
         // The effects-level rules still apply beside it.

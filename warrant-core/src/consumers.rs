@@ -268,6 +268,15 @@ impl Graph {
                 root.value
             ));
         }
+        for also in &unit.also {
+            lines.push(format!(
+                "also {} -> {}::{} = {}",
+                name(&also.root),
+                also.crate_name,
+                also.path,
+                also.value
+            ));
+        }
         for claim in &unit.codec {
             lines.push(format!(
                 "codec {} {} -> {}::{}",

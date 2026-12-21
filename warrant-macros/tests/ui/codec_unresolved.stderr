@@ -1,3 +1,9 @@
+error[E0432]: unresolved import `decode_fraem`
+ --> tests/ui/codec_unresolved.rs:8:21
+  |
+8 | #[warrant(roundtrip(decode_fraem))]
+  |                     ^^^^^^^^^^^^ no external crate `decode_fraem`
+
 error[E0401]: can't use `Self` from outer item
   --> tests/ui/codec_unresolved.rs:21:25
    |
@@ -22,20 +28,3 @@ help: try using a local `let` binding instead
 21 -     #[warrant(canonical(Self::decode))]
 21 +     let
    |
-
-error[E0425]: cannot find value `decode_fraem` in this scope
- --> tests/ui/codec_unresolved.rs:8:21
-  |
-8 | #[warrant(roundtrip(decode_fraem))]
-  |                     ^^^^^^^^^^^^ not found in this scope
-  |
-note: similarly named function `decode_frame` defined here
- --> tests/ui/codec_unresolved.rs:3:1
-  |
-3 | fn decode_frame(bytes: &[u8]) -> Option<u8> {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-help: a function with a similar name exists
-  |
-8 - #[warrant(roundtrip(decode_fraem))]
-8 + #[warrant(roundtrip(decode_frame))]
-  |

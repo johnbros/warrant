@@ -31,7 +31,9 @@ Don't start later milestones without being asked.
   `__WARRANT_WIRE` constant naming `PATH` at the top of the body, which the
   lint reads (`warrant-lint/src/wire.rs`). `roundtrip(PATH)` and
   `canonical(PATH)` (M4b) insert `__WARRANT_ROUNDTRIP` and
-  `__WARRANT_CANONICAL` the same way (`warrant-lint/src/codec.rs`).
+  `__WARRANT_CANONICAL` the same way (`warrant-lint/src/codec.rs`), with
+  a plain path as a `use PATH as _;` item inside (#107). Each `also = PATH`
+  of a `wire(...)` claim (#106) inserts `__WARRANT_WIRE_ALSO`.
 - `warrant-testing/`: the round-trip and canonical-form checks
   (`roundtrip`, `canonical`, `mutations`, M4b) whose calls in tests the
   lint links to codec claims. Stable, no dependencies, a member of the root
@@ -162,14 +164,19 @@ Don't start later milestones without being asked.
   and `codec`, with `adler2` from the registry and `vendor/le`, a path
   dependency outside the workspace) for the version-bump check (M4a),
   with codec claims on `encode_frame` and `encode_log` and their tests
-  (a unit test over a list, `codec/tests/frames.rs` with proptest, M4b).
-  `warrant-lint/tests/wire.rs` runs `cargo warrant wire` on it, which must
-  write `fixtures/wire/warrant/codec.lib.wire` byte for byte (on a
-  difference the new file is left in place: read the `git diff` and commit
-  it), then `check`, `wire`, `wire --keep`, `diff` and `risk` on a temporary
-  copy in a git repository, and, in `evidence_on_a_copy`, the evidence
-  lines as tests stop covering a claim, a test target breaks and the
-  claims are removed.
+  (a unit test over a list, `codec/tests/frames.rs` with proptest, M4b),
+  a document format under two constants (`wire(version = DOC_FORMAT, also
+  = DOC_RULES)`, its decoder generic through `impl Read`) and `relay`'s
+  bundle, an envelope naming `codec::DOC_FORMAT` with `also`, whose group
+  is in `warrant/relay.lib.wire` (#106, #107).
+  `warrant-lint/tests/wire.rs` runs `cargo warrant wire` on a copy of it,
+  which must write the fixture's `warrant/` files byte for byte (on a
+  difference the new files are copied into the fixture: read the `git
+  diff` and commit them), then `check`, `wire`, `wire --keep`, `diff` and
+  `risk` on a temporary copy in a git repository; in `evidence_on_a_copy`,
+  the evidence lines as tests stop covering a claim, a test target breaks
+  and the claims are removed; and in `also_on_a_copy`, the `also`
+  constants raised, lowered and removed, and an inner bump.
 - `fixtures/fx/`: a one-crate workspace of fixed-point kernels that Flux
   checks (`[package.metadata.flux] enabled = true`, `flux::` attributes
   behind `cfg(flux)`), with its claims snapshot and the proofs file

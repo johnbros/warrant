@@ -36,6 +36,18 @@
 //! --keep`), naming the fingerprint the version was first recorded with.
 //! Blocks are sorted by constant and separated by a blank line.
 //!
+//! A group may have further version constants (#106), each named by an
+//! `also = PATH` of a root's `wire(...)` claim, the union over its roots:
+//! a rules version written into the header beside the layout's, or the
+//! constant of another group whose bytes it embeds, which brings that
+//! group's own further constants with it. The title lists them, sorted,
+//! with their values: `version codec::FORMAT = 1 (also codec::RULES = 7,
+//! codec::STATE = 2), fp ...`. Like the group's own constant, they are
+//! left out of its fingerprint, and raising one of them is a bump. A file
+//! with such a title is format v2, so that a reader of v1 refuses it
+//! rather than misread it; a file with none is still written as v1, and
+//! both are read.
+//!
 //! From M4b, a file may end with *evidence lines*, one for each
 //! `roundtrip(PATH)` or `canonical(PATH)` claim on an encoder of the crate
 //! (the file is then the encoder crate's, whether or not it defines a
@@ -66,8 +78,13 @@ use crate::check::Diagnostic;
 use crate::facts::{CodecProperty, DefHash, Facts};
 use crate::fingerprint::{Digest, Joined, Kind, NO_CRATE, Origins, WideClosure};
 
-/// The version in a wire file's first line.
-pub const WIRE_VERSION: u32 = 1;
+/// The highest version in a wire file's first line this reader reads, and
+/// the one written when a block has further version constants (#106).
+pub const WIRE_VERSION: u32 = 2;
+
+/// The version written when no block has further version constants: the
+/// files M4a and M4b wrote, unchanged.
+pub const WIRE_VERSION_PLAIN: u32 = 1;
 
 /// What a wire file's name ends with, after `<crate>.<lib|bin>`.
 pub const WIRE_EXTENSION: &str = "wire";
@@ -90,6 +107,9 @@ pub struct Block {
     pub constant: String,
     /// Its value, in decimal.
     pub version: String,
+    /// The group's further version constants (#106), by crate and path,
+    /// each with its value; sorted by name.
+    pub also: Vec<(String, String)>,
     /// The group's fingerprint.
     pub fingerprint: Digest,
     /// The roots, by crate and path, sorted.
@@ -229,7 +249,8 @@ pub enum WireErrorKind {
     NotAHeader,
     /// The header names a version this reader does not read.
     Version(u32),
-    /// A line that is not `version <constant> = <value>, fp <hex>`.
+    /// A line that is not `version <constant> = <value>[ (also <constant>
+    /// = <value>, ...)], fp <hex>`.
     NotAVersion,
     /// A block whose second line is not its roots.
     NoRoots,
@@ -249,15 +270,18 @@ impl fmt::Display for WireErrorKind {
         match self {
             WireErrorKind::NotAHeader => write!(
                 f,
-                "not a wire file's header, which reads ``# warrant wire v{WIRE_VERSION}: crate \
-                 `name` (lib){HEADER_END}``"
+                "not a wire file's header, which reads ``# warrant wire v{WIRE_VERSION_PLAIN}: \
+                 crate `name` (lib){HEADER_END}``"
             ),
             WireErrorKind::Version(version) => write!(
                 f,
-                "the wire file is format v{version}, and this reader reads v{WIRE_VERSION}"
+                "the wire file is format v{version}, and this reader reads v{WIRE_VERSION_PLAIN} \
+                 to v{WIRE_VERSION}"
             ),
             WireErrorKind::NotAVersion => f.write_str(
-                "a block starts with `version <constant> = <value>, fp <16 hex digits>`",
+                "a block starts with `version <constant> = <value>, fp <16 hex digits>`, its \
+                 further version constants after the value, sorted: `<value> (also <constant> = \
+                 <value>, ...)`",
             ),
             WireErrorKind::NoRoots => f.write_str("a block's second line is `  roots: ...`"),
             WireErrorKind::NotALine => f.write_str(
@@ -339,12 +363,18 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
     }
 }
 
+/// What a block's title holds: the constant, its value, the further
+/// constants with theirs, and the fingerprint.
+type Title = (String, String, Vec<(String, String)>, Digest);
+
 impl Block {
     /// The block for a group's closure: `constant` with `version`, its
-    /// `roots`' names, and what `closure` is computed from.
+    /// further version constants `also` (#106), its `roots`' names, and
+    /// what `closure` is computed from.
     pub fn of(
         constant: String,
         version: String,
+        also: BTreeMap<String, String>,
         roots: BTreeSet<String>,
         closure: &WideClosure,
     ) -> Block {
@@ -398,6 +428,7 @@ impl Block {
         Block {
             constant,
             version,
+            also: also.into_iter().collect(),
             fingerprint: closure.fingerprint,
             roots: roots.into_iter().collect(),
             members,
@@ -408,12 +439,71 @@ impl Block {
         }
     }
 
-    /// The block's first line: `version <constant> = <value>, fp <hex>`.
+    /// The block's version and its further version constants (#106):
+    /// `1`, or `1 (also codec::RULES = 7, codec::STATE = 2)`.
+    pub fn version_text(&self) -> String {
+        if self.also.is_empty() {
+            return self.version.clone();
+        }
+        let also: Vec<String> = self
+            .also
+            .iter()
+            .map(|(name, value)| format!("{name} = {value}"))
+            .collect();
+        format!("{} (also {})", self.version, also.join(", "))
+    }
+
+    /// The block's first line: `version <constant> = <value>, fp <hex>`,
+    /// with the further version constants after the value.
     pub fn title(&self) -> String {
         format!(
             "version {} = {}, fp {}",
-            self.constant, self.version, self.fingerprint
+            self.constant,
+            self.version_text(),
+            self.fingerprint
         )
+    }
+
+    /// Reads a line [`Block::title`] wrote: the constant, its value, the
+    /// further constants and the fingerprint. `None` if it is not one, or
+    /// its further constants are not sorted or repeat one.
+    fn parse_title(line: &str) -> Option<Title> {
+        let (constant, rest) = line.strip_prefix("version ")?.split_once(" = ")?;
+        let (version, fp) = rest.rsplit_once(", fp ")?;
+        let fingerprint = Digest::parse(fp)?;
+        let (version, also) = match version.split_once(" (also ") {
+            None => (version, Vec::new()),
+            Some((version, list)) => {
+                let mut rest = list.strip_suffix(')')?;
+                let mut also: Vec<(String, String)> = Vec::new();
+                loop {
+                    let (name, after) = rest.split_once(" = ")?;
+                    let (value, next) = match after.split_once(", ") {
+                        Some((value, next)) => (value, Some(next)),
+                        None => (after, None),
+                    };
+                    if name.is_empty() || !crate::facts::is_integer(value) {
+                        return None;
+                    }
+                    if also.last().is_some_and(|(last, _)| last.as_str() >= name) {
+                        return None;
+                    }
+                    also.push((name.to_owned(), value.to_owned()));
+                    match next {
+                        Some(next) => rest = next,
+                        None => break,
+                    }
+                }
+                (version, also)
+            }
+        };
+        if constant.is_empty()
+            || !crate::facts::is_integer(version)
+            || also.iter().any(|(name, _)| name == constant)
+        {
+            return None;
+        }
+        Some((constant.to_owned(), version.to_owned(), also, fingerprint))
     }
 
     /// The block's text, each line ending in a newline.
@@ -501,8 +591,13 @@ impl WireFile {
     /// between blocks, then the evidence lines (M4b), after a blank line if
     /// there are blocks. Ends with a newline.
     pub fn render(&self) -> String {
+        let version = if self.blocks.iter().any(|block| !block.also.is_empty()) {
+            WIRE_VERSION
+        } else {
+            WIRE_VERSION_PLAIN
+        };
         let mut text = format!(
-            "# warrant wire v{WIRE_VERSION}: crate `{}` ({}){HEADER_END}\n",
+            "# warrant wire v{version}: crate `{}` ({}){HEADER_END}\n",
             self.crate_name, self.kind
         );
         for (index, block) in self.blocks.iter().enumerate() {
@@ -536,7 +631,7 @@ impl WireFile {
             .and_then(|rest| rest.split_once(':'))
             .and_then(|(version, rest)| Some((version.parse::<u32>().ok()?, rest)))
             .ok_or_else(|| error(1, WireErrorKind::NotAHeader))?;
-        if version != WIRE_VERSION {
+        if !(WIRE_VERSION_PLAIN..=WIRE_VERSION).contains(&version) {
             return Err(error(1, WireErrorKind::Version(version)));
         }
         let (crate_name, kind) = rest
@@ -570,20 +665,10 @@ impl WireFile {
                 file.evidence.push(evidence);
                 continue;
             }
-            let (constant, rest) = line
-                .strip_prefix("version ")
-                .and_then(|rest| rest.split_once(" = "))
+            let (constant, version, also, fingerprint) = Block::parse_title(line)
                 .ok_or_else(|| error(number, WireErrorKind::NotAVersion))?;
-            let (version, fp) = rest
-                .split_once(", fp ")
-                .ok_or_else(|| error(number, WireErrorKind::NotAVersion))?;
-            let fingerprint =
-                Digest::parse(fp).ok_or_else(|| error(number, WireErrorKind::NotAVersion))?;
-            if constant.is_empty() || !crate::facts::is_integer(version) {
-                return Err(error(number, WireErrorKind::NotAVersion));
-            }
-            if !seen.insert(constant.to_owned()) {
-                return Err(error(number, WireErrorKind::Repeated(constant.to_owned())));
+            if !seen.insert(constant.clone()) {
+                return Err(error(number, WireErrorKind::Repeated(constant)));
             }
             let (number, roots) = lines
                 .next()
@@ -593,8 +678,9 @@ impl WireFile {
                 return Err(error(number, WireErrorKind::NoRoots));
             }
             let mut block = Block {
-                constant: constant.to_owned(),
-                version: version.to_owned(),
+                constant,
+                version,
+                also,
                 fingerprint,
                 roots: roots.split(", ").map(str::to_owned).collect(),
                 members: Vec::new(),
@@ -661,7 +747,12 @@ pub struct Group {
 
 /// The wire groups of a run's units, by constant: every root naming one
 /// constant, with the fingerprint over all of them in the workspace scope,
-/// `origins` saying what the crates of its ends are. Sorted by constant.
+/// `origins` saying what the crates of its ends are. Each group's further
+/// version constants (#106) are the union of those its roots name with
+/// `also`, with, for each that is another group's constant, that group's
+/// own, transitively: naming the format a group embeds brings every number
+/// that versions it. They are left out of the fingerprint, as the group's
+/// own constant is. Sorted by constant.
 pub fn groups(units: &[Facts], origins: &Origins) -> Vec<Group> {
     let joined = Joined::new(units);
     struct Found<'a> {
@@ -685,11 +776,65 @@ pub fn groups(units: &[Facts], origins: &Origins) -> Vec<Group> {
                 .insert(root.root);
         }
     }
-    let mut groups: Vec<Group> = found
-        .into_iter()
+    // Each constant named, by hash: its name as its own unit names it, if
+    // it is an item of one (another crate may print a path through a
+    // re-export), and its value.
+    let mut constants: BTreeMap<DefHash, (String, String)> = BTreeMap::new();
+    let records = units
+        .iter()
+        .flat_map(|unit| unit.wire.iter().chain(&unit.also));
+    for record in records {
+        constants.entry(record.constant).or_insert_with(|| {
+            let (krate, path) = joined
+                .item(record.constant)
+                .map(|(krate, item)| (krate, item.path.as_str()))
+                .unwrap_or((&record.crate_name, &record.path));
+            (name(krate, path), record.value.clone())
+        });
+    }
+    // The constants each root names with `also`.
+    let mut also_of_root: BTreeMap<DefHash, BTreeSet<DefHash>> = BTreeMap::new();
+    for unit in units {
+        for also in &unit.also {
+            also_of_root
+                .entry(also.root)
+                .or_default()
+                .insert(also.constant);
+        }
+    }
+    // Each group's own `also` constants, the union over its roots.
+    let direct: BTreeMap<DefHash, BTreeSet<DefHash>> = found
+        .iter()
         .map(|(hash, found)| {
+            let also: BTreeSet<DefHash> = found
+                .roots
+                .iter()
+                .filter_map(|root| also_of_root.get(root))
+                .flatten()
+                .copied()
+                .filter(|also| also != hash)
+                .collect();
+            (*hash, also)
+        })
+        .collect();
+    let mut groups: Vec<Group> = found
+        .iter()
+        .map(|(&hash, found)| {
+            // With the constants of each group named, transitively.
+            let mut also: BTreeSet<DefHash> = BTreeSet::new();
+            let mut work: Vec<DefHash> = direct[&hash].iter().copied().collect();
+            while let Some(next) = work.pop() {
+                if next == hash || !also.insert(next) {
+                    continue;
+                }
+                if let Some(more) = direct.get(&next) {
+                    work.extend(more.iter().copied());
+                }
+            }
+            let mut left_out = also.clone();
+            left_out.insert(hash);
             let roots: Vec<DefHash> = found.roots.iter().copied().collect();
-            let closure = joined.closure(&roots, &BTreeSet::from([hash]), origins);
+            let closure = joined.closure(&roots, &left_out, origins);
             let names: BTreeSet<String> = roots
                 .iter()
                 .filter_map(|root| joined.item(*root))
@@ -702,12 +847,14 @@ pub fn groups(units: &[Facts], origins: &Origins) -> Vec<Group> {
                 .map(|unit| (unit.kind != "lib", &unit.crate_name, &unit.kind))
                 .min()
                 .map(|(_, krate, kind)| WireFile::file_name(krate, kind));
-            // Named as its own unit names it, if it is an item of one:
-            // another crate may print a path through a re-export.
             let (crate_name, path) = joined
                 .item(hash)
                 .map(|(krate, item)| (krate, item.path.as_str()))
                 .unwrap_or((found.crate_name, found.path));
+            let also: BTreeMap<String, String> = also
+                .iter()
+                .filter_map(|also| constants.get(also).cloned())
+                .collect();
             Group {
                 hash,
                 crate_name: crate_name.to_owned(),
@@ -715,6 +862,7 @@ pub fn groups(units: &[Facts], origins: &Origins) -> Vec<Group> {
                 block: Block::of(
                     name(crate_name, path),
                     found.value.to_owned(),
+                    also,
                     names,
                     &closure,
                 ),
@@ -785,6 +933,215 @@ pub fn evidence(units: &[Facts], tests: &[Facts]) -> Evidences {
     found
 }
 
+/// How a group's versions moved from a block a file holds to the block of
+/// the code as it is (#106): its own constant and its further ones, each
+/// `(name, was, is)`, lowered or raised; the further constants named now
+/// and not then, or then and not now, each `(name, value)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Versioning {
+    /// The constants whose value went down.
+    pub lowered: Vec<(String, String, String)>,
+    /// The constants whose value went up.
+    pub raised: Vec<(String, String, String)>,
+    /// The further constants the group names now and did not.
+    pub added: Vec<(String, String)>,
+    /// The further constants the group named and does not now.
+    pub removed: Vec<(String, String)>,
+}
+
+impl Versioning {
+    /// How `new`'s versions moved from `old`'s. The group's own constant
+    /// first, then the further ones by name.
+    pub fn of(old: &Block, new: &Block) -> Versioning {
+        let mut versioning = Versioning::default();
+        let mut compare = |name: &str, was: &str, is: &str| match compare_versions(is, was) {
+            Ordering::Less => {
+                versioning
+                    .lowered
+                    .push((name.to_owned(), was.to_owned(), is.to_owned()))
+            }
+            Ordering::Greater => {
+                versioning
+                    .raised
+                    .push((name.to_owned(), was.to_owned(), is.to_owned()))
+            }
+            Ordering::Equal => {}
+        };
+        compare(&new.constant, &old.version, &new.version);
+        let was: BTreeMap<&String, &String> = old.also.iter().map(|(n, v)| (n, v)).collect();
+        let is: BTreeMap<&String, &String> = new.also.iter().map(|(n, v)| (n, v)).collect();
+        for (name, value) in &is {
+            match was.get(name) {
+                Some(old) => compare(name, old, value),
+                None => versioning.added.push(((*name).clone(), (*value).clone())),
+            }
+        }
+        for (name, value) in &was {
+            if !is.contains_key(name) {
+                versioning.removed.push(((*name).clone(), (*value).clone()));
+            }
+        }
+        versioning
+    }
+
+    /// Whether it counts as a bump: a constant raised, or a further one
+    /// named that was not, recorded at its value.
+    pub fn bumped(&self) -> bool {
+        !self.raised.is_empty() || !self.added.is_empty()
+    }
+
+    /// What changed, one phrase each, in order: `version 3 -> 4`, `also
+    /// codec::RULES 7 -> 8`, `also codec::RULES = 7 added`, `also
+    /// codec::RULES = 7 removed`; lowered ones as raised ones. `constant`
+    /// is the group's own.
+    pub fn changes(&self, constant: &str) -> Vec<String> {
+        let moved = |(name, was, is): &(String, String, String)| {
+            if name == constant {
+                format!("version {was} -> {is}")
+            } else {
+                format!("also {name} {was} -> {is}")
+            }
+        };
+        self.lowered
+            .iter()
+            .chain(&self.raised)
+            .map(moved)
+            .chain(
+                self.added
+                    .iter()
+                    .map(|(name, value)| format!("also {name} = {value} added")),
+            )
+            .chain(
+                self.removed
+                    .iter()
+                    .map(|(name, value)| format!("also {name} = {value} removed")),
+            )
+            .collect()
+    }
+}
+
+/// The error for a version lowered: the first constant of `versioning`
+/// lowered, the others in notes. `constant` is the group's own; `place`
+/// the file.
+fn lowered_error(constant: &str, versioning: &Versioning, place: &str) -> Diagnostic {
+    let (name, was, is) = &versioning.lowered[0];
+    let whose = if name == constant {
+        String::new()
+    } else {
+        format!(" for the group of `{constant}`")
+    };
+    let mut notes = vec![
+        "a number that old peers or old files may already hold would be reused for another \
+         encoding"
+            .to_owned(),
+    ];
+    for (other, was, is) in &versioning.lowered[1..] {
+        notes.push(format!(
+            "lowered too: `{other}` is {is}, and the file records {was}"
+        ));
+    }
+    Diagnostic {
+        message: format!("`{name}` is {is}, lower than the {was} `{place}` records{whose}"),
+        at: None,
+        notes,
+        helps: vec![format!(
+            "raise `{name}` above {was}; if a bump was undone, restore `{place}` from git instead"
+        )],
+    }
+}
+
+/// The error for a fingerprint changed with no version raised: what moved,
+/// the help to bump or keep, and, when every member that changed belongs
+/// to another group whose root this one reaches (#106), a help saying so
+/// ([`envelope_help`]).
+fn changed_error(
+    old: &Block,
+    new: &Block,
+    place: &str,
+    groups: &[Group],
+    blocks: &dyn Fn(&str) -> Option<Block>,
+) -> Diagnostic {
+    let constant = &new.constant;
+    let mut helps = vec![bump_help(constant, place)];
+    helps.extend(envelope_help(old, new, groups, blocks));
+    Diagnostic {
+        message: format!(
+            "the code that encodes under `{constant}` changed and it is still {}",
+            old.version_text()
+        ),
+        at: None,
+        notes: moved(old, new),
+        helps,
+    }
+}
+
+/// When every member of a group that moved from `old` to `new` (changed,
+/// added or removed) also belongs to another group whose roots it reaches,
+/// which is how a format that embeds another's bytes looks (an envelope
+/// calling the inner format's encoder), a help naming each such group:
+/// that its bump would count for this group, if this one names its
+/// constant with `also`, or that this one could (#106). A member belongs
+/// to a group when the group lists it now or in its file (`blocks`, by
+/// constant), or it is one of the group's version constants. A helper
+/// two groups share is no reason: the other group's roots must be among
+/// this one's members.
+fn envelope_help(
+    old: &Block,
+    new: &Block,
+    groups: &[Group],
+    blocks: &dyn Fn(&str) -> Option<Block>,
+) -> Vec<String> {
+    let names = |block: &Block| -> BTreeMap<String, Digest> {
+        block
+            .members
+            .iter()
+            .map(|(_, name, digest)| (name.clone(), *digest))
+            .collect()
+    };
+    let (was, now) = (names(old), names(new));
+    let moved: BTreeSet<&String> = now
+        .iter()
+        .filter(|(name, digest)| was.get(*name) != Some(*digest))
+        .map(|(name, _)| name)
+        .chain(was.keys().filter(|name| !now.contains_key(*name)))
+        .collect();
+    if moved.is_empty() {
+        return Vec::new();
+    }
+    let mut helps = Vec::new();
+    for group in groups {
+        let other = &group.block;
+        if other.constant == new.constant || !other.roots.iter().any(|root| now.contains_key(root))
+        {
+            continue;
+        }
+        let mut holds: BTreeSet<String> = other.members.iter().map(|m| m.1.clone()).collect();
+        if let Some(recorded) = blocks(&other.constant) {
+            holds.extend(recorded.members.iter().map(|m| m.1.clone()));
+            holds.extend(recorded.also.iter().map(|(name, _)| name.clone()));
+        }
+        holds.insert(other.constant.clone());
+        holds.extend(other.also.iter().map(|(name, _)| name.clone()));
+        if !moved.iter().all(|name| holds.contains(*name)) {
+            continue;
+        }
+        let constant = &other.constant;
+        helps.push(if new.also.iter().any(|(name, _)| name == constant) {
+            format!(
+                "every member that changed belongs to the group of `{constant}` too, which this \
+                 group names with `also`: bump `{constant}`, and the bump counts for this group"
+            )
+        } else {
+            format!(
+                "every member that changed belongs to the group of `{constant}` too, whose roots \
+                 this group reaches: if these bytes embed that format, add `also = {constant}` \
+                 to this group's `wire(...)` claims, so that its bump counts for this group"
+            )
+        });
+    }
+    helps
+}
+
 /// The help for a fingerprint changed under the same version.
 fn bump_help(constant: &str, place: &str) -> String {
     format!(
@@ -801,10 +1158,14 @@ pub enum Outcome {
     Unchanged,
     /// A group with no block: written.
     Added,
-    /// A higher version: written, with the members as they are now.
-    Bumped {
-        /// The version the file recorded.
-        from: String,
+    /// A version raised or a further one named (#106): written, with the
+    /// members as they are now. Or a further one no longer named, with the
+    /// same fingerprint: written.
+    Written {
+        /// What changed: [`Versioning::changes`].
+        changes: Vec<String>,
+        /// Whether it counts as a bump ([`Versioning::bumped`]).
+        bumped: bool,
     },
     /// The same version and another fingerprint, kept (`--keep`): written,
     /// marked kept from the fingerprint first recorded.
@@ -903,6 +1264,13 @@ pub fn write(
             group.block.constant
         ));
     }
+    // A constant's block, in whichever file holds it.
+    let recorded = |constant: &str| -> Option<Block> {
+        files
+            .values()
+            .find_map(|file| file.block(constant))
+            .cloned()
+    };
     let mut written = Written::default();
     let mut new_files: BTreeMap<String, Vec<Block>> = BTreeMap::new();
     for group in groups {
@@ -914,58 +1282,39 @@ pub fn write(
         let kept = keep.contains(&constant);
         let (block, outcome) = match old {
             None => (new.clone(), Outcome::Added),
-            Some(old) => match compare_versions(&new.version, &old.version) {
-                Ordering::Greater => (
-                    new.clone(),
-                    Outcome::Bumped {
-                        from: old.version.clone(),
-                    },
-                ),
-                Ordering::Equal if old.fingerprint == new.fingerprint => {
+            Some(old) => {
+                let versioning = Versioning::of(old, new);
+                let written = || Outcome::Written {
+                    changes: versioning.changes(&constant),
+                    bumped: versioning.bumped(),
+                };
+                if !versioning.lowered.is_empty() {
+                    (
+                        old.clone(),
+                        Outcome::Refused(lowered_error(&constant, &versioning, &place)),
+                    )
+                } else if versioning.bumped() {
+                    (new.clone(), written())
+                } else if old.fingerprint == new.fingerprint {
                     // The members are the same; keep the mark.
                     let mut block = new.clone();
                     block.kept_from = old.kept_from;
-                    (block, Outcome::Unchanged)
-                }
-                Ordering::Equal if kept => {
+                    let outcome = if versioning.removed.is_empty() {
+                        Outcome::Unchanged
+                    } else {
+                        written()
+                    };
+                    (block, outcome)
+                } else if kept {
                     let from = old.kept_from.unwrap_or(old.fingerprint);
                     let mut block = new.clone();
                     block.kept_from = Some(from);
                     (block, Outcome::Kept { from })
+                } else {
+                    let error = changed_error(old, new, &place, groups, &recorded);
+                    (old.clone(), Outcome::Refused(error))
                 }
-                Ordering::Equal => (
-                    old.clone(),
-                    Outcome::Refused(Diagnostic {
-                        message: format!(
-                            "the code that encodes under `{constant}` changed and it is still {}",
-                            old.version
-                        ),
-                        at: None,
-                        notes: moved(old, new),
-                        helps: vec![bump_help(&constant, &place)],
-                    }),
-                ),
-                Ordering::Less => (
-                    old.clone(),
-                    Outcome::Refused(Diagnostic {
-                        message: format!(
-                            "`{constant}` is {}, lower than the {} `{place}` records",
-                            new.version, old.version
-                        ),
-                        at: None,
-                        notes: vec![
-                            "a number that old peers or old files may already hold would be \
-                             reused for another encoding"
-                                .to_owned(),
-                        ],
-                        helps: vec![format!(
-                            "raise `{constant}` above {}; if a bump was undone, restore \
-                             `{place}` from git instead",
-                            old.version
-                        )],
-                    }),
-                ),
-            },
+            }
         };
         if kept && !matches!(outcome, Outcome::Kept { .. }) {
             written.notes.push(format!(
@@ -973,14 +1322,17 @@ pub fn write(
                 match &outcome {
                     Outcome::Unchanged => "its fingerprint did not change",
                     Outcome::Added => "it had no block, so it is written as it is",
-                    Outcome::Bumped { .. } => "its version was bumped, so it is written as it is",
+                    Outcome::Written { bumped: true, .. } => {
+                        "its version was bumped, so it is written as it is"
+                    }
+                    Outcome::Written { .. } => "its fingerprint did not change",
                     _ => "its version is lower than the file's",
                 }
             ));
         }
         written
             .outcomes
-            .push((file.clone(), constant, new.version.clone(), outcome));
+            .push((file.clone(), constant, new.version_text(), outcome));
         new_files.entry(file).or_default().push(block);
     }
     // Blocks with no group are removed.
@@ -994,7 +1346,7 @@ pub fn write(
                 written.outcomes.push((
                     name.clone(),
                     block.constant.clone(),
-                    block.version.clone(),
+                    block.version_text(),
                     Outcome::Removed,
                 ));
             }
@@ -1070,7 +1422,7 @@ impl fmt::Display for Written {
             let what = match outcome {
                 Outcome::Unchanged => "unchanged".to_owned(),
                 Outcome::Added => "added".to_owned(),
-                Outcome::Bumped { from } => format!("written, version {from} -> {version}"),
+                Outcome::Written { changes, .. } => format!("written, {}", changes.join(", ")),
                 Outcome::Kept { from } => {
                     format!(
                         "kept under {version}: a person says the bytes did not change (first recorded as fp {from})"
@@ -1139,6 +1491,9 @@ pub fn check(
         }
     }
     let run_wire = |place: &str| format!("run `cargo warrant wire`, and commit `{place}`");
+    let recorded = |constant: &str| -> Option<Block> {
+        read.values().find_map(|file| file.block(constant)).cloned()
+    };
     for group in groups {
         let new = &group.block;
         let constant = &new.constant;
@@ -1175,43 +1530,35 @@ pub fn check(
         if !old.crates().into_iter().all(checked) {
             continue;
         }
-        match compare_versions(&new.version, &old.version) {
-            Ordering::Equal if old.fingerprint == new.fingerprint => {}
-            Ordering::Equal => found.push(Diagnostic {
-                message: format!(
-                    "the code that encodes under `{constant}` changed and it is still {}",
-                    old.version
+        let versioning = Versioning::of(old, new);
+        if !versioning.lowered.is_empty() {
+            found.push(lowered_error(constant, &versioning, &place));
+        } else if versioning.bumped() || old.fingerprint == new.fingerprint {
+            if versioning == Versioning::default() {
+                continue;
+            }
+            // Stale: raised, or a further constant named or not any more.
+            let raised = versioning.raised.iter().find(|(name, ..)| name == constant);
+            let mut changes = versioning.changes(constant);
+            let message = match raised {
+                Some((_, was, is)) => {
+                    changes.retain(|change| !change.starts_with("version "));
+                    format!("`{place}` is stale: `{constant}` is {is} and the file records {was}")
+                }
+                None => format!(
+                    "`{place}` is stale: the version constants of the group of `{constant}` \
+                     changed"
                 ),
+            };
+            changes.extend(moved(old, new));
+            found.push(Diagnostic {
+                message,
                 at: None,
-                notes: moved(old, new),
-                helps: vec![bump_help(constant, &place)],
-            }),
-            Ordering::Greater => found.push(Diagnostic {
-                message: format!(
-                    "`{place}` is stale: `{constant}` is {} and the file records {}",
-                    new.version, old.version
-                ),
-                at: None,
-                notes: moved(old, new),
+                notes: changes,
                 helps: vec![run_wire(&place)],
-            }),
-            Ordering::Less => found.push(Diagnostic {
-                message: format!(
-                    "`{constant}` is {}, lower than the {} `{place}` records",
-                    new.version, old.version
-                ),
-                at: None,
-                notes: vec![
-                    "a number that old peers or old files may already hold would be reused for \
-                     another encoding"
-                        .to_owned(),
-                ],
-                helps: vec![format!(
-                    "raise `{constant}` above {}; if a bump was undone, restore `{place}` from git \
-                     instead",
-                    old.version
-                )],
-            }),
+            });
+        } else {
+            found.push(changed_error(old, new, &place, groups, &recorded));
         }
     }
     for (name, file) in &read {
@@ -1505,9 +1852,46 @@ mod tests {
         for (text, line, kind) in [
             ("", 1, WireErrorKind::NotAHeader),
             (
-                "# warrant wire v2: crate `c` (lib). Written by cargo-warrant; do not edit.\n",
+                "# warrant wire v3: crate `c` (lib). Written by cargo-warrant; do not edit.\n",
                 1,
-                WireErrorKind::Version(2),
+                WireErrorKind::Version(3),
+            ),
+            (
+                "# warrant wire v0: crate `c` (lib). Written by cargo-warrant; do not edit.\n",
+                1,
+                WireErrorKind::Version(0),
+            ),
+            // Further version constants (#106): integers, sorted, once
+            // each, never the group's own.
+            (
+                &format!("{header}version V = 1 (also W = x), fp {fp}\n  roots: a\n"),
+                2,
+                WireErrorKind::NotAVersion,
+            ),
+            (
+                &format!("{header}version V = 1 (also W = 2, A = 3), fp {fp}\n  roots: a\n"),
+                2,
+                WireErrorKind::NotAVersion,
+            ),
+            (
+                &format!("{header}version V = 1 (also W = 2, W = 3), fp {fp}\n  roots: a\n"),
+                2,
+                WireErrorKind::NotAVersion,
+            ),
+            (
+                &format!("{header}version V = 1 (also V = 2), fp {fp}\n  roots: a\n"),
+                2,
+                WireErrorKind::NotAVersion,
+            ),
+            (
+                &format!("{header}version V = 1 (also W = 2, fp {fp}\n  roots: a\n"),
+                2,
+                WireErrorKind::NotAVersion,
+            ),
+            (
+                &format!("{header}version V = 1 (also ), fp {fp}\n  roots: a\n"),
+                2,
+                WireErrorKind::NotAVersion,
             ),
             (
                 "# warrant wire v1: crate `c` (dylib). Written by cargo-warrant; do not edit.\n",
@@ -1555,6 +1939,269 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// `units` with further version constants (#106): `codec::RULES`,
+    /// which `encode_frame` writes and names with `also`, and an envelope,
+    /// `codec::encode_env` under `codec::ENV_VERSION`, that calls
+    /// `encode_frame` and names `codec::PROTOCOL_VERSION` with `also`
+    /// (when `envelope_also`).
+    fn also_units(protocol: &str, rules: &str, envelope_also: bool) -> Vec<Facts> {
+        let mut units = units(protocol, "1");
+        let codec = &mut units[1];
+        codec.items.push(item(
+            7,
+            "RULES",
+            Kind::Const,
+            &format!("const RULES: u32 = {rules};"),
+        ));
+        codec
+            .items
+            .push(item(8, "encode_env", Kind::Fn, "pub fn encode_env() {}"));
+        codec
+            .items
+            .push(item(9, "ENV_VERSION", Kind::Const, "const E: u8 = 1;"));
+        codec.uses.push((h(1), h(7)));
+        codec.calls.push((h(8), h(1)));
+        codec.wire.push(root(8, 9, "ENV_VERSION", "1"));
+        codec.also.push(root(1, 7, "RULES", rules));
+        if envelope_also {
+            codec.also.push(root(8, 4, "PROTOCOL_VERSION", protocol));
+        }
+        units
+    }
+
+    #[test]
+    fn further_version_constants() {
+        let base = also_units("3", "7", true);
+        let groups = groups(&base, &origins());
+        let block = |constant: &str| {
+            groups
+                .iter()
+                .find(|group| group.block.constant == constant)
+                .map(|group| group.block.clone())
+                .unwrap()
+        };
+        let protocol = block("codec::PROTOCOL_VERSION");
+        let envelope = block("codec::ENV_VERSION");
+        // The union over the roots (only `encode_frame` names it), left
+        // out of the fingerprint as the group's own constant is.
+        assert_eq!(protocol.also, [("codec::RULES".to_owned(), "7".to_owned())]);
+        assert!(!protocol.members.iter().any(|m| m.1 == "codec::RULES"));
+        // Naming the protocol's constant brings its own further constant.
+        assert_eq!(
+            envelope.also,
+            [
+                ("codec::PROTOCOL_VERSION".to_owned(), "3".to_owned()),
+                ("codec::RULES".to_owned(), "7".to_owned())
+            ]
+        );
+        assert!(
+            envelope
+                .members
+                .iter()
+                .any(|m| m.1 == "codec::encode_frame")
+        );
+        assert!(
+            !envelope
+                .members
+                .iter()
+                .any(|m| m.1 == "codec::RULES" || m.1 == "codec::PROTOCOL_VERSION")
+        );
+        // The file is v2 and lists them, sorted; it reads back.
+        let text = file_text(&base);
+        assert!(
+            text.starts_with("# warrant wire v2: crate `codec` (lib)."),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "\nversion codec::ENV_VERSION = 1 (also codec::PROTOCOL_VERSION = 3, \
+                 codec::RULES = 7), fp {}\n",
+                envelope.fingerprint
+            )),
+            "{text}"
+        );
+        assert!(text.contains(&format!(
+            "\nversion codec::PROTOCOL_VERSION = 3 (also codec::RULES = 7), fp {}\n",
+            protocol.fingerprint
+        )));
+        let read = WireFile::parse(&text).unwrap();
+        assert_eq!(read.render(), text);
+        assert_eq!(read.block("codec::ENV_VERSION"), Some(&envelope));
+        // Without them, a file is v1, as before.
+        assert!(file_text(&units("3", "1")).starts_with("# warrant wire v1: "));
+
+        let committed = vec![("codec.lib.wire".to_owned(), text)];
+        let run = |units: &[Facts]| {
+            write(
+                &super::groups(units, &origins()),
+                &Evidences::new(),
+                &committed,
+                "warrant",
+                &[],
+            )
+            .unwrap()
+        };
+        let outcome = |written: &Written, constant: &str| {
+            written
+                .outcomes
+                .iter()
+                .find(|(_, c, ..)| c == constant)
+                .map(|(.., outcome)| outcome.clone())
+                .unwrap()
+        };
+        let checked = |units: &[Facts]| -> Vec<String> {
+            check(
+                &super::groups(units, &origins()),
+                None,
+                &committed,
+                "warrant",
+                &|_| true,
+            )
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+        };
+        assert_eq!(checked(&base), Vec::<String>::new());
+
+        // `RULES` raised: a bump of both groups, though the code changed,
+        // written with no `--keep`; stale until then.
+        let raised = also_units("3", "8", true);
+        let written = run(&raised);
+        assert!(!written.refused());
+        for constant in ["codec::PROTOCOL_VERSION", "codec::ENV_VERSION"] {
+            assert_eq!(
+                outcome(&written, constant),
+                Outcome::Written {
+                    changes: vec!["also codec::RULES 7 -> 8".to_owned()],
+                    bumped: true
+                }
+            );
+        }
+        assert!(written.to_string().contains(
+            "codec.lib.wire: `codec::PROTOCOL_VERSION` = 3 (also codec::RULES = 8): written, \
+             also codec::RULES 7 -> 8\n"
+        ));
+        assert_eq!(
+            checked(&raised),
+            [
+                "error: `warrant/codec.lib.wire` is stale: the version constants of the group of \
+                 `codec::ENV_VERSION` changed\n  = note: also codec::RULES 7 -> 8\n  = help: run \
+                 `cargo warrant wire`, and commit `warrant/codec.lib.wire`\n",
+                "error: `warrant/codec.lib.wire` is stale: the version constants of the group of \
+                 `codec::PROTOCOL_VERSION` changed\n  = note: also codec::RULES 7 -> 8\n  = help: \
+                 run `cargo warrant wire`, and commit `warrant/codec.lib.wire`\n",
+            ]
+        );
+
+        // Lowered: refused, and an error.
+        let lowered = also_units("3", "6", true);
+        let written = run(&lowered);
+        let Outcome::Refused(error) = outcome(&written, "codec::PROTOCOL_VERSION") else {
+            panic!("{written}");
+        };
+        let lowered_text = "error: `codec::RULES` is 6, lower than the 7 `warrant/codec.lib.wire` \
+             records for the group of `codec::PROTOCOL_VERSION`\n  = note: a number that old \
+             peers or old files may already hold would be reused for another encoding\n  = \
+             help: raise `codec::RULES` above 7; if a bump was undone, restore \
+             `warrant/codec.lib.wire` from git instead\n";
+        assert_eq!(error.to_string(), lowered_text);
+        assert!(checked(&lowered).contains(&lowered_text.to_owned()));
+
+        // The protocol bumped with its code changed: the envelope's
+        // further constant is raised, so it is bumped too.
+        let mut inner = also_units("4", "7", true);
+        inner[0].items[1].digest = item_digest("pub fn put_u32() { x(); }");
+        let written = run(&inner);
+        assert_eq!(
+            outcome(&written, "codec::ENV_VERSION"),
+            Outcome::Written {
+                changes: vec!["also codec::PROTOCOL_VERSION 3 -> 4".to_owned()],
+                bumped: true
+            }
+        );
+
+        // Changed with no bump: the envelope's help says the bump of the
+        // group it names would count.
+        let mut changed = base.clone();
+        changed[0].items[1].digest = item_digest("pub fn put_u32() { x(); }");
+        let found = checked(&changed);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found[0].starts_with(
+            "error: the code that encodes under `codec::ENV_VERSION` changed and it is still 1 \
+             (also codec::PROTOCOL_VERSION = 3, codec::RULES = 7)\n"
+        ));
+        assert!(found[0].ends_with(
+            "  = help: every member that changed belongs to the group of \
+             `codec::PROTOCOL_VERSION` too, which this group names with `also`: bump \
+             `codec::PROTOCOL_VERSION`, and the bump counts for this group\n"
+        ));
+        // A helper shared with a group whose roots it does not reach is no
+        // reason: no such help for the protocol or the save.
+        assert!(!found[1].contains("belongs to the group"), "{}", found[1]);
+        assert!(!found[2].contains("belongs to the group"), "{}", found[2]);
+
+        // The envelope no longer names it: its constants become members,
+        // which belong to the protocol's group; the help suggests `also`.
+        let unnamed = also_units("3", "7", false);
+        let written = run(&unnamed);
+        let Outcome::Refused(error) = outcome(&written, "codec::ENV_VERSION") else {
+            panic!("{written}");
+        };
+        let error = error.to_string();
+        assert!(
+            error.contains("  = note: added: const codec::PROTOCOL_VERSION\n"),
+            "{error}"
+        );
+        assert!(
+            error.ends_with(
+                "  = help: every member that changed belongs to the group of \
+                 `codec::PROTOCOL_VERSION` too, whose roots this group reaches: if these bytes \
+                 embed that format, add `also = codec::PROTOCOL_VERSION` to this group's \
+                 `wire(...)` claims, so that its bump counts for this group\n"
+            ),
+            "{error}"
+        );
+
+        // A further constant named that the fingerprint never saw, then no
+        // longer: written each time, the second with the same fingerprint.
+        let mut more = base.clone();
+        more[1].also.push(root(3, 7, "RULES", "7"));
+        let written = run(&more);
+        assert_eq!(
+            outcome(&written, "codec::SAVE_VERSION"),
+            Outcome::Written {
+                changes: vec!["also codec::RULES = 7 added".to_owned()],
+                bumped: true
+            }
+        );
+        let more_text = written.files[0].1.clone().unwrap();
+        let fewer = write(
+            &super::groups(&base, &origins()),
+            &Evidences::new(),
+            &[("codec.lib.wire".to_owned(), more_text.clone())],
+            "warrant",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            outcome(&fewer, "codec::SAVE_VERSION"),
+            Outcome::Written {
+                changes: vec!["also codec::RULES = 7 removed".to_owned()],
+                bumped: false
+            }
+        );
+        assert_eq!(fewer.files[0].1.as_deref(), Some(committed[0].1.as_str()));
+        let stale = check(
+            &super::groups(&base, &origins()),
+            None,
+            &[("codec.lib.wire".to_owned(), more_text)],
+            "warrant",
+            &|_| true,
+        );
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].notes, ["also codec::RULES = 7 removed"]);
     }
 
     #[test]
@@ -1630,8 +2277,9 @@ mod tests {
         let written = run(&bumped, &[]);
         assert_eq!(
             outcome(&written, "codec::PROTOCOL_VERSION"),
-            Outcome::Bumped {
-                from: "3".to_owned()
+            Outcome::Written {
+                changes: vec!["version 3 -> 4".to_owned()],
+                bumped: true
             }
         );
         assert!(matches!(

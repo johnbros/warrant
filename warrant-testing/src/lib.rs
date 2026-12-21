@@ -64,8 +64,12 @@ impl<T, E: fmt::Debug> Decoded<T> for Result<T, E> {
 }
 
 /// Why a check failed: what each step gave, so the message says what
-/// differed. Values are shown with their `Debug`, bytes in hex.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// differed. Values are shown with their `Debug`, bytes in hex; in a long
+/// byte string, `Display` and `Debug` show its first and last bytes and
+/// those around where the two strings first differ, each run after a gap
+/// marked with its offset, then the length: `[00 01 .. @40 7f 80 ..] (64
+/// bytes)`.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Failure {
     /// Round trip: the decoder refused the bytes the encoder wrote.
     Refused {
@@ -118,7 +122,7 @@ impl fmt::Display for Failure {
             } => write!(
                 f,
                 "round trip: {value} encodes to {}, which the decoder refuses: {error}",
-                Hex(bytes)
+                Hex::new(bytes, None)
             ),
             Failure::Differs {
                 value,
@@ -127,52 +131,176 @@ impl fmt::Display for Failure {
             } => write!(
                 f,
                 "round trip: {value} encodes to {}, which decodes to {decoded}",
-                Hex(bytes)
+                Hex::new(bytes, None)
             ),
             Failure::Reencoded {
                 value,
                 bytes,
                 decoded,
                 again,
-            } => write!(
-                f,
-                "round trip: {value} encodes to {}, which decodes to {decoded}, which encodes \
-                 to {} ({})",
-                Hex(bytes),
-                Hex(again),
-                difference(bytes, again)
-            ),
+            } => {
+                let at = first_difference(bytes, again);
+                write!(
+                    f,
+                    "round trip: {value} encodes to {}, which decodes to {decoded}, which \
+                     encodes to {} ({})",
+                    Hex::new(bytes, at),
+                    Hex::new(again, at),
+                    difference(bytes, again)
+                )
+            }
             Failure::NotCanonical {
                 bytes,
                 decoded,
                 again,
-            } => write!(
-                f,
-                "canonical form: the decoder accepts {}, as {decoded}, which encodes to {} ({}): \
-                 two encodings of one value",
-                Hex(bytes),
-                Hex(again),
-                difference(bytes, again)
-            ),
+            } => {
+                let at = first_difference(bytes, again);
+                write!(
+                    f,
+                    "canonical form: the decoder accepts {}, as {decoded}, which encodes to {} \
+                     ({}): two encodings of one value",
+                    Hex::new(bytes, at),
+                    Hex::new(again, at),
+                    difference(bytes, again)
+                )
+            }
+        }
+    }
+}
+
+/// As `Display`, field by field: the bytes in hex, abbreviated as there.
+impl fmt::Debug for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failure::Refused {
+                value,
+                bytes,
+                error,
+            } => f
+                .debug_struct("Refused")
+                .field("value", value)
+                .field("bytes", &Hex::new(bytes, None))
+                .field("error", error)
+                .finish(),
+            Failure::Differs {
+                value,
+                bytes,
+                decoded,
+            } => f
+                .debug_struct("Differs")
+                .field("value", value)
+                .field("bytes", &Hex::new(bytes, None))
+                .field("decoded", decoded)
+                .finish(),
+            Failure::Reencoded {
+                value,
+                bytes,
+                decoded,
+                again,
+            } => {
+                let at = first_difference(bytes, again);
+                f.debug_struct("Reencoded")
+                    .field("value", value)
+                    .field("bytes", &Hex::new(bytes, at))
+                    .field("decoded", decoded)
+                    .field("again", &Hex::new(again, at))
+                    .finish()
+            }
+            Failure::NotCanonical {
+                bytes,
+                decoded,
+                again,
+            } => {
+                let at = first_difference(bytes, again);
+                f.debug_struct("NotCanonical")
+                    .field("bytes", &Hex::new(bytes, at))
+                    .field("decoded", decoded)
+                    .field("again", &Hex::new(again, at))
+                    .finish()
+            }
         }
     }
 }
 
 impl std::error::Error for Failure {}
 
-/// Bytes in hex, `[f0 01 00 00 00]`.
-struct Hex<'a>(&'a [u8]);
+/// A byte string at most this long is shown whole.
+const SHOWN_WHOLE: usize = 32;
+
+/// How many bytes are shown at each end of a longer one, and on each side
+/// of where two strings first differ.
+const SHOWN_RUN: usize = 8;
+
+/// Bytes in hex, `[f0 01 00 00 00]`; a long string abbreviated to its
+/// first and last bytes and those around `at`, where it first differs from
+/// the string it is compared with.
+struct Hex<'a> {
+    bytes: &'a [u8],
+    at: Option<usize>,
+}
+
+impl<'a> Hex<'a> {
+    fn new(bytes: &'a [u8], at: Option<usize>) -> Self {
+        Hex { bytes, at }
+    }
+
+    /// The runs shown, as index ranges in order, apart from one another.
+    fn runs(&self) -> Vec<std::ops::Range<usize>> {
+        let len = self.bytes.len();
+        if len <= SHOWN_WHOLE {
+            return std::iter::once(0..len).collect();
+        }
+        let mut wanted = vec![0..SHOWN_RUN, len - SHOWN_RUN..len];
+        if let Some(at) = self.at.filter(|&at| at < len) {
+            wanted.push(at.saturating_sub(SHOWN_RUN)..(at + SHOWN_RUN).min(len));
+        }
+        wanted.sort_by_key(|run| run.start);
+        let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+        for run in wanted {
+            match runs.last_mut() {
+                Some(last) if run.start <= last.end => last.end = last.end.max(run.end),
+                _ => runs.push(run),
+            }
+        }
+        runs
+    }
+}
 
 impl fmt::Display for Hex<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[")?;
-        for (index, byte) in self.0.iter().enumerate() {
+        for (index, run) in self.runs().into_iter().enumerate() {
             if index > 0 {
-                f.write_str(" ")?;
+                write!(f, " .. @{}", run.start)?;
             }
-            write!(f, "{byte:02x}")?;
+            for (offset, byte) in self.bytes[run.clone()].iter().enumerate() {
+                if index > 0 || offset > 0 {
+                    f.write_str(" ")?;
+                }
+                write!(f, "{byte:02x}")?;
+            }
         }
-        f.write_str("]")
+        f.write_str("]")?;
+        if self.bytes.len() > SHOWN_WHOLE {
+            write!(f, " ({} bytes)", self.bytes.len())?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for Hex<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+/// The first index at which two byte strings differ, or the shorter's
+/// length when one is a prefix of the other; `None` for equal strings.
+fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
+    match a.iter().zip(b).position(|(x, y)| x != y) {
+        Some(at) => Some(at),
+        None if a.len() != b.len() => Some(a.len().min(b.len())),
+        None => None,
     }
 }
 
@@ -372,6 +500,55 @@ mod tests {
             failure.to_string(),
             "canonical form: the decoder accepts [01 00], as true, which encodes to [01] (2 \
              bytes, then 1): two encodings of one value"
+        );
+        assert_eq!(
+            format!("{failure:?}"),
+            "NotCanonical { bytes: [01 00], decoded: \"true\", again: [01] }"
+        );
+    }
+
+    #[test]
+    fn long_bytes_are_abbreviated() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        let mut again = bytes.clone();
+        again[100] = 0;
+        let failure = Failure::Reencoded {
+            value: "Page".to_owned(),
+            bytes: bytes.clone(),
+            decoded: "Page".to_owned(),
+            again,
+        };
+        let shown = "[00 01 02 03 04 05 06 07 .. @92 5c 5d 5e 5f 60 61 62 63 64 65 66 67 68 69 6a \
+                     6b .. @248 f8 f9 fa fb fc fd fe ff] (256 bytes)";
+        let again = "[00 01 02 03 04 05 06 07 .. @92 5c 5d 5e 5f 60 61 62 63 00 65 66 67 68 69 6a \
+                     6b .. @248 f8 f9 fa fb fc fd fe ff] (256 bytes)";
+        assert_eq!(
+            failure.to_string(),
+            format!(
+                "round trip: Page encodes to {shown}, which decodes to Page, which encodes to \
+                 {again} (first difference at byte 100)"
+            )
+        );
+        assert_eq!(
+            format!("{failure:?}"),
+            format!(
+                "Reencoded {{ value: \"Page\", bytes: {shown}, decoded: \"Page\", again: \
+                 {again} }}"
+            )
+        );
+        // One a prefix of the other: the run is where the shorter ends;
+        // with no other string, the ends alone.
+        assert_eq!(
+            Hex::new(&bytes[..40], first_difference(&bytes[..40], &bytes[..36])).to_string(),
+            "[00 01 02 03 04 05 06 07 .. @28 1c 1d 1e 1f 20 21 22 23 24 25 26 27] (40 bytes)"
+        );
+        assert_eq!(
+            Hex::new(&bytes[..33], None).to_string(),
+            "[00 01 02 03 04 05 06 07 .. @25 19 1a 1b 1c 1d 1e 1f 20] (33 bytes)"
+        );
+        assert_eq!(
+            Hex::new(&bytes[..32], None).to_string().len(),
+            2 + 32 * 3 - 1
         );
     }
 }

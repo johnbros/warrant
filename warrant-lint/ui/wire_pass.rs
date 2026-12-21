@@ -59,14 +59,26 @@ pub fn encode_legacy(out: &mut Vec<u8>) {
 }
 
 // The version constant is used only by the claims: it is not dead code.
+// Nor is a further one named with `also` (#106).
 mod quiet {
     #![deny(dead_code)]
     use warrant_macros::warrant;
 
     const ONLY_CLAIMED: u8 = 1;
+    const ALSO_CLAIMED: u16 = 4;
 
-    #[warrant(wire(version = ONLY_CLAIMED))]
+    #[warrant(wire(version = ONLY_CLAIMED, also = ALSO_CLAIMED))]
     pub fn encode() {}
+}
+
+// Further version constants (#106): a rules version, negative, in a
+// module, and another group's constant, beside effects claims.
+#[warrant(
+    pure,
+    wire(version = PROTOCOL_VERSION, also = versions::NEGATIVE, also = Frame::VERSION)
+)]
+pub fn encode_ruled(out: &mut Vec<u8>) {
+    out.push(versions::NEGATIVE as u8);
 }
 
 fn main() {
@@ -76,4 +88,5 @@ fn main() {
     let _ = decode_save(&out);
     encode_legacy(&mut out);
     quiet::encode();
+    encode_ruled(&mut out);
 }

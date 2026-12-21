@@ -119,6 +119,14 @@ use quote::quote;
 ///   the body, so `rustc` resolves the path where the function is; the path
 ///   must name an item (not a generic parameter or `Self`), and the
 ///   function needs a body.
+///   A format whose header carries further version numbers (a rules
+///   version beside the layout's, or the version of a format whose bytes it
+///   embeds) names each with `also`: `wire(version = FORMAT, also = RULES)`,
+///   repeatable (#106). Each is an integer constant, as `version` is; the
+///   wire file records its value beside the version, it is left out of
+///   the fingerprint as the version is, and raising it counts as a bump.
+///   Each gets its own item, `const __WARRANT_WIRE_ALSO: () = { let _ =
+///   PATH; };`.
 /// - `roundtrip(DECODER)` and `canonical(DECODER)` (M4b, provisional), on
 ///   an encoder: `DECODER` is the function that reads what this one
 ///   writes, and it promises `decode(encode(x)) == x` for every value
@@ -132,7 +140,15 @@ use quote::quote;
 ///   };`, writes no marker on its own, and needs a body; `DECODER` must
 ///   name a function where the encoder is (`decode_frame`,
 ///   `Frame::decode`, `<Frame as Decode>::decode`, `decode_log::<Entry>`),
-///   not through `Self` or a generic parameter.
+///   not through `Self` or a generic parameter. A plain path whose
+///   segments all start with a lowercase letter or `_` (`decode_frame`,
+///   `wire::read_frame`) names a function, and is named by a `use` item
+///   instead, `#[allow(unused_imports)] use DECODER as _;`, which rustc
+///   resolves by name without inferring the function's type arguments
+///   (#107): a decoder generic over its input, `fn read_frame(r: &mut impl
+///   Read)`, needs no turbofish and no change to its signature. A
+///   qualified path, a path with generic arguments or one through a type
+///   (`Frame::decode`) keeps the `let`.
 ///
 /// `pure` cannot be combined with a non-empty `effects(...)`, nor
 /// `deterministic` with any effect but `may_panic`. The attribute goes on
@@ -162,13 +178,16 @@ pub fn warrant(args: TokenStream, item: TokenStream) -> TokenStream {
             });
             let mut items: Vec<(&str, TokenStream2)> = Vec::new();
             if let Some(path) = &parsed.wire {
-                items.push((item::WIRE_ITEM, quote!(#path)));
+                items.push((item::WIRE_ITEM, item::by_value(quote!(#path))));
+            }
+            for path in &parsed.also {
+                items.push((item::ALSO_ITEM, item::by_value(quote!(#path))));
             }
             if let Some(path) = &parsed.roundtrip {
-                items.push((item::ROUNDTRIP_ITEM, quote!(#path)));
+                items.push((item::ROUNDTRIP_ITEM, item::decoder(path)));
             }
             if let Some(path) = &parsed.canonical {
-                items.push((item::CANONICAL_ITEM, quote!(#path)));
+                items.push((item::CANONICAL_ITEM, item::decoder(path)));
             }
             let rest = if items.is_empty() {
                 rest

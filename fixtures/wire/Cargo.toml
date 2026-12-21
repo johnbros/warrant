@@ -27,6 +27,14 @@
 # `codec/tests/frames.rs`, with `proptest` from the registry. The action
 # log's encoder claims a round trip no test backs. `cargo warrant wire`
 # writes an evidence line for each claim into `warrant/codec.lib.wire`.
+#
+# The document's format has two version constants, its layout's and its
+# rules', both written in its header: its roots name the second with
+# `also` (#106), and its decoder, which reads any `impl Read`, is named by
+# a plain path in the encoder's round-trip claim (#107), tested in
+# `codec/tests/frames.rs`. `relay`'s bundle is an envelope around it,
+# naming the document's version constant with `also`, so its group is
+# recorded in `warrant/relay.lib.wire`.
 
 [workspace]
 resolver = "3"

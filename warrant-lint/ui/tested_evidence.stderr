@@ -1,5 +1,5 @@
 warning: this `roundtrip` check in `tests::closures` is evidence for `tested_evidence::encode_frame -> tested_evidence::decode_frame`
-  --> $DIR/tested_evidence.rs:77:9
+  --> $DIR/tested_evidence.rs:94:9
    |
 LL | /         roundtrip(
 LL | |             &Frame { tag: 7 },
@@ -9,13 +9,13 @@ LL | |         )
    | |_________^
    |
 note: the lint level is defined here
-  --> $DIR/tested_evidence.rs:10:9
+  --> $DIR/tested_evidence.rs:12:9
    |
 LL | #![warn(warrant_tested)]
    |         ^^^^^^^^^^^^^^
 
 warning: this `roundtrip` check in `tests::helpers` is evidence for `tested_evidence::encode_frame -> tested_evidence::decode_frame`
-  --> $DIR/tested_evidence.rs:62:9
+  --> $DIR/tested_evidence.rs:79:9
    |
 LL | /         roundtrip(
 LL | |             &Frame { tag },
@@ -25,19 +25,19 @@ LL | |         )
    | |_________^
 
 warning: this `roundtrip` check in `tests::items` is evidence for `tested_evidence::encode_frame -> tested_evidence::decode_frame`
-  --> $DIR/tested_evidence.rs:87:9
+  --> $DIR/tested_evidence.rs:104:9
    |
 LL |         roundtrip(&Frame { tag: 7 }, encode_frame, decode_frame).unwrap();
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: this `canonical` check in `tests::items` is evidence for `tested_evidence::encode_frame -> tested_evidence::decode_frame`
-  --> $DIR/tested_evidence.rs:89:13
+  --> $DIR/tested_evidence.rs:106:13
    |
 LL |             canonical(&bytes, decode_exact, encode_frame).unwrap();
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: this `roundtrip` check in `tests::methods` is evidence for `tested_evidence::write_frame -> <tested_evidence::Frame as tested_evidence::Decode>::decode`
-  --> $DIR/tested_evidence.rs:95:9
+  --> $DIR/tested_evidence.rs:112:9
    |
 LL | /         roundtrip(
 LL | |             &Frame { tag: 7 },
@@ -46,5 +46,11 @@ LL | |             |bytes| Frame::decode(bytes),
 LL | |         )
    | |_________^
 
-warning: 5 warnings emitted
+warning: this `roundtrip` check in `tests::streams` is evidence for `tested_evidence::write_payload -> tested_evidence::read_payload`
+  --> $DIR/tested_evidence.rs:127:9
+   |
+LL |         roundtrip(&vec![1, 2], write_payload, |b| read_payload(&mut &b[..])).unwrap();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: 6 warnings emitted
 

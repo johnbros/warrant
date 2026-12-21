@@ -1,7 +1,8 @@
 // `roundtrip(PATH)` and `canonical(PATH)` claims (M4b) that name no one
 // decoder, each reported by `warrant_wire` at the path: a constant, a
-// `static`, a tuple struct's constructor, a trait method called through
-// `dyn` (no one impl), the encoder itself. And a function with two of the
+// `static`, a tuple struct's constructor, a module (named by a `use`
+// item, #107), a trait method called through `dyn` (no one impl), the
+// encoder itself. And a function with two of the
 // items the attribute inserts for one claim, written by hand (the
 // attribute refuses a second claim itself).
 
@@ -24,6 +25,13 @@ pub fn by_static(frame: &Frame) -> Vec<u8> {
 
 #[warrant(roundtrip(Frame))]
 pub fn by_constructor(frame: &Frame) -> Vec<u8> {
+    vec![frame.0]
+}
+
+pub mod decoders {}
+
+#[warrant(roundtrip(decoders))]
+pub fn by_module(frame: &Frame) -> Vec<u8> {
     vec![frame.0]
 }
 
@@ -84,6 +92,7 @@ fn main() {
         by_const(&frame),
         by_static(&frame),
         by_constructor(&frame),
+        by_module(&frame),
         by_dyn(&frame),
         itself(&frame),
         twice(&frame),

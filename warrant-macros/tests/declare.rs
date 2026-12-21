@@ -190,6 +190,16 @@ mod wire {
     codec! {
         pub fn header() -> u16 { PROTOCOL_VERSION }
     }
+
+    /// A rules version in the header beside the layout's (#106).
+    pub const RULES: u32 = 7;
+
+    #[warrant(wire(version = PROTOCOL_VERSION, also = RULES, also = save::VERSION))]
+    pub fn encode_ruled(frame: &Frame) -> Vec<u8> {
+        let mut out = RULES.to_le_bytes().to_vec();
+        out.push(frame.0);
+        out
+    }
 }
 
 /// Round-trip and canonical-form claims (M4b): each puts an item naming
@@ -255,6 +265,39 @@ mod codec {
     pub fn decode_as<T: From<u8>>(bytes: &[u8]) -> Option<T> {
         bytes.first().map(|&b| T::from(b))
     }
+
+    /// A decoder generic over its input through an argument-position
+    /// `impl Trait`, and a generic one named without its arguments:
+    /// imported by name, so no type is inferred (#107).
+    #[warrant(roundtrip(read_frame), canonical(decode_as))]
+    pub fn frame(payload: &[u8]) -> Vec<u8> {
+        let mut out = (payload.len() as u32).to_le_bytes().to_vec();
+        out.extend_from_slice(payload);
+        out
+    }
+
+    pub fn read_frame(r: &mut impl std::io::Read) -> std::io::Result<Vec<u8>> {
+        let mut n = [0u8; 4];
+        r.read_exact(&mut n)?;
+        let mut payload = vec![0u8; u32::from_le_bytes(n) as usize];
+        r.read_exact(&mut payload)?;
+        Ok(payload)
+    }
+
+    /// A method generic over its input, through a named type parameter:
+    /// a method path names it as a value, so the claim names the type.
+    pub struct Packet(pub Vec<u8>);
+
+    impl Packet {
+        #[warrant(roundtrip(Packet::read::<&[u8]>))]
+        pub fn write(&self) -> Vec<u8> {
+            frame(&self.0)
+        }
+
+        pub fn read<R: std::io::Read>(mut r: R) -> std::io::Result<Packet> {
+            read_frame(&mut r).map(Packet)
+        }
+    }
 }
 
 #[test]
@@ -288,7 +331,14 @@ fn annotated_items_behave_as_written() {
     assert_eq!(codec::encode_pair(&codec::Pair(1, 2)), [1, 2]);
     assert_eq!(codec::decode_pair(&[1, 2]).map(|pair| pair.1), Some(2));
     assert_eq!(codec::encode_byte(3), [3]);
+    assert_eq!(
+        codec::read_frame(&mut &codec::frame(&[1, 2])[..]).unwrap(),
+        [1, 2]
+    );
+    assert_eq!(wire::encode_ruled(&wire::Frame(1)), [7, 0, 0, 0, 1]);
     assert_eq!(codec::decode_as::<u16>(&[3]), Some(3));
+    let packet = codec::Packet(vec![4]).write();
+    assert_eq!(codec::Packet::read(&packet[..]).unwrap().0, [4]);
     // No executor needed: the future is built, not run.
     drop(download());
 }

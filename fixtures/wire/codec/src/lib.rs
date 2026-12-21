@@ -1,9 +1,12 @@
-//! The protocol's, the index's, the save file's and the action log's
-//! encoders and decoders, each with a `wire(version = ...)` claim naming the
-//! constant its bytes are versioned by. The protocol's encoder also claims that its
-//! decoder reads back what it writes and accepts nothing else, which the
-//! tests here and in `tests/frames.rs` check (M4b); the action log's claims
-//! a round trip no test checks.
+//! The protocol's, the index's, the save file's, the action log's and the
+//! document's encoders and decoders, each with a `wire(version = ...)`
+//! claim naming the constant its bytes are versioned by. The protocol's
+//! encoder also claims that its decoder reads back what it writes and
+//! accepts nothing else, which the tests here and in `tests/frames.rs`
+//! check (M4b); the action log's claims a round trip no test checks. The
+//! document's header carries a second version, its rules', named with
+//! `also` (#106), and its decoder reads from any `impl Read`, named by a
+//! plain path in the encoder's round-trip claim (#107).
 
 use std::collections::BTreeMap;
 
@@ -22,6 +25,14 @@ pub const SAVE_VERSION: u32 = 1;
 
 /// The action log's version.
 pub const LOG_VERSION: u8 = 1;
+
+/// The document's layout version.
+pub const DOC_FORMAT: u16 = 1;
+
+/// The document's rules version, written in its header beside the layout's
+/// and checked by its decoder: bumped far more often than the layout, and
+/// a version of the format all the same (#106).
+pub const DOC_RULES: u32 = 7;
 
 /// The tag a frame starts with.
 const TAG_FRAME: u8 = 0xF0;
@@ -116,6 +127,44 @@ pub fn decode_log<T: From<Entry>>(bytes: &[u8]) -> Option<T> {
     Some(Entry { tick, action }).map(T::from)
 }
 
+/// A saved document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Doc {
+    pub turn: u32,
+    pub score: u16,
+}
+
+/// Writes a document under its two versions: a change to `DOC_RULES`
+/// changes the bytes, and counts as a bump (#106).
+#[warrant(wire(version = DOC_FORMAT, also = DOC_RULES), roundtrip(read_doc))]
+pub fn encode_doc(doc: &Doc) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&DOC_FORMAT.to_le_bytes());
+    out.extend_from_slice(&DOC_RULES.to_le_bytes());
+    out.extend_from_slice(&doc.turn.to_le_bytes());
+    out.extend_from_slice(&doc.score.to_le_bytes());
+    out
+}
+
+/// Reads a document from any reader, refusing a header whose versions
+/// differ. Generic over its input through an argument-position `impl
+/// Trait`: the encoder's `roundtrip(read_doc)` names it by a plain path, so
+/// no type is inferred (#107).
+#[warrant(wire(version = DOC_FORMAT, also = DOC_RULES))]
+pub fn read_doc(r: &mut impl std::io::Read) -> std::io::Result<Doc> {
+    let mut bytes = [0u8; 12];
+    r.read_exact(&mut bytes)?;
+    let field =
+        |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    if u16::from_le_bytes([bytes[0], bytes[1]]) != DOC_FORMAT || field(2) != DOC_RULES {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(Doc {
+        turn: field(6),
+        score: u16::from_le_bytes([bytes[10], bytes[11]]),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,9 +174,21 @@ mod tests {
     #[test]
     fn listed() {
         let frames = [
-            Frame { tag: 0, id: 0, len: 0 },
-            Frame { tag: 15, id: u32::MAX, len: 1 },
-            Frame { tag: 7, id: 0x0102_0304, len: u32::MAX },
+            Frame {
+                tag: 0,
+                id: 0,
+                len: 0,
+            },
+            Frame {
+                tag: 15,
+                id: u32::MAX,
+                len: 1,
+            },
+            Frame {
+                tag: 7,
+                id: 0x0102_0304,
+                len: u32::MAX,
+            },
         ];
         for frame in &frames {
             roundtrip(

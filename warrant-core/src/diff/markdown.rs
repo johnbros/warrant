@@ -394,9 +394,7 @@ fn what_markdown(what: &What) -> String {
             )
         }
         What::Wire { constant, old, new } => {
-            let side = |(version, fp): &(String, crate::fingerprint::Digest)| {
-                code(&format!("{version}, fp {fp}"))
-            };
+            let side = |side: &super::WireSide| code(&super::side_text(side));
             match (old, new) {
                 (Some(old), Some(new)) => {
                     format!("version {}: {} → {}", code(constant), side(old), side(new))

@@ -1,0 +1,15 @@
+# warrant wire v2: crate `relay` (lib). Written by cargo-warrant; do not edit.
+version relay::BUNDLE_VERSION = 1 (also codec::DOC_FORMAT = 1, codec::DOC_RULES = 7), fp 414c480cb918aaca
+  roots: relay::encode_bundle
+  fn codec::encode_doc bc1bb87ec10a11c2
+  fn relay::encode_bundle c25bbb4db5d8cf96
+  type codec::Doc f81f4939a1a3caaf
+  end alloc::macros::vec
+  end alloc::vec::Vec
+  end alloc::vec::Vec::extend_from_slice
+  end alloc::vec::Vec::len
+  end alloc::vec::Vec::new
+  end alloc::vec::Vec::push
+  end core::<[_]>::len
+  end core::<u16>::to_le_bytes
+  end core::<u32>::to_le_bytes
