@@ -45,7 +45,9 @@
 //! change, then `--keep`: weakened; a refactor of the protocol's decoder
 //! alone, then `--keep`: weakened, ``golden bytes do not cover: fn
 //! codec::decode_frame``; a keep of the save's group, which has no golden
-//! bytes: weakened; and the protocol's golden test removed: `check`
+//! bytes: weakened, and with a golden test and its file added in the same
+//! change, weakened as first recorded there (#116); and the protocol's
+//! golden test removed: `check`
 //! reports the wire file stale, `wire` removes the line and the group's
 //! outside lines, and the kept group is asserted with no golden bytes. The
 //! golden tests run with `cargo test`, in `wire_files`'s target.
@@ -56,7 +58,11 @@
 //! lowered, both are refused; a change to the document's encoder under a
 //! bump of its constant counts for the bundle, and without one the
 //! bundle's help names the inner group; with the bundle's `also` removed,
-//! the help suggests it.
+//! the help suggests it. Then further constants named with nothing raised
+//! (#115): the bundle's `also` back carries its `kept from` mark, and the
+//! protocol's tag named with `also` marks the protocol's group kept from
+//! the fingerprint before, so `risk` lists both as asserted (kept); a real
+//! raise of each clears the mark.
 //!
 //! Needs `cargo-dylint` and `dylint-link` on `PATH`, as `tests/shop.rs`
 //! does. Fingerprints are digests of source tokens and paths, so the
@@ -1119,7 +1125,56 @@ wire codec.lib.wire
     );
     let (_, code) = run_plain(&wire, &["diff", "--fail-on", "weakened", "HEAD"]);
     assert_eq!(code, Some(1));
+
+    // The same keep, kept, with a golden test for the save added in the
+    // same change, its file new too: weakened, and the reason is that the
+    // bytes were first recorded here (#116), not that golden bytes changed.
+    edit(&codec, |text| {
+        text.replace(
+            "    /// The action log's bytes for chosen entries,",
+            "    /// The save's bytes for chosen saves, recorded with the keep.\n    \
+             #[test]\n    \
+             fn golden_save() {\n        \
+             golden(\"golden/save.hex\", [(0, 0), (7, 9)], |(level, score)| {\n            \
+             let mut out = Vec::new();\n            \
+             encode_save(&Save { level, score }, &mut out, |b| b);\n            \
+             out\n        \
+             })\n        \
+             .unwrap();\n    \
+             }\n\n    \
+             /// The action log's bytes for chosen entries,",
+        )
+    });
+    assert!(!golden_tests(), "the first run writes the save's file");
+    assert!(golden_tests());
+    let (out, code) = run(&["wire"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains(
+            "codec.lib.wire: golden codec::SAVE_VERSION `codec/golden/save.hex`: added, 2 \
+             values, by `codec::tests::golden_save`\n"
+        ),
+        "{out}"
+    );
+    let (out, code) = run_plain(&wire, &["diff", "HEAD"]);
+    assert_eq!(
+        (out.as_str(), code),
+        (
+            "\
+wire codec.lib.wire
+  warrant weakened:
+    version codec::SAVE_VERSION = 1, fp b60c73a6fd6484c7 -> d83e06028ca64126
+      fingerprint changed under version 1, kept: a person says the bytes did not change; its golden bytes were first recorded in this change, so they say nothing of the bytes before it
+      changed: fn codec::encode_save
+  coverage:
+    added: golden codec::SAVE_VERSION `codec/golden/save.hex`: 2 values, by `codec::tests::golden_save`
+      golden bytes recorded for the group, 2 values, by `codec::tests::golden_save`
+",
+            Some(0)
+        )
+    );
     git(&repo, &["checkout", "--quiet", "--", "."]);
+    std::fs::remove_file(wire.join("codec/golden/save.hex")).unwrap();
 
     // The protocol's golden test removed: its line and its outside lines
     // are stale, and `wire` removes them; the kept group is asserted, with
@@ -1415,6 +1470,110 @@ wire relay.lib.wire
             Some(0)
         )
     );
+    commit("bundle's also removed, kept");
+
+    // A further constant named with nothing raised is a keep in all but
+    // name (#115): the bundle's `also` back, in a group a person kept,
+    // carries its mark forward; the protocol's tag named with `also`, in
+    // a group with no mark, leaves the fingerprint, which changes, and the
+    // group is marked kept from the fingerprint before. `risk` lists both
+    // as asserted (kept), as it listed the bundle before.
+    edit(&relay, |text| {
+        text.replace(
+            "wire(version = BUNDLE_VERSION)",
+            "wire(version = BUNDLE_VERSION, also = codec::DOC_FORMAT)",
+        )
+    });
+    edit(&codec, |text| {
+        text.replace(
+            "    wire(version = PROTOCOL_VERSION),\n    roundtrip(decode_frame),",
+            "    wire(version = PROTOCOL_VERSION, also = TAG_FRAME),\n    roundtrip(decode_frame),",
+        )
+    });
+    let (out, code) = run(&["wire"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains(
+            "codec.lib.wire: `codec::PROTOCOL_VERSION` = 3 (also codec::TAG_FRAME = 240): \
+             written, also codec::TAG_FRAME = 240 added, kept from fp 464e17c9a92c3291, as \
+             nothing was raised\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "relay.lib.wire: `relay::BUNDLE_VERSION` = 1 (also codec::DOC_FORMAT = 2, \
+             codec::DOC_RULES = 8): written, also codec::DOC_FORMAT = 2 added, also \
+             codec::DOC_RULES = 8 added, kept from fp b59cd218839f0086, as nothing was raised\n"
+        ),
+        "{out}"
+    );
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    // `diff` says so as before: weakened.
+    let (out, code) = run_plain(&wire, &["diff", "--fail-on", "weakened", "HEAD"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        out.starts_with(
+            "wire codec.lib.wire\n  warrant weakened:\n    version codec::PROTOCOL_VERSION = 3 \
+             (also codec::TAG_FRAME = 240 (added)), fp 464e17c9a92c3291 -> c448582d037ac3a3\n      \
+             also codec::TAG_FRAME = 240 added, with no version raised: the fingerprint changed, \
+             and it passes as a bump only because the group names a further version constant \
+             now\n      removed: const codec::TAG_FRAME\n"
+        ),
+        "{out}"
+    );
+    let (risk, _) = run_plain(&wire, &["risk"]);
+    assert!(
+        risk.contains(
+            "\nwire: 6 versions in 2 files: 1 proven, 3 conditional, 2 asserted (kept); "
+        ),
+        "{risk}"
+    );
+    assert!(
+        risk.contains(
+            "\n  codec (lib)\n    codec::PROTOCOL_VERSION = 3 (also codec::TAG_FRAME = 240)\n      \
+             kept from fp 464e17c9a92c3291\n"
+        ),
+        "{risk}"
+    );
+    assert!(
+        risk.contains(
+            "\n  relay (lib)\n    relay::BUNDLE_VERSION = 1 (also codec::DOC_FORMAT = 2, \
+             codec::DOC_RULES = 8)\n      kept from fp b59cd218839f0086\n"
+        ),
+        "{risk}"
+    );
+    commit("further constants named, nothing raised");
+
+    // A real raise clears the mark: old bytes are refused from then on.
+    edit(&codec, |text| {
+        text.replace("PROTOCOL_VERSION: u16 = 3", "PROTOCOL_VERSION: u16 = 4")
+    });
+    edit(&relay, |text| {
+        text.replace("BUNDLE_VERSION: u8 = 1", "BUNDLE_VERSION: u8 = 2")
+    });
+    let (out, code) = run(&["wire"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains(
+            "codec.lib.wire: `codec::PROTOCOL_VERSION` = 4 (also codec::TAG_FRAME = 240): \
+             written, version 3 -> 4\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "relay.lib.wire: `relay::BUNDLE_VERSION` = 2 (also codec::DOC_FORMAT = 2, \
+             codec::DOC_RULES = 8): written, version 1 -> 2\n"
+        ),
+        "{out}"
+    );
+    let (risk, _) = run_plain(&wire, &["risk"]);
+    assert!(
+        risk.contains("\nwire: 6 versions in 2 files: 3 proven, 3 conditional; "),
+        "{risk}"
+    );
+    assert!(!risk.contains("kept from"), "{risk}");
     std::fs::remove_dir_all(&repo).unwrap();
 }
 

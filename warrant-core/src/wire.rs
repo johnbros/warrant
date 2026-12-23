@@ -891,8 +891,71 @@ pub fn moved(old: &Block, new: &Block) -> Vec<String> {
     sets("root", &old.roots, &new.roots);
     sets("end", &old.ends, &new.ends);
     sets("package", &old.packages, &new.packages);
-    sets("open end", &old.open, &new.open);
+    // Open ends by name and reason, the `, in ...` note left out (#114):
+    // one whose note alone changed is neither added nor removed, and gets
+    // a line of its own.
+    let open = |block: &Block| -> BTreeMap<String, (String, Option<String>)> {
+        block
+            .open
+            .iter()
+            .map(|line| {
+                let (end, members) = open_parts(line);
+                (end.to_owned(), (line.clone(), members.map(str::to_owned)))
+            })
+            .collect()
+    };
+    let (was, now) = (open(old), open(new));
+    for (end, (line, _)) in &now {
+        if !was.contains_key(end) {
+            lines.push(format!("open end added: {line}"));
+        }
+    }
+    for (end, (line, _)) in &was {
+        if !now.contains_key(end) {
+            lines.push(format!("open end removed: {line}"));
+        }
+    }
+    for (end, (_, members)) in &now {
+        let Some((_, before)) = was.get(end) else {
+            continue;
+        };
+        if before == members {
+            continue;
+        }
+        lines.push(match (before, members) {
+            (None, Some(members)) => format!("open end {end}, now in {members}"),
+            (Some(before), Some(members)) => {
+                format!("open end {end}, now in {members} (was in {before})")
+            }
+            (Some(before), None) => {
+                format!("open end {end}, now in no member it names (was in {before})")
+            }
+            (None, None) => unreachable!("the notes differ"),
+        });
+    }
     lines
+}
+
+/// An open end's line, `<name>: <why>[, in <members>]`, split into the
+/// end and its reason, and the members the note names (#108), if any.
+/// The note is not hashed, so `diff` compares open ends without it (#114).
+pub fn open_parts(line: &str) -> (&str, Option<&str>) {
+    for why in [OPEN_TRAIT, OPEN_VALUE, OPEN_CRATE] {
+        let end = format!(": {why}");
+        if line.ends_with(&end) {
+            return (line, None);
+        }
+        if let Some(at) = line.find(&format!("{end}, in ")) {
+            let split = at + end.len();
+            return (&line[..split], Some(&line[split + ", in ".len()..]));
+        }
+    }
+    // A reason this tool does not write (a file written by hand): the
+    // last note.
+    match line.rfind(", in ") {
+        Some(at) => (&line[..at], Some(&line[at + ", in ".len()..])),
+        None => (line, None),
+    }
 }
 
 impl WireFile {
@@ -1785,6 +1848,9 @@ pub fn write(
         let constant = new.constant.clone();
         let old = files.get(&file).and_then(|f| f.block(&constant));
         let kept = keep.contains(&constant);
+        // Whether a further constant named with nothing raised kept the
+        // group's mark (#115).
+        let mut carried = false;
         let (block, outcome) = match old {
             None => (new.clone(), Outcome::Added),
             Some(old) => {
@@ -1798,8 +1864,27 @@ pub fn write(
                         old.clone(),
                         Outcome::Refused(lowered_error(&constant, &versioning, &place)),
                     )
-                } else if versioning.bumped() {
+                } else if !versioning.raised.is_empty() {
+                    // A real bump: old bytes are refused from now on, and
+                    // the mark goes.
                     (new.clone(), written())
+                } else if versioning.bumped() {
+                    // A further constant named with nothing raised (#115):
+                    // a keep in all but name. The mark is carried forward,
+                    // or, if the fingerprint changed, made from the one
+                    // before.
+                    let mut block = new.clone();
+                    block.kept_from = old
+                        .kept_from
+                        .or((old.fingerprint != new.fingerprint).then_some(old.fingerprint));
+                    let mut outcome = written();
+                    if let (Some(from), Outcome::Written { changes, .. }) =
+                        (block.kept_from, &mut outcome)
+                    {
+                        changes.push(format!("kept from fp {from}, as nothing was raised"));
+                        carried = true;
+                    }
+                    (block, outcome)
                 } else if old.fingerprint == new.fingerprint {
                     // The members are the same; keep the mark.
                     let mut block = new.clone();
@@ -1821,7 +1906,7 @@ pub fn write(
                 }
             }
         };
-        if kept && !matches!(outcome, Outcome::Kept { .. }) {
+        if kept && !carried && !matches!(outcome, Outcome::Kept { .. }) {
             written.notes.push(format!(
                 "`--keep {constant}` kept nothing: {}",
                 match &outcome {
@@ -2987,6 +3072,80 @@ mod tests {
         );
         assert_eq!(stale.len(), 1);
         assert_eq!(stale[0].notes, ["also codec::RULES = 7 removed"]);
+
+        // Named with nothing raised, in a group a person kept (#115): a keep
+        // in all but name, so the mark is carried forward.
+        let mut marked = WireFile::parse(&committed[0].1).unwrap();
+        for block in &mut marked.blocks {
+            if block.constant == "codec::SAVE_VERSION" {
+                block.kept_from = Some(Digest(1));
+            }
+        }
+        let carried = write(
+            &super::groups(&more, &origins()),
+            &Evidences::new(),
+            &[("codec.lib.wire".to_owned(), marked.render())],
+            "warrant",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            outcome(&carried, "codec::SAVE_VERSION"),
+            Outcome::Written {
+                changes: vec![
+                    "also codec::RULES = 7 added".to_owned(),
+                    format!("kept from fp {}, as nothing was raised", Digest(1)),
+                ],
+                bumped: true
+            }
+        );
+        let carried = WireFile::parse(carried.files[0].1.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            carried.block("codec::SAVE_VERSION").unwrap().kept_from,
+            Some(Digest(1))
+        );
+        // With no mark and the fingerprint changed, the mark is made from
+        // the fingerprint before.
+        let before = WireFile::parse(&committed[0].1)
+            .unwrap()
+            .block("codec::SAVE_VERSION")
+            .unwrap()
+            .fingerprint;
+        let mut changed_more = more.clone();
+        changed_more[0].items[1].digest = item_digest("pub fn put_u32() { x(); }");
+        let made = run(&changed_more);
+        assert_eq!(
+            outcome(&made, "codec::SAVE_VERSION"),
+            Outcome::Written {
+                changes: vec![
+                    "also codec::RULES = 7 added".to_owned(),
+                    format!("kept from fp {before}, as nothing was raised"),
+                ],
+                bumped: true
+            }
+        );
+        assert!(matches!(
+            outcome(&made, "codec::PROTOCOL_VERSION"),
+            Outcome::Refused(_)
+        ));
+        // A real raise clears the mark.
+        let mut raised_marked = WireFile::parse(&committed[0].1).unwrap();
+        for block in &mut raised_marked.blocks {
+            block.kept_from = Some(Digest(1));
+        }
+        let cleared = write(
+            &super::groups(&also_units("3", "8", true), &origins()),
+            &Evidences::new(),
+            &[("codec.lib.wire".to_owned(), raised_marked.render())],
+            "warrant",
+            &[],
+        )
+        .unwrap();
+        let cleared = WireFile::parse(cleared.files[0].1.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            cleared.block("codec::PROTOCOL_VERSION").unwrap().kept_from,
+            None
+        );
     }
 
     #[test]

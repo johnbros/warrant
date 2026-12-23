@@ -1313,7 +1313,9 @@ pub(crate) fn read_all(
 ///   through, so a file written by hand or by an older tool);
 /// - a higher version: coverage, with a note if the fingerprint did not
 ///   move; a lower one: voided;
-/// - an open end added: warrant weakened; removed: strengthened;
+/// - an open end added: warrant weakened; removed: strengthened; open
+///   ends are compared by name and reason, so one whose `, in ...` note
+///   alone changed is neither, and is listed as a line of no class (#114);
 /// - a block added: coverage; removed: warrant weakened, since the code may
 ///   still be there with nothing guarding its encoding.
 ///
@@ -1423,7 +1425,10 @@ fn side_text((version, also, fp): &WireSide) -> String {
 /// member that changed, was added or was removed is reached by a root a
 /// golden call covers, at each revision that has it (no outside line names
 /// it there): golden bytes test what the encoder writes, and say nothing
-/// of a decoder. Otherwise warrant weakened, saying why.
+/// of a decoder. Otherwise warrant weakened, saying why: first, whether
+/// the head's golden lines with values are all new in this change, by line
+/// or by file (#116); then whether a golden file changed or is missing on
+/// a side; then what they do not cover.
 fn kept_change(
     constant: &str,
     old_file: Option<&WireFile>,
@@ -1453,6 +1458,26 @@ fn kept_change(
         .filter(|path| !golden.unchanged(path))
         .collect();
     let kept = "kept: a person says the bytes did not change";
+    // Checked first (#116): the head's lines that count values are all new
+    // here, by line or by file (the base had no line for the file, or did
+    // not hold the file), so their bytes say nothing of the bytes before.
+    let new_here = |line: &&GoldenEvidence| {
+        !old_lines.iter().any(|old| old.path == line.path)
+            || !matches!(golden.base.get(&line.path), Some(Some(_)))
+    };
+    let backing: Vec<&GoldenEvidence> = new_lines
+        .iter()
+        .filter(|line| line.values.backs())
+        .collect();
+    if !backing.is_empty() && backing.iter().all(new_here) {
+        return Change::new(
+            Some(Class::Weakened),
+            format!(
+                "{kept}; its golden bytes were first recorded in this change, so they say \
+                 nothing of the bytes before it"
+            ),
+        );
+    }
     if !changed.is_empty() {
         return Change::new(
             Some(Class::Weakened),
@@ -1501,15 +1526,6 @@ fn kept_change(
         return Change::new(
             Some(Class::Coverage),
             format!("kept; golden bytes unchanged: {}", quoted(&covered)),
-        );
-    }
-    if new_lines.iter().any(|line| line.values.backs()) {
-        return Change::new(
-            Some(Class::Weakened),
-            format!(
-                "{kept}; its golden bytes were first recorded in this change, so they say \
-                 nothing of the bytes before it"
-            ),
         );
     }
     Change::new(Some(Class::Weakened), kept.to_owned())
@@ -2720,7 +2736,7 @@ store (lib)
             format!("golden codec::{constant} `{path}`: {values}, by `frames::g`\n")
         };
         let blocks = |fp: &str, kept: bool| {
-            ["CHANGED", "COVERED", "FRESH", "NONE"]
+            ["CHANGED", "COVERED", "FRESH", "NEW", "NONE", "UNCOMMITTED"]
                 .map(|constant| block(constant, fp, kept))
                 .concat()
         };
@@ -2738,8 +2754,10 @@ store (lib)
             )
         };
         let outside = "outside golden codec::DECODER: fn codec::decode\n";
+        // `NEW`'s line and file are both new, and `UNCOMMITTED`'s file
+        // is (#116): first recorded, not "golden bytes changed".
         let base = wire(&format!(
-            "{}{}{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}{}",
             blocks(a, false),
             decoder(a, "2222222222222222", false),
             line("DECODER", "d.hex", "1 value"),
@@ -2750,9 +2768,10 @@ store (lib)
             line("GONE", "g.hex", "1 value"),
             line("LESS", "l.hex", "3 values"),
             line("MORE", "m.hex", "3 values"),
+            line("UNCOMMITTED", "u.hex", "no file"),
         ));
         let head = wire(&format!(
-            "{}{}{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}{}{}",
             blocks(b, true),
             decoder(b, "3333333333333333", true),
             line("DECODER", "d.hex", "1 value"),
@@ -2763,6 +2782,8 @@ store (lib)
             line("FRESH", "f.hex", "1 value"),
             line("LESS", "l.hex", "2 values"),
             line("MORE", "m.hex", "no file"),
+            line("NEW", "n.hex", "1 value"),
+            line("UNCOMMITTED", "u.hex", "1 value"),
         ));
         let bytes = |text: &str| Some(Some(text.as_bytes().to_vec()));
         let mut golden = GoldenBytes::default();
@@ -2776,10 +2797,14 @@ store (lib)
             golden.base.insert(path.to_owned(), bytes(base).unwrap());
             golden.head.insert(path.to_owned(), bytes(head).unwrap());
         }
+        for path in ["n.hex", "u.hex"] {
+            golden.base.insert(path.to_owned(), None);
+            golden.head.insert(path.to_owned(), bytes(path).unwrap());
+        }
         assert_eq!(
             golden_paths(std::slice::from_ref(&head)),
             [
-                "a.hex", "b.hex", "c.hex", "d.hex", "f.hex", "l.hex", "m.hex"
+                "a.hex", "b.hex", "c.hex", "d.hex", "f.hex", "l.hex", "m.hex", "n.hex", "u.hex"
             ]
             .map(str::to_owned)
             .into_iter()
@@ -2806,24 +2831,33 @@ wire codec.lib.wire
       changed: fn codec::decode
     version codec::FRESH = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
       fingerprint changed under version 7, kept: a person says the bytes did not change; its golden bytes were first recorded in this change, so they say nothing of the bytes before it
+    version codec::NEW = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      fingerprint changed under version 7, kept: a person says the bytes did not change; its golden bytes were first recorded in this change, so they say nothing of the bytes before it
     version codec::NONE = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
       fingerprint changed under version 7, kept: a person says the bytes did not change
+    version codec::UNCOMMITTED = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      fingerprint changed under version 7, kept: a person says the bytes did not change; its golden bytes were first recorded in this change, so they say nothing of the bytes before it
     removed: golden codec::GONE `g.hex`: 1 value, by `frames::g`
       no test checks these golden bytes against the group any more
     golden codec::LESS `l.hex`: 3 values, by `frames::g` -> 2 values, by `frames::g`
       fewer golden values: 3 -> 2
     golden codec::MORE `m.hex`: 3 values, by `frames::g` -> no file, by `frames::g`
       the golden file holds no values a test checks now (no file)
+  strengthened:
+    golden codec::UNCOMMITTED `u.hex`: no file, by `frames::g` -> 1 value, by `frames::g`
+      the golden file holds values a test checks now
   coverage:
     version codec::COVERED = 7, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
       fingerprint changed under version 7, kept; golden bytes unchanged: `a.hex`, `b.hex`
     added: golden codec::FRESH `f.hex`: 1 value, by `frames::g`
       golden bytes recorded for the group, 1 value, by `frames::g`
+    added: golden codec::NEW `n.hex`: 1 value, by `frames::g`
+      golden bytes recorded for the group, 1 value, by `frames::g`
 "
         );
         // Without the golden files' bytes, no kept change is covered.
         let report = report(&[base], &[head]);
-        assert_eq!(report.count(Class::Weakened), 8);
+        assert_eq!(report.count(Class::Weakened), 10);
     }
 
     /// Each class of a wire block's change (M4a), under the file's heading
@@ -2911,6 +2945,91 @@ wire codec.lib.wire
                 "version `codec::V`: `7, fp aaaaaaaaaaaaaaaa` → `8, fp aaaaaaaaaaaaaaaa`"
             ),
             "{markdown}"
+        );
+    }
+
+    /// Open ends are compared by name and reason (#114): a file written
+    /// before the `, in ...` note (#108) and rewritten after it, with no
+    /// change to the code, is not weakened; a note that names another
+    /// member is a line of its own, of no class; an open end really added
+    /// or removed is classed as before.
+    #[test]
+    fn open_end_notes() {
+        let why = "dynamic dispatch, or a generic parameter whose type is not known";
+        let block = |constant: &str, fp: &str, open: &[String]| {
+            let open: String = open.iter().map(|line| format!("  open {line}\n")).collect();
+            format!(
+                "version codec::{constant} = 1, fp {fp}\n  roots: codec::encode\n  \
+                 fn codec::encode 1111111111111111\n{open}"
+            )
+        };
+        let read = format!("alloc::io::read::Read::read_exact: {why}");
+        let write = format!("core::io::write::Write::write_all: {why}");
+        let value = "fn(u8) -> u8: a call through a function value".to_owned();
+        let (a, b) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb");
+        let base = wire(&format!(
+            "{}\n{}\n{}",
+            block("FORMAT", a, std::slice::from_ref(&read)),
+            block(
+                "MOVED",
+                a,
+                &[format!("{read}, in codec::read_u32"), value.clone()]
+            ),
+            block("OPENED", a, std::slice::from_ref(&read)),
+        ));
+        let head = wire(&format!(
+            "{}\n{}\n{}",
+            block("FORMAT", a, &[format!("{read}, in codec::read_u32")]),
+            block(
+                "MOVED",
+                a,
+                &[
+                    format!("{read}, in codec::read_word"),
+                    format!("{value}, in codec::encode")
+                ]
+            ),
+            block(
+                "OPENED",
+                b,
+                &[read.clone(), format!("{write}, in codec::encode")]
+            ),
+        ));
+        let notes = report(std::slice::from_ref(&base), &[head]);
+        assert_eq!(
+            notes.to_string(),
+            format!(
+                "\
+wire codec.lib.wire
+  voided:
+    version codec::OPENED = 1, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      fingerprint changed without a version bump (still 1)
+      open end added: {write}, in codec::encode
+  coverage:
+    version codec::FORMAT = 1, fp aaaaaaaaaaaaaaaa
+      the block changed
+      open end {read}, now in codec::read_u32
+    version codec::MOVED = 1, fp aaaaaaaaaaaaaaaa
+      the block changed
+      open end {read}, now in codec::read_word (was in codec::read_u32)
+      open end {value}, now in codec::encode
+"
+            )
+        );
+        assert_eq!(notes.count(Class::Weakened), 0);
+        // The other way, a note dropped.
+        let dropped = report(
+            &[wire(&block(
+                "FORMAT",
+                a,
+                &[format!("{read}, in codec::read_u32")],
+            ))],
+            &[wire(&block("FORMAT", a, std::slice::from_ref(&read)))],
+        );
+        assert!(
+            dropped.to_string().ends_with(&format!(
+                "      open end {read}, now in no member it names (was in codec::read_u32)\n"
+            )),
+            "{dropped}"
         );
     }
 
