@@ -1,29 +1,68 @@
 error: `wide::area` is declared `pure` but calls `wide::square`, which has effect `may_panic`
-  --> $DIR/implicit_requires_fail.rs:31:9
+  --> $DIR/implicit_requires_fail.rs:68:9
    |
 LL |         square(w) / 2
    |         ^^^^^^^^^
    |
 note: `wide::square` is declared here
-  --> $DIR/implicit_requires_fail.rs:18:5
+  --> $DIR/implicit_requires_fail.rs:19:5
    |
 LL |     pub fn square(x: u32) -> u32 {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = note: `wide::square` is proven not to panic by flux only for the arguments its `requires` allows (`by(flux, requires)`), so a caller without a fresh proof of its own is charged `may_panic` for calling it
+   = note: `wide::square` is proven not to panic by flux only for the arguments its `requires` allows (`by(flux[overflow], requires)`), so a caller without a fresh proof of its own is charged `may_panic` for calling it, as `implicit_panics` selects `overflow` in its module
    = note: `#[deny(warrant_effects)]` on by default
 
 error: `narrow::first` is declared `pure` but calls `wide::at`, which has effect `may_panic`
-  --> $DIR/implicit_requires_fail.rs:47:9
+  --> $DIR/implicit_requires_fail.rs:84:9
    |
 LL |         super::wide::at(xs, 0)
    |         ^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `wide::at` is declared here
-  --> $DIR/implicit_requires_fail.rs:24:5
+  --> $DIR/implicit_requires_fail.rs:25:5
    |
 LL |     pub fn at(xs: &[u32], i: usize) -> u32 {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = note: `wide::at` is proven not to panic by flux only for the arguments its `requires` allows (`by(flux, requires)`), so a caller without a fresh proof of its own is charged `may_panic` for calling it
+   = note: `wide::at` is proven not to panic by flux only for the arguments its `requires` allows (`by(flux[bounds], requires)`), so a caller without a fresh proof of its own is charged `may_panic` for calling it, as `implicit_panics` selects `bounds` in its module
 
-error: aborting due to 2 previous errors
+error: `narrow::second` is declared `pure` but calls `wide::next`, which has effect `may_panic`
+  --> $DIR/implicit_requires_fail.rs:90:9
+   |
+LL |         super::wide::next(Some(x))
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `wide::next` is declared here
+  --> $DIR/implicit_requires_fail.rs:32:5
+   |
+LL |     pub fn next(x: Option<u32>) -> u32 {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `wide::next` is proven not to panic by flux only for the arguments its `requires` allows (`by(flux[may_panic, overflow], requires)`), so a caller without a fresh proof of its own is charged `may_panic` for calling it
+
+error: `narrow::either` is declared `pure` but calls `wide::even`, which has effect `may_panic`
+  --> $DIR/implicit_requires_fail.rs:102:9
+   |
+LL |         super::wide::even(xs, 0) ^ super::wide::odd(xs, 0)
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `wide::even` is declared here
+  --> $DIR/implicit_requires_fail.rs:49:5
+   |
+LL |     pub fn even(xs: &[u32], i: usize) -> u32 {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `wide::even` is proven not to panic by flux only for the arguments its `requires` allows (`by(flux[bounds], requires)`), so a caller without a fresh proof of its own is charged `may_panic` for calling it, as `implicit_panics` selects `bounds` in its module
+
+error: `narrow::either` is declared `pure` but calls `wide::odd`, which has effect `may_panic`
+  --> $DIR/implicit_requires_fail.rs:102:36
+   |
+LL |         super::wide::even(xs, 0) ^ super::wide::odd(xs, 0)
+   |                                    ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `wide::odd` is declared here
+  --> $DIR/implicit_requires_fail.rs:54:5
+   |
+LL |     pub fn odd(xs: &[u32], i: usize) -> u32 {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `wide::odd` is proven not to panic by flux only for the arguments its `requires` allows (`by(flux[bounds], requires)`), so a caller without a fresh proof of its own is charged `may_panic` for calling it, as `implicit_panics` selects `bounds` in its module
+
+error: aborting due to 5 previous errors
 

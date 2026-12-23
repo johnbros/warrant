@@ -1,4 +1,4 @@
-# warrant claims v9: crate `types` (lib). Written by warrant-lint; do not edit.
+# warrant claims v10: crate `types` (lib). Written by warrant-lint; do not edit.
 <std::vec::Vec<u8> as Sink>::write = pure
 be::put_u32 = deterministic, pure
 bytes::get_u32 = deterministic, pure

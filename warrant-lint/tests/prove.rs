@@ -129,7 +129,7 @@ fn prove_from_recorded_flux_output() {
         report.starts_with(
             "error: `warrant/fx.lib.claims` is not what warrant-lint computed for `fx (lib)`\n  \
              = note: line 15 is `mul24 = pure` in the file, and warrant-lint computed `mul24 = \
-             pure  # by(flux, requires)`\n"
+             pure  # by(flux[overflow], requires)`\n"
         ),
         "{report}"
     );

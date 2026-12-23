@@ -22,7 +22,7 @@
 //! item→3f1c…→pricing::quote→fn→1b0e5c2d7a9f3e41
 //! uses→3f1c…→c2d0…
 //! end→3f1c…→core→core::num::<impl u32>::to_le_bytes→written
-//! snapshot→# warrant claims v9: crate `store` (lib). Written by warrant-lint; do not edit.
+//! snapshot→# warrant claims v10: crate `store` (lib). Written by warrant-lint; do not edit.
 //! snapshot→pricing::quote = effects(db_read)
 //! ```
 //!

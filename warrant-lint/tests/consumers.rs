@@ -1250,6 +1250,13 @@ pub fn halve(x: Option<u32>) -> u32 {
     x.unwrap() / 2
 }
 
+/// The square, proven only under its `requires`, where `implicit_panics`
+/// selects `overflow`.
+#[warrant(pure)]
+pub fn squared(x: u32) -> u32 {
+    x * x
+}
+
 /// A third of the value; panics on `None`, and has no proof.
 #[warrant(effects(may_panic))]
 pub fn third(x: Option<u32>) -> u32 {
@@ -1267,6 +1274,23 @@ use warrant_macros::warrant;
 #[warrant(pure)]
 pub fn half_of(x: u32) -> u32 {
     store::proved::halve(Some(x))
+}
+
+/// Not charged for `squared`'s overflow, a kind not selected here (#120).
+#[warrant(pure)]
+pub fn area(x: u32) -> u32 {
+    store::proved::squared(x)
+}
+
+/// Where `implicit_panics` selects `overflow`.
+pub mod wide {
+    use warrant_macros::warrant;
+
+    /// Charged for `squared`'s overflow.
+    #[warrant(pure)]
+    pub fn area(x: u32) -> u32 {
+        store::proved::squared(x)
+    }
 }
 
 /// A third of `x`, by a function of `store` with no proof.
@@ -1304,7 +1328,8 @@ fn check_proofs_on_a_copy_of_the_shop() {
         text.replace(
             "snapshot = \"warrant\"\n",
             "snapshot = \"warrant\"\nverifier = \"flux\"\n",
-        )
+        ) + "\n[warrant_lint.implicit_panics]\n\"store::proved\" = [\"overflow\"]\n\
+             \"app::halving::wide\" = [\"overflow\"]\n"
     });
     std::fs::write(shop.join("store/src/proved.rs"), PROVED).unwrap();
     edit(&shop.join("store/src/lib.rs"), |text| {
@@ -1327,13 +1352,17 @@ fn check_proofs_on_a_copy_of_the_shop() {
         "\n{stderr}"
     );
     let dump = stdout(&output);
-    let line = dump
-        .lines()
-        .find(|line| line.trim_start().starts_with("item fn proved::halve "))
-        .unwrap_or_else(|| panic!("no fingerprint for `proved::halve`\n{dump}"));
-    assert!(!line.contains("the lint's"), "{line}");
-    let fp = line.rsplit(", fp ").next().unwrap().to_owned();
-    assert_eq!(fp.len(), 16, "{line}");
+    let fp_of = |path: &str| {
+        let line = dump
+            .lines()
+            .find(|line| line.trim_start().starts_with(&format!("item fn {path} ")))
+            .unwrap_or_else(|| panic!("no fingerprint for `{path}`\n{dump}"));
+        assert!(!line.contains("the lint's"), "{line}");
+        let fp = line.rsplit(", fp ").next().unwrap().to_owned();
+        assert_eq!(fp.len(), 16, "{line}");
+        fp
+    };
+    let fp = fp_of("proved::halve");
 
     // A fresh entry with `requires`: `store` passes, with the mark, and
     // `half_of` in `app` is charged for the call. The proofs file is new,
@@ -1341,7 +1370,12 @@ fn check_proofs_on_a_copy_of_the_shop() {
     let proofs = shop.join("warrant/store.lib.proofs");
     std::fs::write(
         &proofs,
-        format!("{PROOFS_HEADER}proved::halve = verified, requires  # fp {fp}\n"),
+        format!(
+            "{PROOFS_HEADER}proved::halve = verified, requires  # fp {}\n\
+             proved::squared = verified, requires  # fp {}\n",
+            fp,
+            fp_of("proved::squared")
+        ),
     )
     .unwrap();
     std::fs::write(shop.join("store/src/proved.rs"), PROVED).unwrap();
@@ -1362,21 +1396,38 @@ fn check_proofs_on_a_copy_of_the_shop() {
     assert!(
         stderr.contains(
             "= note: `store::proved::halve` is proven not to panic by flux only for the \
-             arguments its `requires` allows (`by(flux, requires)`), so a caller without a fresh \
-             proof of its own is charged `may_panic` for calling it"
+             arguments its `requires` allows (`by(flux[may_panic], requires)`), so a caller without \
+             a fresh proof of its own is charged `may_panic` for calling it\n"
         ),
         "\n{stderr}"
     );
+    // `squared`'s mark says its proof discharged an overflow, so it charges
+    // only the caller whose module selects that kind (#120).
+    assert!(
+        stderr.contains(
+            "error: `halving::wide::area` is declared `pure` but calls `store::proved::squared`, \
+             which has effect `may_panic`"
+        ) && stderr.contains(
+            "(`by(flux[overflow], requires)`), so a caller without a fresh proof of its own is \
+             charged `may_panic` for calling it, as `implicit_panics` selects `overflow` in its \
+             module\n"
+        ),
+        "\n{stderr}"
+    );
+    assert!(!stderr.contains("`halving::area` is"), "\n{stderr}");
     let claims = std::fs::read_to_string(shop.join("warrant/store.lib.claims")).unwrap();
     assert!(
-        claims.contains("\nproved::halve = pure  # by(flux, requires)\n"),
+        claims.contains(
+            "\nproved::halve = pure  # by(flux[may_panic], requires)\nproved::squared = pure  # \
+             by(flux[overflow], requires)\n"
+        ),
         "\n{claims}"
     );
     let output = warrant(&shop, &["check"], &[]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stdout(&output),
-        "error: `cargo dylint` reported 15 errors, printed above\n\ncheck failed: 1 error\n",
+        "error: `cargo dylint` reported 16 errors, printed above\n\ncheck failed: 1 error\n",
         "\n{stderr}"
     );
 

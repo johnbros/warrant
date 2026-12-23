@@ -1,4 +1,4 @@
-# warrant claims v9: crate `fx` (bin). Written by warrant-lint; do not edit.
+# warrant claims v10: crate `fx` (bin). Written by warrant-lint; do not edit.
 ratio = effects(may_panic)
 shifted = effects(may_panic)
 square = pure

@@ -2132,9 +2132,9 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
     #[test]
     fn proofs() {
         let body_text = "\
-lerp = deterministic, pure  # by(flux)
+lerp = deterministic, pure  # by(flux[may_panic])
 plain = pure
-square = deterministic, pure  # by(flux, requires)
+square = deterministic, pure  # by(flux[overflow], requires)
 ";
         let proofs = (
             "fx.lib.proofs".to_owned(),
@@ -2175,7 +2175,7 @@ asserted by flux: functions the verifier takes on trust (`trusted` in a proofs f
 
 conditional: proven apart from what callers pass, or, under `by(flux, requires)`, for the arguments the proof's `requires` allows; callers with claims are checked at the call, callers without are not
   fx (lib)
-    square = deterministic, pure  # by(flux, requires)
+    square = deterministic, pure  # by(flux[overflow], requires)
       pure: by(flux, requires)
 "
         );
@@ -2230,7 +2230,7 @@ conditional: proven apart from what callers pass, or, under `by(flux, requires)`
 
         // With a mark in one crate, the verifier is trusted for that one.
         let marked = [
-            file("fx.lib", "lerp = pure  # by(flux)\n"),
+            file("fx.lib", "lerp = pure  # by(flux[may_panic])\n"),
             proofs("fx.lib", "fx", two),
             file("gx.lib", "lerp = pure\n"),
             proofs("gx.lib", "gx", one),

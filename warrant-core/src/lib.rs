@@ -59,7 +59,7 @@ use std::fmt;
 
 pub use defaults::{DefaultError, DefaultErrorKind, Defaults};
 pub use grammar::{ClaimsBuilder, SyntaxError};
-pub use implicit::{ImplicitPanics, PanicKind};
+pub use implicit::{ImplicitPanics, PanicKind, Panics};
 pub use snapshot::{
     Marks, ProofMark, ReadError, ReadErrorKind, SNAPSHOT_MARKS, SNAPSHOT_OLDEST_READ,
     SNAPSHOT_SEPARATOR, SNAPSHOT_VERSION, Snapshot, SnapshotFile, SnapshotLine,

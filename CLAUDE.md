@@ -63,7 +63,9 @@ Don't start later milestones without being asked.
   the lint at another rev). Proofs files from Flux (M3c-2) are read:
   `warrant-core/src/proofs.rs` is the format, `check` reports stale ones
   (`check::stale_proofs`, from the lint's `fp` facts records), and `diff`
-  and `risk` read their `by(..)` marks and headers. `prove` (M3c-3) writes
+  and `risk` read their headers and the snapshots' `by(flux[..])` marks,
+  which list the kinds of panic discharged (#120,
+  `warrant_core::implicit::Panics`). `prove` (M3c-3) writes
   them: it runs `cargo dylint` for the `fp`, `site` and `flux` records
   (Flux's attributes, read from the source, `warrant-core/src/flux.rs`),
   then Flux, at the commit `[warrant_lint] verifier = { name = "flux",

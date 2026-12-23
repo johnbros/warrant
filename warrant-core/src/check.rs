@@ -1307,7 +1307,10 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
               uses `check-overflow=strict, no-panic`"
             ]
         );
-        let files = [("fx.lib.proofs".to_owned(), "# warrant claims v9".to_owned())];
+        let files = [(
+            "fx.lib.proofs".to_owned(),
+            "# warrant claims v10".to_owned(),
+        )];
         let found = stale_proofs(&units, "warrant", &files, &[], &expected, &Others::new());
         assert_eq!(found.len(), 1);
         assert!(

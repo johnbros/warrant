@@ -96,7 +96,7 @@
 //! argument after `self`, with its bounds out of order (or also past the
 //! end), which a range with one bound (or none) never has ([`RangePanic`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 
 use warrant_core::implicit::{self, ImplicitPanics, PanicKind, Scoped};
@@ -494,29 +494,13 @@ impl Config {
         self.tables.get(&key).unwrap_or(&self.table)
     }
 
-    /// Builds the claims tables of the table form's values (#113), and of
-    /// the kinds two of them share (a callee's, where only its caller's
-    /// kinds count, [`ImplicitPanics::within`]), other than the default's:
-    /// `before`, the table before the section, with the entries of
+    /// Builds the claims tables of the table form's values (#113), other
+    /// than the default's: `before`, the table before the section, with the entries of
     /// [`IMPLICIT_PANICS`] the value layers, then the section's `claims`.
     fn layer_modules(&mut self, before: Table<Origin>, claims: Option<&toml::Value>) {
-        let mut masks: BTreeSet<u8> = self.implicit.values().map(ImplicitPanics::bits).collect();
-        masks.insert(self.implicit_panics.bits());
-        loop {
-            let more: BTreeSet<u8> = masks
-                .iter()
-                .flat_map(|a| masks.iter().map(move |b| a & b))
-                .filter(|bits| !masks.contains(bits))
-                .collect();
-            if more.is_empty() {
-                break;
-            }
-            masks.extend(more);
-        }
-        let all = ImplicitPanics::list(&PanicKind::ALL);
+        let values: Vec<ImplicitPanics> = self.implicit.values().cloned().collect();
         let default = layer_key(&self.implicit_panics);
-        for mask in masks {
-            let implicit = all.within(mask);
+        for implicit in values {
             let key = layer_key(&implicit);
             if key == default || self.tables.contains_key(&key) {
                 continue;
@@ -1757,8 +1741,7 @@ mod tests {
     }
 
     /// `[warrant_lint.implicit_panics]` (#113): a claims table layered for
-    /// each value, and for the kinds two values share; the section's own
-    /// entries over each.
+    /// each value; the section's own entries over each.
     #[test]
     fn implicit_panics_by_module() {
         let mut config = Config::default();
@@ -1782,7 +1765,6 @@ mod tests {
         assert!(config.implicit.table);
         let source = |table: &Table<Origin>, key: &str| table.lookup(key).map(|entry| entry.source);
         let ops = ImplicitPanics::list(&[PanicKind::Bounds, PanicKind::Overflow]);
-        let bounds = ImplicitPanics::list(&[PanicKind::Bounds]);
         // The default's table is `table`, with `calls` layered.
         assert!(std::ptr::eq(
             config.table_for(&ImplicitPanics::charge()),
@@ -1806,13 +1788,7 @@ mod tests {
             source(table, "std::vec::Vec::index"),
             Some(Origin::DylintToml)
         );
-        // What `"app::ops"` and the default share, for a `requires` callee
-        // in one called from the other.
-        assert!(config.tables.contains_key(&layer_key(&bounds)));
-        let table = config.table_for(&bounds);
-        assert_eq!(source(table, "i32::add"), Some(Origin::Builtin));
-        assert_eq!(source(table, "slice::index"), Some(Origin::ImplicitPanics));
-        assert_eq!(config.tables.len(), 3);
+        assert_eq!(config.tables.len(), 2);
         assert!(!config.divisors.is_empty());
     }
 

@@ -294,7 +294,7 @@ store (lib)
         (
             "",
             "error: claims/old.lib.claims: line 1: the snapshot is format v4, too old to read \
-             (v5 to v9 are read); rerun `cargo dylint` with a newer warrant-lint and commit the \
+             (v5 to v10 are read); rerun `cargo dylint` with a newer warrant-lint and commit the \
              files\n",
             2
         )
@@ -391,7 +391,7 @@ fn fails_before_the_build() {
         (
             String::new(),
             "error: HEAD:warrant/old.lib.claims: line 1: the snapshot is format v4, too old to \
-             read (v5 to v9 are read); rerun `cargo dylint` with a newer warrant-lint and commit \
+             read (v5 to v10 are read); rerun `cargo dylint` with a newer warrant-lint and commit \
              the files\n"
                 .to_owned(),
             2
@@ -1166,15 +1166,23 @@ fn proofs_at_revisions() {
     );
     repo.write(
         "ws/warrant/fx.lib.claims",
-        &(header(9, "fx", "lib") + "lerp = pure\nsquare = pure\n"),
+        &(header(10, "fx", "lib") + "area = pure\nlerp = pure\nsquare = pure\n"),
     );
     repo.commit("unproven");
     repo.write(
         "ws/warrant/fx.lib.claims",
-        &(header(9, "fx", "lib")
-            + "lerp = pure  # by(flux)\nsquare = pure  # by(flux, requires)\n"),
+        &(header(10, "fx", "lib")
+            + "area = pure  # by(flux[overflow], requires)\nlerp = pure  # by(flux[may_panic])\n\
+               square = pure  # by(flux[may_panic], requires)\n"),
     );
-    let entries = "lerp = verified  # fp 1f2e3d4c5b6a7980\n\
+    // Overflow is charged from here on, so `area` never ruled one out.
+    repo.write(
+        "ws/dylint.toml",
+        "[warrant_lint]\nsnapshot = \"warrant\"\nverifier = \"flux\"\n\
+         implicit_panics = [\"overflow\"]\n",
+    );
+    let entries = "area = verified, requires  # fp 0123456789abcdef\n\
+                   lerp = verified  # fp 1f2e3d4c5b6a7980\n\
                    square = verified, requires  # fp 6561cdd6d92b0638\n";
     repo.write(
         "ws/warrant/fx.lib.proofs",
@@ -1191,13 +1199,21 @@ fn proofs_at_revisions() {
         repo.warrant("ws", &["diff", "HEAD~2", "HEAD~1"]),
         (
             "\
+dylint.toml
+  strengthened:
+    [warrant_lint] implicit_panics = unset (\"ignore\") -> [\"overflow\"]  (3 functions)
+      implicit panics now charged: `overflow`; a line without `may_panic` now rules out integer overflow in `+`, `-`, `*` and negation, and shifts too far
+      lines without `may_panic`: fx (lib) 3
 fx (lib)
   voided:
-    square = pure  # (none) -> by(flux, requires)
+    square = pure  # (none) -> by(flux[may_panic], requires)
       panics discharged by flux, under its `requires`: callers without a proof of their own are charged `may_panic` for calling it
   warrant weakened:
-    lerp = pure  # (none) -> by(flux)
+    lerp = pure  # (none) -> by(flux[may_panic])
       panics discharged by flux: may_panic: checked -> proven by flux
+  coverage:
+    area = pure  # (none) -> by(flux[overflow], requires)
+      panics discharged by flux, under its `requires`, of kinds not charged here at base, so never ruled out: `overflow`; callers without a proof of their own are charged `may_panic` for calling it where `implicit_panics` selects `overflow` for their module
 "
             .to_owned(),
             String::new(),
@@ -1208,16 +1224,23 @@ fx (lib)
         repo.warrant("ws", &["diff", "HEAD~1", "HEAD~2"]),
         (
             "\
+dylint.toml
+  voided:
+    [warrant_lint] implicit_panics = [\"overflow\"] -> unset (\"ignore\")  (3 functions)
+      implicit panics no longer charged: `overflow`; a line without `may_panic` no longer rules out integer overflow in `+`, `-`, `*` and negation, and shifts too far
+      lines without `may_panic`: fx (lib) 3
 fx (lib)
   strengthened:
-    lerp = pure  # by(flux) -> (none)
+    area = pure  # by(flux[overflow], requires) -> (none)
+      panics no longer discharged by flux, under its `requires`: may_panic: conditional -> checked, and callers are no longer charged for calling it
+    lerp = pure  # by(flux[may_panic]) -> (none)
       panics no longer discharged by flux: may_panic: proven by flux -> checked
-    square = pure  # by(flux, requires) -> (none)
+    square = pure  # by(flux[may_panic], requires) -> (none)
       panics no longer discharged by flux, under its `requires`: may_panic: conditional -> checked, and callers are no longer charged for calling it
 "
             .to_owned(),
             String::new(),
-            0
+            1
         )
     );
     assert_eq!(
@@ -1226,9 +1249,11 @@ fx (lib)
             "\
 fx (lib)
   voided:
-    lerp = pure  # by(flux)
+    area = pure  # by(flux[overflow], requires)
       flux's settings weakened: setting check-overflow=strict -> check-overflow=lazy
-    square = pure  # by(flux, requires)
+    lerp = pure  # by(flux[may_panic])
+      flux's settings weakened: setting check-overflow=strict -> check-overflow=lazy
+    square = pure  # by(flux[may_panic], requires)
       flux's settings weakened: setting check-overflow=strict -> check-overflow=lazy
 "
             .to_owned(),
@@ -1241,9 +1266,9 @@ fx (lib)
     for line in [
         "trusted for `by(flux)` marks: flux at 0123456789abcdef0123456789abcdef01234567, with \
          settings `check-overflow=strict`, for 64-bit targets: fx (lib)\n",
-        "2 claim items on 2 lines in 1 file: 1 proven (1 of them by flux), 1 not\n",
-        "  conditional: 1\n",
-        "    square = pure  # by(flux, requires)\n      pure: by(flux, requires)\n",
+        "3 claim items on 3 lines in 1 file: 1 proven (1 of them by flux), 2 not\n",
+        "  conditional: 2\n",
+        "    square = pure  # by(flux[may_panic], requires)\n      pure: by(flux, requires)\n",
     ] {
         assert!(map.contains(line), "no {line:?} in\n{map}");
     }

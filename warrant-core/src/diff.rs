@@ -93,7 +93,8 @@ use crate::fingerprint::Digest;
 use crate::proofs::{PROOFS_EXTENSION, ProofsFile};
 use crate::wire::{Block, Evidence, GoldenEvidence, WIRE_EXTENSION, WireFile};
 use crate::{
-    Claims, Defaults, Effect, Marks, Property, ReadError, SnapshotFile, SnapshotLine, Table,
+    Claims, Defaults, Effect, Marks, Panics, ProofMark, Property, ReadError, SnapshotFile,
+    SnapshotLine, Table,
 };
 
 pub use crate::implicit::{ImplicitPanics, Modules, PanicKind, Scoped};
@@ -788,15 +789,20 @@ pub fn diff_with_golden(
     let (base, base_proofs, base_wire) = read_all(base, Side::Base)?;
     let (head, head_proofs, head_wire) = read_all(head, Side::Head)?;
     let names: BTreeSet<&String> = base.keys().chain(head.keys()).collect();
+    let selected = Selected {
+        base: base_settings.scoped(),
+        head: head_settings.scoped(),
+    };
     let mut files = Vec::new();
     let mut kept = Vec::new();
     for name in names {
-        let (mut file, mut unchanged) = diff_file(name, base.get(name), head.get(name));
+        let (mut file, mut unchanged) = diff_file(name, base.get(name), head.get(name), &selected);
         let proofs = proofs_name(name);
         proof_settings(
             name,
             (base.get(name), head.get(name)),
             (base_proofs.get(&proofs), head_proofs.get(&proofs)),
+            &selected,
             &mut file,
             &mut unchanged,
         );
@@ -835,7 +841,7 @@ pub fn diff_with_golden(
         config,
         files,
         warnings: Vec::new(),
-        notes: warn_bump_notes(&base, &head),
+        notes: bump_notes(&base, &head),
         kept,
     })
 }
@@ -1986,6 +1992,7 @@ fn proof_settings(
     name: &str,
     (base, head): (Option<&SnapshotFile>, Option<&SnapshotFile>),
     (base_proofs, head_proofs): (Option<&ProofsFile>, Option<&ProofsFile>),
+    selected: &Selected,
     report: &mut Option<FileReport>,
     unchanged: &mut usize,
 ) {
@@ -2042,7 +2049,11 @@ fn proof_settings(
                 if old == Some(line) {
                     *unchanged = unchanged.saturating_sub(1);
                 }
-                report.entries.push(line_entry(&line.path, old, Some(line)));
+                let charged =
+                    |side, kinds| selected.charged(side, &head.crate_name, &line.path, kinds);
+                report
+                    .entries
+                    .push(line_entry(&line.path, old, Some(line), &charged));
                 report.entries.len() - 1
             }
         };
@@ -2064,7 +2075,9 @@ fn diff_file(
     name: &str,
     base: Option<&SnapshotFile>,
     head: Option<&SnapshotFile>,
+    selected: &Selected,
 ) -> (Option<FileReport>, usize) {
+    let krate = head.or(base).map_or("", |file| file.crate_name.as_str());
     let lines = |file: Option<&SnapshotFile>| file.map(|f| f.lines.clone()).unwrap_or_default();
     let mut base_lines = lines(base);
     let mut head_lines = lines(head);
@@ -2101,13 +2114,22 @@ fn diff_file(
         }
         // Before v8 a finding left at warn level had no mark: a line takes
         // its `warn` marks from the other side's, so the bump itself reports
-        // nothing ([`warn_bump_notes`] says so once, for the whole report).
+        // nothing ([`bump_notes`] says so once, for the whole report).
         if inherits_warn_marks(b, h) {
             inherit_warn_marks(&mut base_lines, &head_lines);
         }
         if inherits_warn_marks(h, b) {
             inherit_warn_marks(&mut head_lines, &base_lines);
         }
+        // Before v10 a `by(...)` mark had no kinds (#120): it takes the
+        // other side's, those charged on its own, so the bump itself reports
+        // nothing ([`bump_notes`] says so).
+        inherit_kinds(b, &mut base_lines, h, |path, kinds| {
+            selected.charged(Side::Base, krate, path, kinds)
+        });
+        inherit_kinds(h, &mut head_lines, b, |path, kinds| {
+            selected.charged(Side::Head, krate, path, kinds)
+        });
     }
     let defaults = |file: Option<&SnapshotFile>| -> BTreeMap<String, Claims> {
         file.map(|f| f.defaults.iter().cloned().collect())
@@ -2201,7 +2223,8 @@ fn diff_file(
             folded.entry(module).or_default().push(path.to_owned());
             continue;
         }
-        entries.push(line_entry(path, old, new));
+        let charged = |side, kinds| selected.charged(side, krate, path, kinds);
+        entries.push(line_entry(path, old, new, &charged));
     }
     for entry in &mut entries {
         if let What::Default {
@@ -2257,10 +2280,59 @@ fn inherits_warn_marks(old: &SnapshotFile, new: &SnapshotFile) -> bool {
             .any(|line| line.marks.warned().next().is_some())
 }
 
-/// The notes for files whose lines took their `warn` marks from the other
-/// side's ([`inherits_warn_marks`]), at most one per side: said for the
-/// whole report, so they show even when nothing changed.
-fn warn_bump_notes(
+/// Gives each of `lines`, `old`'s, whose `by(...)` mark has no kinds, `old`
+/// being older than v10 (#120), those of `new`'s line with the same path
+/// that `charged` says were charged on `old`'s side. Another kind in the
+/// newer mark can't have been in the older one, so it still counts as one
+/// the proof came to discharge.
+fn inherit_kinds(
+    old: &SnapshotFile,
+    lines: &mut [SnapshotLine],
+    new: &SnapshotFile,
+    charged: impl Fn(&str, Panics) -> Panics,
+) {
+    if !inherits_kinds(old, new) {
+        return;
+    }
+    let given = proof_kinds(new);
+    for line in lines {
+        if let Some(proof) = line.marks.proof()
+            && proof.kinds.is_none()
+            && let Some(&kinds) = given.get(line.path.as_str())
+        {
+            line.marks.set_proof(ProofMark {
+                kinds: Some(charged(&line.path, kinds)),
+                ..proof
+            });
+        }
+    }
+}
+
+/// The kinds each line's `by(...)` mark gives, by path.
+fn proof_kinds(file: &SnapshotFile) -> BTreeMap<&str, Panics> {
+    file.lines
+        .iter()
+        .filter_map(|line| Some((line.path.as_str(), line.marks.proof()?.kinds?)))
+        .collect()
+}
+
+/// Whether some of `old`'s lines take the kinds of their `by(...)` marks
+/// from `new`'s ([`inherit_kinds`]).
+fn inherits_kinds(old: &SnapshotFile, new: &SnapshotFile) -> bool {
+    if old.version >= 10 || new.version < 10 {
+        return false;
+    }
+    let given = proof_kinds(new);
+    old.lines
+        .iter()
+        .any(|line| line.marks.proof().is_some() && given.contains_key(line.path.as_str()))
+}
+
+/// The notes for files whose lines took their `warn` marks, or the kinds of
+/// their `by(...)` marks, from the other side's ([`inherits_warn_marks`],
+/// [`inherit_kinds`]), at most one of each per side: said for the whole
+/// report, so they show even when nothing changed.
+fn bump_notes(
     base: &BTreeMap<String, SnapshotFile>,
     head: &BTreeMap<String, SnapshotFile>,
 ) -> Vec<String> {
@@ -2268,23 +2340,32 @@ fn warn_bump_notes(
     for (old_side, new_side, side, other) in
         [(base, head, "base", "head"), (head, base, "head", "base")]
     {
-        let versions: BTreeSet<u32> = old_side
-            .iter()
-            .filter_map(|(name, old)| {
-                let new = new_side.get(name)?;
-                inherits_warn_marks(old, new).then_some(old.version)
-            })
-            .collect();
-        if versions.is_empty() {
-            continue;
+        let versions = |inherits: fn(&SnapshotFile, &SnapshotFile) -> bool| {
+            let versions: BTreeSet<u32> = old_side
+                .iter()
+                .filter_map(|(name, old)| {
+                    let new = new_side.get(name)?;
+                    inherits(old, new).then_some(old.version)
+                })
+                .collect();
+            let versions: Vec<String> = versions.iter().map(|v| format!("v{v}")).collect();
+            (!versions.is_empty()).then(|| versions.join(" and "))
+        };
+        if let Some(versions) = versions(inherits_warn_marks) {
+            notes.push(format!(
+                "the {side} is {versions}, which does not mark findings left at warn level, so \
+                 its lines take their `warn` marks from the {other}'s; a warning first left in \
+                 this change is not reported"
+            ));
         }
-        let versions: Vec<String> = versions.iter().map(|v| format!("v{v}")).collect();
-        notes.push(format!(
-            "the {side} is {}, which does not mark findings left at warn level, so its lines \
-             take their `warn` marks from the {other}'s; a warning first left in this change is \
-             not reported",
-            versions.join(" and ")
-        ));
+        if let Some(versions) = versions(inherits_kinds) {
+            notes.push(format!(
+                "the {side} is {versions}, whose `by(..)` marks do not say which kinds of panic \
+                 the proofs discharged, so its lines take them from the {other}'s, less those \
+                 not charged at {side}; a kind already charged that a proof first discharges in \
+                 this change is not reported"
+            ));
+        }
     }
     notes
 }
@@ -2419,8 +2500,14 @@ fn duplicates_entry(path: &str, old: Vec<&SnapshotLine>, new: Vec<&SnapshotLine>
     })
 }
 
-/// The entry for a function's line that changed, was added or was removed.
-fn line_entry(path: &str, old: Option<&SnapshotLine>, new: Option<&SnapshotLine>) -> Entry {
+/// The entry for a function's line that changed, was added or was removed;
+/// `charged` as for [`proof_changes`].
+fn line_entry(
+    path: &str,
+    old: Option<&SnapshotLine>,
+    new: Option<&SnapshotLine>,
+    charged: &dyn Fn(Side, Panics) -> Panics,
+) -> Entry {
     let key = (FUNCTION, path.to_owned());
     let what = What::Function {
         path: path.to_owned(),
@@ -2446,7 +2533,7 @@ fn line_entry(path: &str, old: Option<&SnapshotLine>, new: Option<&SnapshotLine>
         Role::Function
     };
     let mut changes = claim_changes(&old.claims, &new.claims, role);
-    changes.extend(mark_changes(&old.marks, &new.marks));
+    changes.extend(mark_changes(&old.marks, &new.marks, charged));
     Entry {
         class: class_of(&changes),
         key,
@@ -2612,8 +2699,9 @@ fn claim_changes(old: &Claims, new: &Claims, role: Role) -> Vec<Change> {
 /// The changes to a line's marks: lints silenced or no longer silenced
 /// (`allow`, `expect` and `warn` compared as one set), parameters the claims hold
 /// apart from, where the claims come from (the function's own `#[warrant]`,
-/// a default, a claims-table entry), and the `trait` mark.
-fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
+/// a default, a claims-table entry), the proof that discharged its panics
+/// ([`proof_changes`], `charged` as there), and the `trait` mark.
+fn mark_changes(old: &Marks, new: &Marks, charged: &dyn Fn(Side, Panics) -> Panics) -> Vec<Change> {
     let mut changes = Vec::new();
     let lints = |marks: &Marks| -> BTreeMap<String, String> {
         let mut lints: BTreeMap<String, Vec<&str>> = BTreeMap::new();
@@ -2733,65 +2821,7 @@ fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
     if let Some((class, text)) = change {
         changes.push(Change::new(Some(class), text));
     }
-    // A proof by a verifier discharging the lint's `may_panic` charges
-    // (M3c): the claim rests on the verifier and its trusted base, not the
-    // lint's check, so one appearing weakens the warrant, and one gone
-    // strengthens it. A proof that holds only under its `requires` moves the
-    // panic to the callers, which must keep to it: voided for them.
-    match (old.proof(), new.proof()) {
-        (None, Some(proof)) if proof.requires => changes.push(Change::affecting(
-            Class::Voided,
-            format!(
-                "panics discharged by {}, under its `requires`: callers without a proof of \
-                 their own are charged `may_panic` for calling it",
-                proof.verifier
-            ),
-            Affects::Callers,
-        )),
-        (None, Some(proof)) => changes.push(Change::new(
-            Some(Class::Weakened),
-            format!(
-                "panics discharged by {}: may_panic: checked -> proven by {}",
-                proof.verifier, proof.verifier
-            ),
-        )),
-        (Some(before), Some(after)) if !before.requires && after.requires => {
-            changes.push(Change::affecting(
-                Class::Voided,
-                format!(
-                    "the proof by {} now holds only under its `requires`: callers without a \
-                     proof of their own are charged `may_panic` for calling it",
-                    after.verifier
-                ),
-                Affects::Callers,
-            ))
-        }
-        (Some(before), Some(after)) if before.requires && !after.requires => {
-            changes.push(Change::new(
-                Some(Class::Strengthened),
-                format!(
-                    "the proof by {} no longer needs its `requires`",
-                    after.verifier
-                ),
-            ))
-        }
-        (Some(proof), None) if proof.requires => changes.push(Change::new(
-            Some(Class::Strengthened),
-            format!(
-                "panics no longer discharged by {}, under its `requires`: may_panic: \
-                 conditional -> checked, and callers are no longer charged for calling it",
-                proof.verifier
-            ),
-        )),
-        (Some(proof), None) => changes.push(Change::new(
-            Some(Class::Strengthened),
-            format!(
-                "panics no longer discharged by {}: may_panic: proven by {} -> checked",
-                proof.verifier, proof.verifier
-            ),
-        )),
-        _ => {}
-    }
+    changes.extend(proof_changes(old.proof(), new.proof(), charged));
     match (old.is_trait(), new.is_trait()) {
         (false, true) => changes.push(Change::new(
             Some(Class::Coverage),
@@ -2804,6 +2834,226 @@ fn mark_changes(old: &Marks, new: &Marks) -> Vec<Change> {
         _ => {}
     }
     changes
+}
+
+/// The changes to the proof behind a line's `by(...)` mark (M3c). A proof by
+/// a verifier discharging the lint's `may_panic` charges: the claim rests on
+/// the verifier and its trusted base, not the lint's check, so one appearing
+/// weakens the warrant, and one gone strengthens it. A proof that holds only
+/// under its `requires` moves the panic to the callers, which must keep to
+/// it: voided for them, if the line ruled the panic out before.
+///
+/// The marks give the kinds of panic discharged (#120), and `charged` which
+/// of some were charged for the line on a side ([`Selected::charged`]). A
+/// kind not charged at base was not ruled out by the line there, so a proof
+/// under its `requires` for such kinds alone takes nothing from callers:
+/// coverage. That is what turning a kind on for a module and proving its
+/// functions in one change does. Kinds a mark does not give (an older
+/// format's on both sides) are taken to have been charged.
+fn proof_changes(
+    old: Option<ProofMark>,
+    new: Option<ProofMark>,
+    charged: &dyn Fn(Side, Panics) -> Panics,
+) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let (before, after) = match (old, new) {
+        (None, None) => return changes,
+        (None, Some(proof)) if proof.requires => {
+            let verifier = proof.verifier;
+            let callers = callers_charged(proof.kinds);
+            let known = proof
+                .kinds
+                .filter(|&kinds| charged(Side::Base, kinds).is_empty());
+            changes.push(match known {
+                Some(kinds) => Change::affecting(
+                    Class::Coverage,
+                    format!(
+                        "panics discharged by {verifier}, under its `requires`, of kinds not \
+                         charged here at base, so never ruled out: {}; {callers}",
+                        code_list(kinds)
+                    ),
+                    Affects::Callers,
+                ),
+                None => Change::affecting(
+                    Class::Voided,
+                    format!("panics discharged by {verifier}, under its `requires`: {callers}"),
+                    Affects::Callers,
+                ),
+            });
+            return changes;
+        }
+        (None, Some(proof)) => {
+            changes.push(Change::new(
+                Some(Class::Weakened),
+                format!(
+                    "panics discharged by {0}: may_panic: checked -> proven by {0}",
+                    proof.verifier
+                ),
+            ));
+            return changes;
+        }
+        (Some(proof), None) if proof.requires => {
+            changes.push(Change::new(
+                Some(Class::Strengthened),
+                format!(
+                    "panics no longer discharged by {}, under its `requires`: may_panic: \
+                     conditional -> checked, and callers are no longer charged for calling it",
+                    proof.verifier
+                ),
+            ));
+            return changes;
+        }
+        (Some(proof), None) => {
+            changes.push(Change::new(
+                Some(Class::Strengthened),
+                format!(
+                    "panics no longer discharged by {0}: may_panic: proven by {0} -> checked",
+                    proof.verifier
+                ),
+            ));
+            return changes;
+        }
+        (Some(before), Some(after)) => (before, after),
+    };
+    let verifier = after.verifier;
+    match (before.requires, after.requires) {
+        (false, true) => {
+            changes.push(Change::affecting(
+                Class::Voided,
+                format!(
+                    "the proof by {verifier} now holds only under its `requires`: {}",
+                    callers_charged(after.kinds)
+                ),
+                Affects::Callers,
+            ));
+            return changes;
+        }
+        (true, false) => changes.push(Change::new(
+            Some(Class::Strengthened),
+            format!("the proof by {verifier} no longer needs its `requires`"),
+        )),
+        _ => {}
+    }
+    // The kinds the proof came to discharge, or no longer does.
+    let (Some(was), Some(is)) = (before.kinds, after.kinds) else {
+        return changes;
+    };
+    let added = is.without(was);
+    if !added.is_empty() && !after.requires {
+        changes.push(Change::new(
+            Some(Class::Weakened),
+            format!(
+                "more panics discharged by {verifier}: {}: checked -> proven by {verifier}",
+                code_list(added)
+            ),
+        ));
+    } else if !added.is_empty() {
+        let ruled_out = charged(Side::Base, added);
+        let new = added.without(ruled_out);
+        if !ruled_out.is_empty() {
+            changes.push(Change::affecting(
+                Class::Voided,
+                format!(
+                    "more panics discharged by {verifier}, under its `requires`: {}; {}",
+                    code_list(ruled_out),
+                    callers_charged(Some(ruled_out))
+                ),
+                Affects::Callers,
+            ));
+        }
+        if !new.is_empty() {
+            changes.push(Change::affecting(
+                Class::Coverage,
+                format!(
+                    "more panics discharged by {verifier}, under its `requires`, of kinds not \
+                     charged here at base, so never ruled out: {}; {}",
+                    code_list(new),
+                    callers_charged(Some(new))
+                ),
+                Affects::Callers,
+            ));
+        }
+    }
+    let gone = was.without(is);
+    let checked = charged(Side::Head, gone);
+    let dropped = gone.without(checked);
+    if !checked.is_empty() {
+        changes.push(Change::new(
+            Some(Class::Strengthened),
+            format!(
+                "panics no longer discharged by {verifier}: {}: proven by {verifier} -> checked",
+                code_list(checked)
+            ),
+        ));
+    }
+    if !dropped.is_empty() {
+        changes.push(Change::new(
+            None,
+            format!(
+                "panics no longer discharged by {verifier}, of kinds no longer charged here: {}",
+                code_list(dropped)
+            ),
+        ));
+    }
+    changes
+}
+
+/// Who answers for the panics of a function proven only under its
+/// `requires`: callers with no proof of their own, all of them for a panic
+/// that is always charged, and otherwise those whose module's
+/// `implicit_panics` selects one of the kinds (#120).
+fn callers_charged(kinds: Option<Panics>) -> String {
+    let charged = "callers without a proof of their own are charged `may_panic` for calling it";
+    match kinds {
+        Some(kinds) if !kinds.always() => format!(
+            "{charged} where `implicit_panics` selects {} for their module",
+            join_or(kinds)
+        ),
+        _ => charged.to_owned(),
+    }
+}
+
+/// The names of `kinds`, in code quotes: "`bounds` or `overflow`".
+fn join_or(kinds: Panics) -> String {
+    let names: Vec<String> = kinds.names().map(|name| format!("`{name}`")).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// The names of `kinds`, in code quotes, `, `-separated.
+fn code_list(kinds: Panics) -> String {
+    let names: Vec<String> = kinds.names().map(|name| format!("`{name}`")).collect();
+    names.join(", ")
+}
+
+/// What `implicit_panics` selects on both sides, to tell which kinds of
+/// panic were charged for a line (#120).
+struct Selected {
+    base: Scoped,
+    head: Scoped,
+}
+
+impl Selected {
+    /// Those of `kinds` charged for the function `path` of crate `krate` on
+    /// `side`: the ones always charged, and those its module's value there
+    /// selects. The module is read from the path ([`line_module`]).
+    ///
+    /// A kind its module selects on neither side was charged through a
+    /// helper in another module, which the mark doesn't name (or the module
+    /// was misread), so it counts if any entry of the side's setting
+    /// selects it.
+    fn charged(&self, side: Side, krate: &str, path: &str, kinds: Panics) -> Panics {
+        let module = line_module(krate, path);
+        let (this, other) = match side {
+            Side::Base => (&self.base, &self.head),
+            Side::Head => (&self.head, &self.base),
+        };
+        let selects = |scoped: &Scoped| Panics::charged_under(&scoped.for_module(&module).1);
+        let elsewhere = Panics::charged_under(&this.union()).without(selects(other));
+        kinds.and(selects(this) | elsewhere)
+    }
 }
 
 /// Where a line's claims come from.
@@ -3375,19 +3625,19 @@ wire codec.lib.wire
     fn proof_marks() {
         let base = "\
 lerp = deterministic, pure
-mul = deterministic, pure  # by(flux)
-offset = deterministic, pure  # by(flux, requires)
-scale = deterministic, pure  # by(flux)
-square = deterministic, pure  # by(flux, requires)
+mul = deterministic, pure  # by(flux[may_panic])
+offset = deterministic, pure  # by(flux[may_panic], requires)
+scale = deterministic, pure  # by(flux[may_panic])
+square = deterministic, pure  # by(flux[may_panic], requires)
 wrap = deterministic, pure
 ";
         let head = "\
-lerp = deterministic, pure  # by(flux)
+lerp = deterministic, pure  # by(flux[may_panic])
 mul = deterministic, pure
 offset = deterministic, pure
-scale = deterministic, pure  # by(flux, requires)
-square = deterministic, pure  # by(flux)
-wrap = deterministic, pure  # by(flux, requires)
+scale = deterministic, pure  # by(flux[may_panic], requires)
+square = deterministic, pure  # by(flux[may_panic])
+wrap = deterministic, pure  # by(flux[may_panic], requires)
 ";
         let report = report(&[file("fx.lib", base)], &[file("fx.lib", head)]);
         assert_eq!(
@@ -3395,19 +3645,19 @@ wrap = deterministic, pure  # by(flux, requires)
             "\
 fx (lib)
   voided:
-    scale = deterministic, pure  # by(flux) -> by(flux, requires)
+    scale = deterministic, pure  # by(flux[may_panic]) -> by(flux[may_panic], requires)
       the proof by flux now holds only under its `requires`: callers without a proof of their own are charged `may_panic` for calling it
-    wrap = deterministic, pure  # (none) -> by(flux, requires)
+    wrap = deterministic, pure  # (none) -> by(flux[may_panic], requires)
       panics discharged by flux, under its `requires`: callers without a proof of their own are charged `may_panic` for calling it
   warrant weakened:
-    lerp = deterministic, pure  # (none) -> by(flux)
+    lerp = deterministic, pure  # (none) -> by(flux[may_panic])
       panics discharged by flux: may_panic: checked -> proven by flux
   strengthened:
-    mul = deterministic, pure  # by(flux) -> (none)
+    mul = deterministic, pure  # by(flux[may_panic]) -> (none)
       panics no longer discharged by flux: may_panic: proven by flux -> checked
-    offset = deterministic, pure  # by(flux, requires) -> (none)
+    offset = deterministic, pure  # by(flux[may_panic], requires) -> (none)
       panics no longer discharged by flux, under its `requires`: may_panic: conditional -> checked, and callers are no longer charged for calling it
-    square = deterministic, pure  # by(flux, requires) -> by(flux)
+    square = deterministic, pure  # by(flux[may_panic], requires) -> by(flux[may_panic])
       the proof by flux no longer needs its `requires`
 "
         );
@@ -3418,9 +3668,9 @@ fx (lib)
     #[test]
     fn proof_settings_weakened() {
         let body = "\
-lerp = deterministic, pure  # by(flux)
+lerp = deterministic, pure  # by(flux[may_panic])
 plain = pure
-square = deterministic, pure  # by(flux, requires)
+square = deterministic, pure  # by(flux[may_panic], requires)
 ";
         let entries = "lerp = verified  # fp 0000000000000001\n\
                        square = verified, requires  # fp 0000000000000002\n";
@@ -3438,7 +3688,7 @@ square = deterministic, pure  # by(flux, requires)
         let head = [
             file(
                 "fx.lib",
-                "lerp = deterministic, pure  # by(flux)\nplain = pure\n",
+                "lerp = deterministic, pure  # by(flux[may_panic])\nplain = pure\n",
             ),
             proofs('b', " check-overflow=lazy", entries),
         ];
@@ -3449,10 +3699,10 @@ square = deterministic, pure  # by(flux, requires)
 fx (lib)
   note: the proofs are by flux bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb at head, aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa at base; `cargo warrant prove --check` reruns them
   voided:
-    lerp = deterministic, pure  # by(flux)
+    lerp = deterministic, pure  # by(flux[may_panic])
       flux's settings weakened: setting check-overflow=strict -> check-overflow=lazy
   coverage:
-    removed: square = deterministic, pure  # by(flux, requires)
+    removed: square = deterministic, pure  # by(flux[may_panic], requires)
 "
         );
         assert!(report.is_voided());
@@ -3701,6 +3951,212 @@ dylint.toml
             markdown.contains("unset (the checked target’s width)")
                 || markdown.contains("unset (the checked target's width)"),
             "{markdown}"
+        );
+    }
+
+    /// The kinds of panic a proof discharged (#120), against what
+    /// `implicit_panics` charged for the line's module at base.
+    #[test]
+    fn proof_kinds_by_module() {
+        use PanicKind::{Bounds, Overflow};
+        let table = |ops: &[PanicKind]| {
+            let mut settings = implicit(charge());
+            settings.implicit_table = true;
+            settings
+                .implicit_modules
+                .insert("fx::ops", ImplicitPanics::list(ops))
+                .unwrap();
+            settings
+        };
+        // One line's entry, by its marks at base and at head.
+        let run = |was: &str, is: &str, base: &Settings, head: &Settings| {
+            let line = |marks: &str| {
+                let marks = if marks.is_empty() {
+                    String::new()
+                } else {
+                    format!("  # {marks}")
+                };
+                [file("fx.lib", &format!("ops::mul = pure{marks}\n"))]
+            };
+            let report = with_settings(&line(was), &line(is), base.clone(), head.clone());
+            let text = report.to_string();
+            text.split_once("fx (lib)\n")
+                .map_or(String::new(), |(_, entry)| entry.to_owned())
+        };
+        let (narrow, wide) = (table(&[Bounds]), table(&[Bounds, Overflow]));
+
+        // The kind turned on and the function proven in one change: the
+        // line never ruled an overflow out.
+        assert_eq!(
+            run("", "by(flux[overflow], requires)", &narrow, &wide),
+            "  coverage:
+    ops::mul = pure  # (none) -> by(flux[overflow], requires)
+      panics discharged by flux, under its `requires`, of kinds not charged here at base, so \
+never ruled out: `overflow`; callers without a proof of their own are charged `may_panic` for \
+calling it where `implicit_panics` selects `overflow` for their module
+"
+        );
+        // Charged at base already, alone or beside a new kind: voided.
+        let voided = "      panics discharged by flux, under its `requires`: callers without a \
+                      proof of their own are charged `may_panic` for calling it where \
+                      `implicit_panics` selects ";
+        assert_eq!(
+            run("", "by(flux[overflow], requires)", &wide, &wide),
+            format!(
+                "  voided:\n    ops::mul = pure  # (none) -> by(flux[overflow], requires)\n\
+                 {voided}`overflow` for their module\n"
+            )
+        );
+        assert_eq!(
+            run("", "by(flux[bounds, overflow], requires)", &narrow, &wide),
+            format!(
+                "  voided:\n    ops::mul = pure  # (none) -> by(flux[bounds, overflow], \
+                 requires)\n{voided}`bounds` or `overflow` for their module\n"
+            )
+        );
+        // An explicit panic is always charged, so it was ruled out whatever
+        // the setting, and every caller answers for it.
+        assert_eq!(
+            run(
+                "",
+                "by(flux[may_panic, overflow], requires)",
+                &narrow,
+                &wide
+            ),
+            "  voided:
+    ops::mul = pure  # (none) -> by(flux[may_panic, overflow], requires)
+      panics discharged by flux, under its `requires`: callers without a proof of their own are \
+charged `may_panic` for calling it
+"
+        );
+        // A kind the module selects on neither side came through a helper in
+        // another module: charged if any module's was at base.
+        let calls = "by(flux[calls], requires)";
+        assert!(run("", calls, &narrow, &wide).starts_with("  voided:"));
+        let only = |kinds: &[PanicKind]| {
+            let mut settings = table(kinds);
+            settings.implicit_panics = ignore();
+            settings
+        };
+        let (none, bounds) = (only(&[]), only(&[Bounds]));
+        assert!(run("", calls, &none, &bounds).starts_with("  coverage:"));
+
+        // A kind the proof came to discharge, by the same rule.
+        let bounded = "by(flux[bounds], requires)";
+        let both = "by(flux[bounds, overflow], requires)";
+        assert_eq!(
+            run(bounded, both, &narrow, &wide),
+            "  coverage:
+    ops::mul = pure  # by(flux[bounds], requires) -> by(flux[bounds, overflow], requires)
+      more panics discharged by flux, under its `requires`, of kinds not charged here at base, \
+so never ruled out: `overflow`; callers without a proof of their own are charged `may_panic` for \
+calling it where `implicit_panics` selects `overflow` for their module
+"
+        );
+        assert_eq!(
+            run(bounded, both, &wide, &wide),
+            "  voided:
+    ops::mul = pure  # by(flux[bounds], requires) -> by(flux[bounds, overflow], requires)
+      more panics discharged by flux, under its `requires`: `overflow`; callers without a proof \
+of their own are charged `may_panic` for calling it where `implicit_panics` selects `overflow` \
+for their module
+"
+        );
+        assert_eq!(
+            run(both, bounded, &wide, &wide),
+            "  strengthened:
+    ops::mul = pure  # by(flux[bounds, overflow], requires) -> by(flux[bounds], requires)
+      panics no longer discharged by flux: `overflow`: proven by flux -> checked
+"
+        );
+        // Turned off: the setting's own entry says what is lost.
+        let off = run(both, bounded, &wide, &narrow);
+        assert!(
+            off.contains(
+                "panics no longer discharged by flux, of kinds no longer charged here: `overflow`"
+            ) && !off.contains("strengthened"),
+            "{off}"
+        );
+        // Without a `requires`, the claim comes to rest on the verifier for
+        // more, as when the mark appears.
+        assert_eq!(
+            run(
+                "by(flux[bounds])",
+                "by(flux[bounds, overflow])",
+                &narrow,
+                &wide
+            ),
+            "  warrant weakened:
+    ops::mul = pure  # by(flux[bounds]) -> by(flux[bounds, overflow])
+      more panics discharged by flux: `overflow`: checked -> proven by flux
+"
+        );
+    }
+
+    /// v9's `by(...)` marks have no kinds (#120): the bump to v10 alone
+    /// changes nothing, a kind newly charged is still seen, and a mark
+    /// whose kinds nobody gives is taken as covering charged ones.
+    #[test]
+    fn proof_kinds_across_the_bump() {
+        let old =
+            |(name, text): (String, String)| (name, text.replacen("claims v10", "claims v9", 1));
+        let settings = |kinds: &[PanicKind]| implicit(Some(ImplicitPanics::list(kinds)));
+        let (bounds, both) = (
+            settings(&[PanicKind::Bounds]),
+            settings(&[PanicKind::Bounds, PanicKind::Overflow]),
+        );
+        let v9 = "a = pure  # by(flux)\nb = pure  # by(flux, requires)\nc = pure\n";
+        let v10 = "a = pure  # by(flux[may_panic])\nb = pure  # by(flux[bounds], requires)\n\
+                   c = pure\n";
+        let base = [old(file("fx.lib", v9))];
+        let head = [file("fx.lib", v10)];
+        let note = |side: &str, other: &str| {
+            format!(
+                "note: the {side} is v9, whose `by(..)` marks do not say which kinds of panic the \
+                 proofs discharged, so its lines take them from the {other}'s, less those not \
+                 charged at {side}; a kind already charged that a proof first discharges in this \
+                 change is not reported\n"
+            )
+        };
+        for (base, head, note) in [
+            (&base, &head, note("base", "head")),
+            (&head, &base, note("head", "base")),
+        ] {
+            let report = with_settings(base, head, bounds.clone(), bounds.clone());
+            assert!(report.is_empty() && !report.is_voided());
+            assert_eq!(report.to_string(), format!("{note}no claims changed\n"));
+        }
+        // With a kind turned on in the same change: only that is new.
+        let more = v10.replace("[bounds]", "[bounds, overflow]");
+        let report = with_settings(
+            &base,
+            &[file("fx.lib", &more)],
+            bounds.clone(),
+            both.clone(),
+        );
+        assert!(!report.is_voided());
+        let text = report.to_string();
+        assert!(
+            text.contains(
+                "  coverage:\n    b = pure  # by(flux[bounds], requires) -> by(flux[bounds, \
+                 overflow], requires)\n"
+            ),
+            "{text}"
+        );
+        // Both sides old: a new `requires` mark is voided, as it was.
+        let report = with_settings(
+            &[old(file("fx.lib", "b = pure\n"))],
+            &[old(file("fx.lib", "b = pure  # by(flux, requires)\n"))],
+            bounds,
+            both,
+        );
+        assert!(report.is_voided());
+        assert!(
+            report.to_string().contains(
+                "panics discharged by flux, under its `requires`: callers without a proof of \
+                 their own are charged `may_panic` for calling it\n"
+            ),
+            "{report}"
         );
     }
 
@@ -5237,7 +5693,7 @@ entry, so the `table` lines are listed as removed
             .iter()
             .map(|(name, text)| {
                 let text: String = text
-                    .replacen("# warrant claims v9:", "# warrant claims v5:", 1)
+                    .replacen("# warrant claims v10:", "# warrant claims v5:", 1)
                     .lines()
                     .filter(|line| !line.ends_with("  # table"))
                     // `warn(...)` is the last mark: cut it off.
@@ -5428,7 +5884,7 @@ app (bin)
         assert_eq!(error.side, Side::Base);
         assert_eq!(
             error.to_string(),
-            "store.lib.claims: line 1: the snapshot is format v4, too old to read (v5 to v9 are \
+            "store.lib.claims: line 1: the snapshot is format v4, too old to read (v5 to v10 are \
              read); rerun `cargo dylint` with a newer warrant-lint and commit the files"
         );
         let error = diff(vec![file("store.lib", "")], vec![bad]).unwrap_err();

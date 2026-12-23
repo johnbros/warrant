@@ -1,6 +1,14 @@
-# warrant claims v9: crate `implicit_requires_fail` (bin). Written by warrant-lint; do not edit.
+# warrant claims v10: crate `implicit_requires_fail` (bin). Written by warrant-lint; do not edit.
 narrow::area = deterministic, pure
+narrow::either = deterministic, pure
 narrow::first = deterministic, pure
+narrow::second = deterministic, pure
+narrow::volume = deterministic, pure
 wide::area = deterministic, pure
-wide::at = deterministic, pure  # by(flux, requires)
-wide::square = deterministic, pure  # by(flux, requires)
+wide::at = deterministic, pure  # by(flux[bounds], requires)
+wide::cube = deterministic, pure  # by(flux[overflow], requires)
+wide::even = deterministic, pure  # by(flux[bounds], requires)
+wide::next = deterministic, pure  # by(flux[may_panic, overflow], requires)
+wide::odd = deterministic, pure  # by(flux[bounds], requires)
+wide::proven = deterministic, pure  # by(flux[may_panic, overflow])
+wide::square = deterministic, pure  # by(flux[overflow], requires)

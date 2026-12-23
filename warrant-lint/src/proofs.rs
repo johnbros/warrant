@@ -32,6 +32,7 @@ use rustc_hir::def_id::DefId;
 use rustc_lint::LateContext;
 use rustc_session::Session;
 use rustc_structures::CrateType;
+use warrant_core::Panics;
 use warrant_core::fingerprint::Digest;
 use warrant_core::proofs::{Expected, ProofsFile, Verdict, proofs_file_name};
 
@@ -45,8 +46,9 @@ pub struct ProofState {
     /// `None` while the entry is fresh; the note diagnostics about the
     /// panics it would discharge carry when it is stale.
     pub stale: Option<String>,
-    /// Set when the check of the function's body discharged a charge.
-    pub discharged: Cell<bool>,
+    /// The kinds of panic the proof discharged charges of, as the check of
+    /// the function's body finds them (#120).
+    pub discharged: Cell<Panics>,
 }
 
 /// The crate's proofs file, `(path from the workspace root, absolute
@@ -209,7 +211,7 @@ pub fn read(
             ProofState {
                 verdict: entry.verdict,
                 stale,
-                discharged: Cell::new(false),
+                discharged: Cell::default(),
             },
         );
     }

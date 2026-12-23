@@ -291,29 +291,119 @@ impl ImplicitPanics {
             .iter()
             .fold(0, |bits, &kind| bits | kind_bit(kind))
     }
-
-    /// The kinds of both: what is charged where `self` is the setting and
-    /// only the kinds in `mask` count (#113). Written as `self` if that is
-    /// all of `self`, otherwise as a list.
-    pub fn within(&self, mask: u8) -> ImplicitPanics {
-        if self.bits() & mask == self.bits() {
-            return self.clone();
-        }
-        let kinds: Vec<PanicKind> = self
-            .kinds()
-            .filter(|&kind| mask & kind_bit(kind) != 0)
-            .collect();
-        ImplicitPanics::list(&kinds)
-    }
 }
 
-/// The bit [`ImplicitPanics::bits`] gives `kind`.
+/// The bit [`ImplicitPanics::bits`] and [`Panics`] give `kind`.
 const fn kind_bit(kind: PanicKind) -> u8 {
     1 << kind as u8
 }
 
-/// The bits of every kind: a mask that keeps all.
-pub const ALL_BITS: u8 = 0b1111;
+/// The kinds of panic behind a `may_panic` charge, or behind those a proof
+/// discharged, as a claims snapshot's `by(flux[...])` mark lists them
+/// (#120): the kinds of `implicit_panics` that charge it, and
+/// [`Panics::ALWAYS`], for what is charged whatever it selects.
+///
+/// A set of kinds is what selects the charge, not what happens at run time:
+/// `v[i]` on a `Vec` is charged under `calls` and under `bounds`
+/// ([`operator_kind`]), so it is of both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Panics(u8);
+
+impl Panics {
+    /// None.
+    pub const NONE: Panics = Panics(0);
+
+    /// A panic charged whatever `implicit_panics` selects: an explicit one
+    /// (`panic!`, `unwrap`, `assert!`, by their claims-table entries) or a
+    /// call to a function that claims `may_panic`.
+    pub const ALWAYS: Panics = Panics(1 << PanicKind::ALL.len());
+
+    /// The name [`Panics::ALWAYS`] is listed by: the effect's, which such a
+    /// callee has whoever calls it.
+    pub const ALWAYS_NAME: &'static str = "may_panic";
+
+    /// Those charged under `kind`.
+    pub const fn of(kind: PanicKind) -> Panics {
+        Panics(kind_bit(kind))
+    }
+
+    /// Those of a call charged by the entry of
+    /// `warrant-lint/implicit_panics.toml` for `key`: `calls`, and the
+    /// operator's kind if it has one ([`ImplicitPanics::layers`]).
+    pub fn of_entry(key: &str) -> Panics {
+        operator_kind(key).map_or(Panics::NONE, Panics::of) | Panics::of(PanicKind::Calls)
+    }
+
+    /// Those charged in a function whose module's value is `selected`.
+    pub fn charged_under(selected: &ImplicitPanics) -> Panics {
+        Panics(selected.bits()) | Panics::ALWAYS
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether [`Panics::ALWAYS`] is among them.
+    pub fn always(self) -> bool {
+        self.0 & Panics::ALWAYS.0 != 0
+    }
+
+    /// Those of both.
+    pub fn and(self, other: Panics) -> Panics {
+        Panics(self.0 & other.0)
+    }
+
+    /// Those not in `other`.
+    pub fn without(self, other: Panics) -> Panics {
+        Panics(self.0 & !other.0)
+    }
+
+    /// The kinds of `implicit_panics` among them, in order.
+    pub fn kinds(self) -> impl Iterator<Item = PanicKind> {
+        PanicKind::ALL
+            .into_iter()
+            .filter(move |&kind| self.0 & kind_bit(kind) != 0)
+    }
+
+    /// Their names, [`Panics::ALWAYS_NAME`] first, then the kinds in order.
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        self.always()
+            .then_some(Panics::ALWAYS_NAME)
+            .into_iter()
+            .chain(self.kinds().map(PanicKind::name))
+    }
+
+    /// Reads a list as `Display` writes it. `None` for anything else: an
+    /// empty list, an unknown name, names out of order or repeated.
+    pub fn parse(text: &str) -> Option<Panics> {
+        let mut found = Panics::NONE;
+        for name in text.split(", ") {
+            found = found
+                | match name {
+                    Panics::ALWAYS_NAME => Panics::ALWAYS,
+                    name => Panics::of(PanicKind::from_name(name)?),
+                };
+        }
+        (found.to_string() == text).then_some(found)
+    }
+}
+
+impl std::ops::BitOr for Panics {
+    type Output = Panics;
+
+    /// Those of either.
+    fn bitor(self, other: Panics) -> Panics {
+        Panics(self.0 | other.0)
+    }
+}
+
+impl fmt::Display for Panics {
+    /// The names, `, `-separated: `may_panic, overflow`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.names().collect::<Vec<_>>().join(", "))
+    }
+}
 
 /// `[warrant_lint.implicit_panics]`'s entries for crates and modules
 /// (#113), each a value as the plain form takes, by module path.
@@ -549,16 +639,40 @@ mod tests {
         }
     }
 
+    /// The kinds a proof discharged, as the snapshot's mark lists them
+    /// (#120).
     #[test]
-    fn within_a_mask() {
-        let all = ImplicitPanics::list(&PanicKind::ALL);
-        assert_eq!(all.bits(), ALL_BITS);
-        let charge = ImplicitPanics::charge();
-        assert_eq!(all.within(charge.bits()), charge);
-        assert_eq!(charge.within(ALL_BITS).written(), "\"charge\"");
-        let bounds = ImplicitPanics::list(&[PanicKind::Bounds]);
-        assert_eq!(charge.within(bounds.bits()), bounds);
-        assert!(charge.within(0).is_ignore());
+    fn panics_by_kind() {
+        let overflow = Panics::of(PanicKind::Overflow);
+        let both = overflow | Panics::ALWAYS;
+        assert_eq!(both.to_string(), "may_panic, overflow");
+        assert_eq!(Panics::parse("may_panic, overflow"), Some(both));
+        for bad in [
+            "",
+            "overflow, may_panic",
+            "overflow, overflow",
+            "division, bounds",
+            "overflow,bounds",
+            "shifts",
+        ] {
+            assert_eq!(Panics::parse(bad), None, "{bad}");
+        }
+        // `v[i]` is charged under either kind, `x.pow(2)` under `calls`.
+        assert_eq!(
+            Panics::of_entry("std::vec::Vec::index").to_string(),
+            "calls, bounds"
+        );
+        assert_eq!(Panics::of_entry("i32::pow").to_string(), "calls");
+        // What a caller answers for: the kinds its module selects, and what
+        // is always charged.
+        let charge = Panics::charged_under(&ImplicitPanics::charge());
+        assert_eq!(charge.to_string(), "may_panic, calls, bounds, division");
+        assert!(overflow.and(charge).is_empty());
+        assert_eq!(both.and(charge), Panics::ALWAYS);
+        assert_eq!(both.without(charge), overflow);
+        let ignore = Panics::charged_under(&ImplicitPanics::ignore());
+        assert_eq!(ignore, Panics::ALWAYS);
+        assert!(Panics::NONE.is_empty() && !Panics::NONE.always());
     }
 
     fn list(items: &[Result<&str, &str>]) -> Result<ImplicitPanics, String> {

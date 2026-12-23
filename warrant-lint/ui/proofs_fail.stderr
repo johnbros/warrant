@@ -46,7 +46,7 @@ note: `square` is declared here
    |
 LL | fn square(x: u32) -> u32 {
    | ^^^^^^^^^^^^^^^^^^^^^^^^
-   = note: `square` is proven not to panic by flux only for the arguments its `requires` allows (`by(flux, requires)`), so a caller without a fresh proof of its own is charged `may_panic` for calling it
+   = note: `square` is proven not to panic by flux only for the arguments its `requires` allows (`by(flux[overflow], requires)`), so a caller without a fresh proof of its own is charged `may_panic` for calling it, as `implicit_panics` selects `overflow` in its module
 
 error: aborting due to 4 previous errors; 1 warning emitted
 

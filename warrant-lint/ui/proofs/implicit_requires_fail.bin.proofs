@@ -3,4 +3,9 @@
 # settings: allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, rules=2, std-extern-specs
 # pointer widths: 64
 wide::at = verified, requires  # fp fbf320a5d2d7dc86
+wide::cube = verified, requires  # fp 5a889f97ea92eca9
+wide::even = verified, requires  # fp 5e2ce31d73dee4a6
+wide::next = verified, requires  # fp f853213758b55b22
+wide::odd = verified, requires  # fp 5e2ce31d73dee4a6
+wide::proven = verified  # fp 71bec9ccfc7577ee
 wide::square = verified, requires  # fp 6606182ce9c891d0

@@ -2,7 +2,7 @@
 //! written to a file that is committed with the code (#13, provisional).
 //!
 //! ```text
-//! # warrant claims v9: crate `store` (lib). Written by warrant-lint; do not edit.
+//! # warrant claims v10: crate `store` (lib). Written by warrant-lint; do not edit.
 //! cart::Cart::add = pure
 //! db::export_prices = assert(idempotent), effects(fs)
 //! ```
@@ -14,7 +14,7 @@
 //! has none:
 //!
 //! ```text
-//! # warrant claims v9: crate `sim` (lib). Written by warrant-lint; do not edit.
+//! # warrant claims v10: crate `sim` (lib). Written by warrant-lint; do not edit.
 //! # default `sim` = deterministic, pure
 //! # default `sim::debug` = effects(console)
 //! sim::Rule::apply = deterministic, pure  # trait, default `sim`
@@ -49,8 +49,8 @@
 //! proof holds only for the arguments its signature allows (`requires`):
 //!
 //! ```text
-//! fixed::mul = deterministic, pure  # default `fixed`, by(flux)
-//! fixed::square = deterministic, pure  # default `fixed`, by(flux, requires)
+//! fixed::mul = deterministic, pure  # default `fixed`, by(flux[may_panic])
+//! fixed::square = deterministic, pure  # default `fixed`, by(flux[overflow], requires)
 //! ```
 //!
 //! [`SnapshotFile`] reads a whole file back, in the current format or the
@@ -65,7 +65,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::proofs::Verifier;
-use crate::{Claims, SyntaxError};
+use crate::{Claims, Panics, SyntaxError};
 
 /// The version in a snapshot's first line. Bump it when the line format
 /// changes in a way a reader could misread. `3` added the lines for
@@ -86,14 +86,19 @@ use crate::{Claims, SyntaxError};
 /// finding and no mark. `9` added the `by(...)` mark (M3c), for a proof by
 /// a verifier that discharged a panic in the function's body, which a
 /// reader of `8` rejects; an older file has the panic reported or
-/// silenced instead.
-pub const SNAPSHOT_VERSION: u32 = 9;
+/// silenced instead. `10` added the kinds of panic the proof discharged to
+/// that mark (#120), `by(flux[overflow])`, without which a reader can't
+/// tell a kind newly charged from a guarantee given up, nor whom the panics
+/// of a function proven under its `requires` fall to; a reader of `9`
+/// rejects it, and a mark in an older file doesn't say them.
+pub const SNAPSHOT_VERSION: u32 = 10;
 
 /// The oldest version [`SnapshotFile::parse`] reads. A v5 file differs
 /// from a v6 one only in having no `trait` mark, a v6 one from a v7 one
 /// only in having no `table` lines, and a v7 one from a v8 one only in
-/// having no `warn` mark, and a v8 one from a v9 one only in having no
-/// `by(...)` mark, so a diff across any of these bumps works;
+/// having no `warn` mark, a v8 one from a v9 one only in having no
+/// `by(...)` mark, and a v9 one from a v10 one only in that mark's kinds,
+/// so a diff across any of these bumps works;
 /// anything older is an error.
 pub const SNAPSHOT_OLDEST_READ: u32 = 5;
 
@@ -125,11 +130,15 @@ pub const SNAPSHOT_MARKS: &str = "  # ";
 /// - ``apart from `r`, `f` ``: the claims hold apart from these parameters,
 ///   in declaration order: streams and callbacks the function is handed,
 ///   which its callers answer for where they pass them (#36).
-/// - `by(flux)`, `by(flux, requires)`: a proof by the verifier in the
-///   crate's proofs file, fresh, discharged a `may_panic` the lint charged
-///   in the function's body; with `requires`, the proof holds only for the
-///   arguments its signature allows, so a call to the function is charged
-///   `may_panic` unless the caller has a fresh proof of its own (v9, M3c).
+/// - `by(flux[overflow])`, `by(flux[may_panic, bounds], requires)`: a
+///   proof by the verifier in the crate's proofs file, fresh, discharged a
+///   `may_panic` the lint charged in the function's body (v9, M3c), of
+///   these kinds ([`Panics`], v10, #120): those of `implicit_panics`, and
+///   `may_panic` for one charged whatever that selects. With `requires`,
+///   the proof holds only for the arguments its signature allows, so a call
+///   to the function is charged `may_panic` where the caller's module
+///   selects one of the kinds, unless the caller has a fresh proof of its
+///   own.
 /// - `allow(lint, ...)`, `expect(lint, ...)`: a finding of these lints
 ///   against the claims, in the function's body, was silenced by an `allow`
 ///   or an `expect`, so the claims may not hold (#41).
@@ -162,15 +171,18 @@ pub struct ProofMark {
     /// Whether the proof holds only for the arguments the function's
     /// signature allows (`verified, requires` in the proofs file).
     pub requires: bool,
+    /// The kinds of the panics it discharged (v10, #120): never none.
+    /// `None` when read from an older file, which doesn't say them.
+    pub kinds: Option<Panics>,
 }
 
 impl fmt::Display for ProofMark {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.requires {
-            write!(f, "by({}, requires)", self.verifier)
-        } else {
-            write!(f, "by({})", self.verifier)
+        write!(f, "by({}", self.verifier)?;
+        if let Some(kinds) = self.kinds.filter(|kinds| !kinds.is_empty()) {
+            write!(f, "[{kinds}]")?;
         }
+        f.write_str(if self.requires { ", requires)" } else { ")" })
     }
 }
 
@@ -340,12 +352,20 @@ impl Marks {
                     Some(name) => (name, true),
                     None => (inside, false),
                 };
+                let (name, kinds) = match name.strip_suffix(']') {
+                    Some(name) => {
+                        let (name, kinds) = name.split_once('[')?;
+                        (name, Some(Panics::parse(kinds)?))
+                    }
+                    None => (name, None),
+                };
                 let verifier = Verifier::from_name(name)?;
-                if marks
-                    .proof
-                    .replace(ProofMark { verifier, requires })
-                    .is_some()
-                {
+                let proof = ProofMark {
+                    verifier,
+                    requires,
+                    kinds,
+                };
+                if marks.proof.replace(proof).is_some() {
                     return None;
                 }
                 rest = after;
@@ -497,6 +517,9 @@ pub enum ReadErrorKind {
     TableMarkBeforeV7(u32),
     /// A `warn` mark in a file older than v8, which has none.
     WarnMarkBeforeV8(u32),
+    /// A `by(...)` mark with kinds in a file older than v10, or one with
+    /// none in a newer file (#120): the header's version.
+    ProofKinds(u32),
     /// A `by(...)` mark in a file older than v9, which has none.
     ProofMarkBeforeV9(u32),
     /// A proofs file, read beside the snapshot files, that does not read
@@ -578,6 +601,15 @@ impl fmt::Display for ReadError {
                     "the `by(...)` mark is v9's, and the header says v{version}"
                 )
             }
+            ReadErrorKind::ProofKinds(version) if *version < 10 => write!(
+                f,
+                "the kinds in the `by(...)` mark are v10's, and the header says v{version}"
+            ),
+            ReadErrorKind::ProofKinds(version) => write!(
+                f,
+                "the `by(...)` mark does not say the kinds of panic the proof discharged, as in \
+                 `by(flux[overflow])`, and the header says v{version}"
+            ),
         }
     }
 }
@@ -648,6 +680,11 @@ impl SnapshotFile {
                     ReadErrorKind::ProofMarkBeforeV9(file.version),
                 ));
             }
+            if let Some(proof) = marks.proof()
+                && proof.kinds.is_some() != (file.version >= 10)
+            {
+                return Err(error(number, ReadErrorKind::ProofKinds(file.version)));
+            }
             file.lines.push(SnapshotLine {
                 path: path.to_owned(),
                 claims: claims(number, text)?,
@@ -658,7 +695,7 @@ impl SnapshotFile {
     }
 }
 
-/// Reads a header, ``# warrant claims v9: crate `store` (lib). Written by
+/// Reads a header, ``# warrant claims v10: crate `store` (lib). Written by
 /// warrant-lint; do not edit.``, as `(version, crate, kind)`. The version
 /// is checked first, so an old or new file is reported as such even if the
 /// rest of its header differs.
@@ -808,7 +845,7 @@ mod tests {
     fn renders_a_header_then_sorted_lines_in_attribute_syntax() {
         assert_eq!(
             sample().render("store", "lib"),
-            "# warrant claims v9: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v10: crate `store` (lib). Written by warrant-lint; do not edit.\n\
              <cart::Cart as std::default::Default>::default = pure\n\
              cart::Cart::add = pure\n\
              db::export_prices = assert(idempotent), effects(fs)\n\
@@ -837,7 +874,7 @@ mod tests {
         snapshot.add("sim::hash", &claims("assert(deterministic), pure"));
         assert_eq!(
             snapshot.render("sim", "lib"),
-            "# warrant claims v9: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v10: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              sim::hash = pure, assert(deterministic)\n\
              sim::sorted_ids = assert(deterministic), effects(may_panic)\n\
              sim::step = deterministic, pure\n"
@@ -869,7 +906,7 @@ mod tests {
         assert!(!snapshot.is_empty());
         assert_eq!(
             snapshot.render("sim", "lib"),
-            "# warrant claims v9: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v10: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              # default `sim` = deterministic, pure\n\
              # default `sim::debug` = effects(console)\n\
              sim::debug::trace = effects(console)  # default `sim::debug`\n\
@@ -881,7 +918,7 @@ mod tests {
         assert!(!only_default.is_empty());
         assert_eq!(
             only_default.render("sim", "lib"),
-            "# warrant claims v9: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v10: crate `sim` (lib). Written by warrant-lint; do not edit.\n\
              # default `sim` = deterministic, pure\n"
         );
     }
@@ -903,7 +940,7 @@ mod tests {
     fn empty_snapshot_is_only_the_header() {
         assert_eq!(
             Snapshot::new().render("app", "bin"),
-            "# warrant claims v9: crate `app` (bin). Written by warrant-lint; do not edit.\n"
+            "# warrant claims v10: crate `app` (bin). Written by warrant-lint; do not edit.\n"
         );
     }
 
@@ -951,7 +988,7 @@ mod tests {
         assert_eq!(snapshot.duplicate_paths(), ["outer::inner"]);
         assert_eq!(
             snapshot.render("c", "lib"),
-            "# warrant claims v9: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v10: crate `c` (lib). Written by warrant-lint; do not edit.\n\
              other = pure\n\
              outer::inner = effects(fs)\n\
              outer::inner = pure\n\
@@ -982,7 +1019,7 @@ mod tests {
         let text = snapshot.render("store", "lib");
         assert_eq!(
             text,
-            "# warrant claims v9: crate `store` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v10: crate `store` (lib). Written by warrant-lint; do not edit.\n\
              <std::vec::Vec<units::Qty<_>> as units::Unit>::unit = pure\n\
              <units::Cents as std::convert::From<u32>>::from = pure\n\
              <units::Cents as std::convert::From<u64>>::from = pure\n\
@@ -1116,7 +1153,7 @@ mod tests {
         snapshot.add_marked("sim::all_three", &claims("pure"), silenced);
         assert_eq!(
             snapshot.render("c", "lib"),
-            "# warrant claims v9: crate `c` (lib). Written by warrant-lint; do not edit.\n\
+            "# warrant claims v10: crate `c` (lib). Written by warrant-lint; do not edit.\n\
              Rule::apply = deterministic, pure  # trait, default `sim`\n\
              allowed = deterministic, pure  # default `wrepro`, allow(warrant_effects)\n\
              apply = pure  # apart from `f`, `g`\n\
@@ -1233,19 +1270,27 @@ mod tests {
         proven.set_proof(ProofMark {
             verifier: Verifier::Flux,
             requires: true,
+            kinds: Some(Panics::ALWAYS | Panics::of(crate::PanicKind::Overflow)),
         });
         proven.add_allowed("warrant_effects");
-        let text = "default `sim`, apart from `r`, by(flux, requires), allow(warrant_effects)";
+        let text = "default `sim`, apart from `r`, by(flux[may_panic, overflow], requires), \
+                    allow(warrant_effects)";
         assert_eq!(proven.to_string(), text);
         assert_eq!(Marks::parse(text), Some(proven.clone()));
         let mut alone = Marks::new();
         alone.set_proof(ProofMark {
             verifier: Verifier::Flux,
             requires: false,
+            kinds: Some(Panics::of(crate::PanicKind::Bounds)),
         });
         assert!(!alone.is_empty() && !alone.has_silenced());
-        assert_eq!(alone.to_string(), "by(flux)");
-        assert_eq!(Marks::parse("by(flux)"), Some(alone));
+        assert_eq!(alone.to_string(), "by(flux[bounds])");
+        assert_eq!(Marks::parse("by(flux[bounds])"), Some(alone));
+        // As a file older than v10 has it: no kinds.
+        let old = Marks::parse("by(flux, requires)").unwrap();
+        let proof = old.proof().unwrap();
+        assert!(proof.requires && proof.kinds.is_none());
+        assert_eq!(old.to_string(), "by(flux, requires)");
         for bad in [
             "by(flux), apart from `r`",
             "allow(warrant_effects), by(flux)",
@@ -1258,6 +1303,15 @@ mod tests {
             "by(flux,requires)",
             "by(flux) ",
             "by(flux)by(flux)",
+            "by(flux[])",
+            "by(flux[shifts])",
+            "by(flux[overflow, bounds])",
+            "by(flux[bounds,overflow])",
+            "by(flux[bounds)",
+            "by(flux bounds])",
+            "by([bounds])",
+            "by(flux[bounds, requires])",
+            "by(flux[bounds] requires)",
             "",
             "default `sim`,",
             "default `sim` ",
@@ -1486,8 +1540,29 @@ mod tests {
             file.lines[1].marks.proof(),
             Some(ProofMark {
                 verifier: Verifier::Flux,
-                requires: false
+                requires: false,
+                kinds: None,
             })
+        );
+        // Its kinds are v10's, which always gives them (#120).
+        assert_eq!(
+            SnapshotFile::parse(&proved.replacen("v8", "v10", 1))
+                .unwrap_err()
+                .to_string(),
+            "line 4: the `by(...)` mark does not say the kinds of panic the proof discharged, as \
+             in `by(flux[overflow])`, and the header says v10"
+        );
+        let kinds = proved.replace("by(flux)", "by(flux[may_panic])");
+        assert_eq!(
+            SnapshotFile::parse(&kinds.replacen("v8", "v9", 1))
+                .unwrap_err()
+                .to_string(),
+            "line 4: the kinds in the `by(...)` mark are v10's, and the header says v9"
+        );
+        let file = SnapshotFile::parse(&kinds.replacen("v8", "v10", 1)).unwrap();
+        assert_eq!(
+            file.lines[1].marks.proof().unwrap().kinds,
+            Some(Panics::ALWAYS)
         );
     }
 
@@ -1504,19 +1579,19 @@ mod tests {
             "f = pure\n",
             "# warrant claims: crate `store` (lib). Written by warrant-lint; do not edit.\n",
             "# warrant claims vx: crate `store` (lib). Written by warrant-lint; do not edit.\n",
-            "# warrant claims v9: crate `store` (lib).\n",
-            "# warrant claims v9: crate `store` (rlib). Written by warrant-lint; do not edit.\n",
-            "# warrant claims v9: crate `` (lib). Written by warrant-lint; do not edit.\n",
-            "# warrant claims v9: crate store (lib). Written by warrant-lint; do not edit.\n",
+            "# warrant claims v10: crate `store` (lib).\n",
+            "# warrant claims v10: crate `store` (rlib). Written by warrant-lint; do not edit.\n",
+            "# warrant claims v10: crate `` (lib). Written by warrant-lint; do not edit.\n",
+            "# warrant claims v10: crate store (lib). Written by warrant-lint; do not edit.\n",
         ] {
             assert_eq!(kind(bad), (1, ReadErrorKind::NotAHeader), "{bad}");
         }
-        let versioned = |version: u32| header.replacen("v9", &format!("v{version}"), 1);
+        let versioned = |version: u32| header.replacen("v10", &format!("v{version}"), 1);
         assert_eq!(kind(&versioned(4)), (1, ReadErrorKind::Version(4)));
-        assert_eq!(kind(&versioned(10)), (1, ReadErrorKind::Version(10)));
+        assert_eq!(kind(&versioned(11)), (1, ReadErrorKind::Version(11)));
         assert_eq!(
-            SnapshotFile::parse(&versioned(10)).unwrap_err().to_string(),
-            "line 1: the snapshot is format v10, newer than this reader (v5 to v9 are read); \
+            SnapshotFile::parse(&versioned(11)).unwrap_err().to_string(),
+            "line 1: the snapshot is format v11, newer than this reader (v5 to v10 are read); \
              update cargo-warrant"
         );
         for bad in [

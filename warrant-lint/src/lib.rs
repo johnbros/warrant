@@ -116,7 +116,7 @@ use rustc_mir_dataflow::{Analysis, on_all_children_bits};
 use rustc_session::Session;
 
 use rustc_span::{DesugaringKind, ExpnKind, MacroKind, Span, sym};
-use warrant_core::implicit::{ImplicitPanics, PanicKind};
+use warrant_core::implicit::{ImplicitPanics, PanicKind, Panics};
 use warrant_core::widths::{self, PointerWidths};
 use warrant_core::{Claims, Effect, Entry, Found, Property};
 
@@ -519,13 +519,12 @@ struct Warrant {
     /// For each impl method checked quietly against a table entry, what its
     /// body does beyond the entry; empty if it keeps to it. Only looked up,
     /// never iterated, so its order can't reach the output.
-    /// By the method and the mask it was checked under ([`Warrant::mask`]).
-    quiet: RefCell<HashMap<(DefId, u8), Rc<Quiet>>>,
+    quiet: RefCell<HashMap<DefId, Rc<Quiet>>>,
     /// For each local function with no claims of its own that a quiet check
     /// followed a call into, by the claims it was walked against (written
     /// out), what its body does beyond them (see [`Warrant::follow`]). Only
     /// looked up, never iterated.
-    followed: RefCell<HashMap<(DefId, String, u8), Rc<Quiet>>>,
+    followed: RefCell<HashMap<(DefId, String), Rc<Quiet>>>,
     /// The quiet checks under way, innermost last (see
     /// [`Warrant::quietly`]).
     in_progress: RefCell<Vec<Frame>>,
@@ -591,20 +590,15 @@ struct Warrant {
     /// What the crate's proofs file says of each function it lists as
     /// verified, when `dylint.toml` names a verifier (M3c). Only looked up.
     proofs: HashMap<DefId, proofs::ProofState>,
-    /// Whether a local function whose proof holds under its `requires`
-    /// has panics the proof discharges, so that its callers answer for
-    /// them (see [`Warrant::requires`]). Only looked up.
-    /// By the function and the kinds its caller selects (#113): only the
-    /// panics of those kinds in its body are its callers' to answer for.
-    requires_probed: RefCell<HashMap<(DefId, u8), bool>>,
+    /// For each local function whose proof holds under its `requires` and
+    /// that is called, the check of its body under the proof, whose
+    /// discharged panics its callers answer for (see
+    /// [`Warrant::requires`]). Only looked up.
+    proven: RefCell<HashMap<DefId, Rc<Quiet>>>,
     /// The function whose body is being checked, whose module's
     /// `implicit_panics` decides what is charged there and which claims
     /// table its calls are looked up in (#113); `None` outside a body.
     scope: Cell<Option<DefId>>,
-    /// The kinds that count where a body is checked for a caller's sake,
-    /// a `requires` probe ([`Warrant::panics_under_proof`]): the caller's,
-    /// as [`ImplicitPanics::bits`]; all of them otherwise (#113).
-    mask: Cell<u8>,
     /// The claims snapshots of other workspace crates, read when a call
     /// into one needs its marks (see [`Warrant::requires`]). Only looked
     /// up.
@@ -637,9 +631,9 @@ struct VouchedAt {
 struct Quiet {
     findings: Vec<Finding>,
     vouched: Vec<VouchedAt>,
-    /// Whether a fresh proof the walk was made under discharged a
-    /// `may_panic` charge in the body (M3c, see [`Proof`]).
-    discharged: bool,
+    /// The kinds of the `may_panic` charges in the body that a fresh proof
+    /// the walk was made under discharged (M3c, see [`Proof`]).
+    discharged: Panics,
 }
 
 /// What a quiet check is of: a local trait impl method with no `#[warrant]`,
@@ -648,8 +642,10 @@ struct Quiet {
 /// is walked with (written out).
 #[derive(Clone, PartialEq, Eq)]
 enum QuietKey {
-    Impl(DefId, u8),
-    Helper(DefId, String, u8),
+    Impl(DefId),
+    Helper(DefId, String),
+    /// A local function's own check, under its proof.
+    Proven(DefId),
 }
 
 /// Restores [`Warrant::scope`] when dropped.
@@ -748,9 +744,8 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             records: OnceCell::new(),
             fingerprints: HashMap::new(),
             proofs: HashMap::new(),
-            requires_probed: RefCell::default(),
+            proven: RefCell::default(),
             scope: Cell::new(None),
-            mask: Cell::new(warrant_core::implicit::ALL_BITS),
             foreign_snapshots: RefCell::default(),
         })
     }));
@@ -815,11 +810,12 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
                     // Only where the proof discharged something (M3c).
                     if let (Some(verifier), Some(state)) =
                         (self.config.verifier, self.proofs.get(&def_id))
-                        && state.discharged.get()
+                        && !state.discharged.get().is_empty()
                     {
                         marks.set_proof(warrant_core::ProofMark {
                             verifier,
                             requires: state.verdict == warrant_core::proofs::Verdict::Requires,
+                            kinds: Some(state.discharged.get()),
                         });
                     }
                     let Some(noted) = noted.get(&def_id) else {
@@ -1346,42 +1342,44 @@ impl Warrant {
             self.note_vouched(cx, site, impl_fn, &used, via);
         }
         match self.requires(cx, callee) {
-            Some(note) => {
+            Some(requires) => {
                 let mut charged = callee.clone();
                 if let Some((claims, source)) = &callee.claims {
                     charged.claims = Some((Cow::Owned(with_may_panic(claims)), source.clone()));
                 }
-                check_call(cx, site, &charged, why, Some(&note), &self.config);
+                check_call(cx, site, &charged, why, Some(&requires), &self.config);
             }
             None => check_call(cx, site, callee, why, None, &self.config),
         }
         false
     }
 
-    /// The note for a call to `callee` when its proof holds only for the
+    /// What a call to `callee` is charged when its proof holds only for the
     /// arguments its `requires` allows, and discharged panics in its body:
-    /// its snapshot line is marked `by(flux, requires)`, and the call is
+    /// its snapshot line is marked `by(flux[..], requires)`, and the call is
     /// charged `may_panic`, which a caller with a fresh proof of its own
-    /// discharges (M3c). For a local callee, the proofs file's entry is
-    /// fresh and its body has a `may_panic` charge the proof discharges
-    /// (see [`Self::panics_under_proof`]); for one in another workspace
-    /// crate, its line in that crate's claims snapshot, which cargo wrote
-    /// when it checked that crate first, has the mark. `None` otherwise.
-    fn requires(&self, cx: &LateContext<'_>, callee: &Callee<'_>) -> Option<String> {
+    /// discharges (M3c). Only the kinds of panic the module of the body
+    /// being checked selects count, and those that are always charged
+    /// (#113, #120): a caller is never charged for a kind its own setting
+    /// leaves out. For a local callee, the proofs file's entry is fresh, and
+    /// the kinds are those its proof discharges
+    /// ([`Self::discharged_by_proof`]); for one in another workspace crate,
+    /// they are those the mark on its line lists in that crate's claims
+    /// snapshot, which cargo wrote when it checked that crate first. `None`
+    /// if the call is charged nothing.
+    fn requires(&self, cx: &LateContext<'_>, callee: &Callee<'_>) -> Option<RequiresCallee> {
         let verifier = self.config.verifier?;
         let Some((_, Source::Marker | Source::Covered(_))) = &callee.claims else {
             return None;
         };
         let tcx = cx.tcx;
         let def_id = callee.def_id;
-        if def_id.is_local() {
+        let discharged = if def_id.is_local() {
             let state = self.proofs.get(&def_id)?;
-            if state.verdict != warrant_core::proofs::Verdict::Requires
-                || state.stale.is_some()
-                || !self.panics_under_proof(cx, def_id, self.scope_kinds(tcx).bits())
-            {
+            if state.verdict != warrant_core::proofs::Verdict::Requires || state.stale.is_some() {
                 return None;
             }
+            self.discharged_by_proof(cx, def_id)
         } else {
             if !self.in_workspace(cx, def_id) {
                 return None;
@@ -1391,58 +1389,62 @@ impl Warrant {
                 &with_no_visible_paths!(snapshot::snapshot_path(tcx, def_id)),
                 &krate,
             );
-            if !self.foreign_requires(&krate, &path) {
-                return None;
-            }
+            self.foreign_requires(&krate, &path)?
+        };
+        let charged = discharged.and(Panics::charged_under(&self.scope_kinds(tcx)));
+        if charged.is_empty() {
+            return None;
         }
-        Some(format!(
-            "`{}` is proven not to panic by {verifier} only for the arguments its `requires` \
-             allows (`by({verifier}, requires)`), so a caller without a fresh proof of its own \
-             is charged `may_panic` for calling it",
-            callee.name
-        ))
+        // Who is charged: every caller, for a panic that is always charged;
+        // for others, one whose module selects a kind of them.
+        let only = if charged.always() {
+            String::new()
+        } else {
+            let kinds: Vec<String> = charged.names().map(|name| format!("`{name}`")).collect();
+            format!(
+                ", as `implicit_panics` selects {} in its module",
+                join_list(kinds)
+            )
+        };
+        let mark = warrant_core::ProofMark {
+            verifier,
+            requires: true,
+            kinds: Some(discharged),
+        };
+        Some(RequiresCallee {
+            charged,
+            note: format!(
+                "`{}` is proven not to panic by {verifier} only for the arguments its `requires` \
+                 allows (`{mark}`), so a caller without a fresh proof of its own is charged \
+                 `may_panic` for calling it{only}",
+                callee.name
+            ),
+        })
     }
 
-    /// Whether the body of local function `def_id`, checked against its
-    /// claims without a proof, has a `may_panic` charge: one its fresh
-    /// proof discharges. Only the implicit panics of the kinds in `mask`,
-    /// the caller's, count (#113): a caller is charged for what its own
-    /// module selects. Worked out once for each mask, by a quiet walk; a
-    /// function under way is taken to have none, so recursion ends.
-    fn panics_under_proof(&self, cx: &LateContext<'_>, def_id: DefId, mask: u8) -> bool {
-        if let Some(&found) = self.requires_probed.borrow().get(&(def_id, mask)) {
-            return found;
-        }
-        self.requires_probed
-            .borrow_mut()
-            .insert((def_id, mask), false);
-        let outer = self.mask.replace(mask);
-        let found = match self.governing(cx, def_id) {
-            Some(governing) => {
-                let governing = Governing {
-                    proof: Proof::None,
-                    ..governing
-                };
-                let quiet = self.walk_quietly(cx, def_id, &governing);
-                // The walk leaves the destructors it reported; the
-                // function's own check reports them again.
-                self.drops_reported
-                    .borrow_mut()
-                    .retain(|(caller, _)| *caller != def_id);
-                quiet.findings.iter().any(|finding| {
-                    finding
-                        .problem
-                        .as_deref()
-                        .is_some_and(|problem| problem.contains("`may_panic`"))
-                })
-            }
-            None => false,
-        };
-        self.mask.set(outer);
-        self.requires_probed
-            .borrow_mut()
-            .insert((def_id, mask), found);
-        found
+    /// The kinds of the `may_panic` charges in the body of local function
+    /// `def_id` that its fresh proof discharges, as on its snapshot line:
+    /// found by a quiet walk under the proof, once, since a caller may be
+    /// checked before it.
+    fn discharged_by_proof(&self, cx: &LateContext<'_>, def_id: DefId) -> Panics {
+        let quiet = self.quietly(QuietKey::Proven(def_id), || {
+            let Some(governing) = self.governing(cx, def_id) else {
+                return Quiet::default();
+            };
+            let discharged = Cell::default();
+            let governing = Governing {
+                proof: Proof::Fresh(&discharged),
+                ..governing
+            };
+            let quiet = self.walk_quietly(cx, def_id, &governing);
+            // The walk leaves the destructors it reported; the function's
+            // own check reports them again.
+            self.drops_reported
+                .borrow_mut()
+                .retain(|(caller, _)| *caller != def_id);
+            quiet
+        });
+        quiet.discharged
     }
 
     /// Makes `def_id` the function whose body is checked (see
@@ -1455,7 +1457,7 @@ impl Warrant {
     }
 
     /// What `implicit_panics` charges in the body of `def_id` (#113): its
-    /// module's value, within the kinds of [`Self::mask`], with the key of
+    /// module's value, with the key of
     /// the table's entry that gives it (`None` for the default).
     fn implicit_of(&self, tcx: TyCtxt<'_>, def_id: DefId) -> (Option<String>, ImplicitPanics) {
         let implicit = &self.config.implicit;
@@ -1466,7 +1468,7 @@ impl Warrant {
             let (key, value) = implicit.for_module(&module);
             (key.map(str::to_owned), value)
         };
-        (key, value.within(self.mask.get()))
+        (key, value)
     }
 
     /// What is charged in the body being checked ([`Self::scope`]); the
@@ -1474,7 +1476,7 @@ impl Warrant {
     fn scope_kinds(&self, tcx: TyCtxt<'_>) -> ImplicitPanics {
         match self.scope.get() {
             Some(def_id) => self.implicit_of(tcx, def_id).1,
-            None => self.config.implicit_panics.within(self.mask.get()),
+            None => self.config.implicit_panics.clone(),
         }
     }
 
@@ -1487,9 +1489,11 @@ impl Warrant {
         self.config.table_for(&self.scope_kinds(tcx))
     }
 
-    /// Whether `path`'s line in the claims snapshot of `krate`, another
-    /// workspace crate's library, is marked `by(..., requires)`.
-    fn foreign_requires(&self, krate: &str, path: &str) -> bool {
+    /// The kinds of panic discharged for `path` in the claims snapshot of
+    /// `krate`, another workspace crate's library, if its line is marked
+    /// `by(..., requires)`. A snapshot older than v10, whose marks don't
+    /// list them, is taken to say one that is always charged.
+    fn foreign_requires(&self, krate: &str, path: &str) -> Option<Panics> {
         let mut snapshots = self.foreign_snapshots.borrow_mut();
         let file = snapshots.entry(krate.to_owned()).or_insert_with(|| {
             let dir = self.config.snapshot.as_deref()?;
@@ -1498,11 +1502,13 @@ impl Warrant {
                 std::fs::read_to_string(root.join(dir).join(format!("{krate}.lib.claims"))).ok()?;
             warrant_core::SnapshotFile::parse(&text).ok()
         });
-        file.as_ref().is_some_and(|file| {
-            file.lines.iter().any(|line| {
-                line.path == path && line.marks.proof().is_some_and(|proof| proof.requires)
-            })
-        })
+        file.as_ref()?
+            .lines
+            .iter()
+            .filter(|line| line.path == path)
+            .filter_map(|line| line.marks.proof())
+            .find(|proof| proof.requires)
+            .map(|proof| proof.kinds.unwrap_or(Panics::ALWAYS))
     }
 
     /// Checks a call at `site` that forces `lazy`, a lazy static whose
@@ -2109,7 +2115,7 @@ impl Warrant {
             default: None,
             proof: Proof::None,
         };
-        let quiet = self.quietly(QuietKey::Impl(impl_fn, self.mask.get()), || {
+        let quiet = self.quietly(QuietKey::Impl(impl_fn), || {
             let quiet = self.walk_quietly(cx, impl_fn, &governing);
             // What the check took the table's word for is recorded each
             // time it runs; the facts file drops repeats.
@@ -2138,12 +2144,13 @@ impl Warrant {
     /// is under way, and are worked out again, complete, when next asked.
     fn quietly(&self, key: QuietKey, walk: impl FnOnce() -> Quiet) -> Rc<Quiet> {
         let done = match &key {
-            QuietKey::Impl(impl_fn, mask) => self.quiet.borrow().get(&(*impl_fn, *mask)).cloned(),
-            QuietKey::Helper(def_id, claims, mask) => self
+            QuietKey::Impl(impl_fn) => self.quiet.borrow().get(impl_fn).cloned(),
+            QuietKey::Helper(def_id, claims) => self
                 .followed
                 .borrow()
-                .get(&(*def_id, claims.clone(), *mask))
+                .get(&(*def_id, claims.clone()))
                 .cloned(),
+            QuietKey::Proven(def_id) => self.proven.borrow().get(def_id).cloned(),
         };
         if let Some(done) = done {
             return done;
@@ -2193,15 +2200,16 @@ impl Warrant {
             self.relies_on(frame.low);
         } else {
             match key {
-                QuietKey::Impl(impl_fn, mask) => {
-                    self.quiet
-                        .borrow_mut()
-                        .insert((impl_fn, mask), Rc::clone(&quiet));
+                QuietKey::Impl(impl_fn) => {
+                    self.quiet.borrow_mut().insert(impl_fn, Rc::clone(&quiet));
                 }
-                QuietKey::Helper(def_id, claims, mask) => {
+                QuietKey::Helper(def_id, claims) => {
                     self.followed
                         .borrow_mut()
-                        .insert((def_id, claims, mask), Rc::clone(&quiet));
+                        .insert((def_id, claims), Rc::clone(&quiet));
+                }
+                QuietKey::Proven(def_id) => {
+                    self.proven.borrow_mut().insert(def_id, Rc::clone(&quiet));
                 }
             }
         }
@@ -2261,7 +2269,7 @@ impl Warrant {
             Sink::Collect(quiet) => {
                 let mut quiet = quiet.into_inner();
                 if let Proof::Fresh(discharged) = governing.proof {
-                    quiet.discharged |= discharged.get();
+                    quiet.discharged = quiet.discharged | discharged.get();
                 }
                 quiet
             }
@@ -2364,7 +2372,7 @@ impl Warrant {
         // what is said about the caller is said where it is reported.
         // Under a fresh proof the helper's `may_panic` charges are
         // discharged too, so it is walked apart from the walk without one.
-        let discharged = Cell::new(false);
+        let discharged = Cell::default();
         let fresh = matches!(site.proof, Proof::Fresh(_));
         let governing = Governing {
             claims: site.caller_claims.clone(),
@@ -2380,7 +2388,7 @@ impl Warrant {
         if fresh {
             claims.push_str(", by a proof");
         }
-        let key = QuietKey::Helper(target, claims, self.mask.get());
+        let key = QuietKey::Helper(target, claims);
         let quiet = self.quietly(key, || {
             let quiet = self.walk_quietly(cx, target, &governing);
             let mut findings: Vec<Finding> = Vec::new();
@@ -2401,12 +2409,10 @@ impl Warrant {
             Quiet {
                 findings,
                 vouched,
-                discharged: quiet.discharged || discharged.get(),
+                discharged: quiet.discharged | discharged.get(),
             }
         });
-        if quiet.discharged {
-            site.proof.discharge();
-        }
+        site.proof.discharge(quiet.discharged);
         let held = held_at(site);
         let at = self.location(cx, site.span);
         let vouched = quiet.vouched.iter().map(|vouch| VouchedAt {
@@ -3388,6 +3394,8 @@ impl Warrant {
             let Some((table_claims, Source::Table(entries))) = &bound.claims else {
                 continue;
             };
+            // Whatever `implicit_panics` selects, unless an entry says so.
+            let mut panics = Panics::ALWAYS;
             let (claims, kind, note) = match self.declared(cx, impl_fn) {
                 Some((claims, _)) if claims.excess_over(table_claims).is_empty() => continue,
                 Some((claims, None)) => (Some(claims), ReachedKind::Declared, None),
@@ -3459,6 +3467,7 @@ impl Warrant {
                                 .entries
                                 .iter()
                                 .any(|entry| entry.source == Origin::ImplicitPanics);
+                            panics = entry_panics(&typed.entries);
                             let mut claims = typed.claims.into_owned();
                             if !implicit
                                 && !table_claims.effects.contains(&Effect::MayPanic)
@@ -3517,6 +3526,7 @@ impl Warrant {
                 table_claims: table_claims.clone().into_owned(),
                 table_note: note.unwrap_or_else(|| table_note(&bound.name, entries)),
                 claims,
+                panics,
                 kind,
             };
             if !matches!(
@@ -3536,6 +3546,7 @@ impl Warrant {
                 Some(mut first) => match (&first.claims, &reached.claims) {
                     (Some(a), Some(b)) => {
                         first.claims = Some(a.meet(b));
+                        first.panics = first.panics | reached.panics;
                         first
                     }
                     (Some(_), None) => reached,
@@ -4581,7 +4592,8 @@ fn report_assert(
 ) {
     use asserts::Check;
     let span = assert.span;
-    let undeclared = site.excess(&implicit_panic_claims()).effects;
+    let panics = Panics::of(checks[0].kind());
+    let undeclared = site.excess(&implicit_panic_claims(), panics).effects;
     if undeclared.is_empty() {
         return;
     }
@@ -5986,18 +5998,19 @@ enum Proof<'a> {
     #[default]
     None,
     /// A fresh proof: the `may_panic` charges in the body are discharged
-    /// (see [`Site::excess`]); set once one is.
-    Fresh(&'a Cell<bool>),
+    /// (see [`Site::excess`]), and their kinds kept here.
+    Fresh(&'a Cell<Panics>),
     /// A stale entry: nothing is discharged, and what it would have
     /// discharged carries this note.
     Stale(&'a str),
 }
 
 impl Proof<'_> {
-    /// Records that a charge was discharged, under a fresh proof.
-    fn discharge(self) {
+    /// Records that charges of these kinds were discharged, under a fresh
+    /// proof.
+    fn discharge(self, panics: Panics) {
         if let Proof::Fresh(discharged) = self {
-            discharged.set(true);
+            discharged.set(discharged.get() | panics);
         }
     }
 }
@@ -6053,14 +6066,15 @@ struct Site<'a> {
 impl Site<'_> {
     /// What claims `callee` allow beyond the claims at this site (see
     /// [`Claims::excess_in_body_of`]), less `may_panic` when a fresh proof
-    /// discharges it, which it notes (M3c).
-    fn excess(&self, callee: &Claims) -> warrant_core::Excess {
+    /// discharges it, which it notes, with `panics`, the kinds of panic
+    /// behind it (M3c, #120).
+    fn excess(&self, callee: &Claims, panics: Panics) -> warrant_core::Excess {
         let mut excess = callee.excess_in_body_of(self.caller_claims);
         if let Proof::Fresh(_) = self.proof
             && excess.effects.contains(&Effect::MayPanic)
         {
             excess.effects.retain(|effect| *effect != Effect::MayPanic);
-            self.proof.discharge();
+            self.proof.discharge(panics);
         }
         excess
     }
@@ -6888,6 +6902,42 @@ enum Source<'a> {
     Glue(Context),
 }
 
+impl Callee<'_> {
+    /// The kinds of panic behind a `may_panic` in its claims (#120): those
+    /// of the implicit panics' table for an entry of it, and otherwise one
+    /// that is always charged. None if they don't have the effect.
+    fn panics(&self) -> Panics {
+        match &self.claims {
+            Some((claims, _)) if !claims.effects.contains(&Effect::MayPanic) => Panics::NONE,
+            Some((_, Source::Table(entries))) => entry_panics(entries),
+            Some((_, Source::Default(trait_fn, _))) => trait_fn.panics(),
+            _ => Panics::ALWAYS,
+        }
+    }
+}
+
+/// The kinds of panic behind the `may_panic` in the claims `entries` combine
+/// to (see [`Callee::panics`]).
+fn entry_panics(entries: &[&Entry<Origin>]) -> Panics {
+    entries
+        .iter()
+        .filter(|entry| entry.claims.effects.contains(&Effect::MayPanic))
+        .map(|entry| match entry.source {
+            Origin::ImplicitPanics => Panics::of_entry(entry.pattern.as_str()),
+            _ => Panics::ALWAYS,
+        })
+        .fold(Panics::NONE, |all, panics| all | panics)
+}
+
+/// What a call to a function proven only under its `requires` is charged
+/// (see [`Warrant::requires`]).
+struct RequiresCallee {
+    /// The kinds of panic charged, of those its proof discharged.
+    charged: Panics,
+    /// The note that says so.
+    note: String,
+}
+
 /// What the quiet check of a local impl method with no `#[warrant]` against
 /// the table's entry for its trait method found.
 struct TableDefault<'a> {
@@ -7009,6 +7059,8 @@ struct Reached {
     /// `None` if it has none and does more than the table's, so what it
     /// does is unknown.
     claims: Option<Claims>,
+    /// The kinds of panic behind a `may_panic` in `claims` (#120).
+    panics: Panics,
     /// Where `claims` come from.
     kind: ReachedKind,
 }
@@ -7131,8 +7183,18 @@ fn check_reached(
     let combined = known
         .iter()
         .fold(baseline.clone(), |claims, (_, more)| claims.meet(more));
-    let before = site.excess(baseline);
-    let after = site.excess(&combined);
+    // A panic in the callee's own claims was discharged at the call, and one
+    // in a trait method's, for a conversion, is charged where it is called:
+    // here only what the impls add counts.
+    let panics = if baseline.effects.contains(&Effect::MayPanic) {
+        Panics::NONE
+    } else {
+        known
+            .iter()
+            .fold(Panics::NONE, |panics, (reached, _)| panics | reached.panics)
+    };
+    let before = site.excess(baseline, Panics::NONE);
+    let after = site.excess(&combined, panics);
     let effects: Vec<Effect> = after
         .effects
         .iter()
@@ -7698,7 +7760,7 @@ fn check_call(
     site: &Site<'_>,
     callee: &Callee<'_>,
     why: Option<&str>,
-    requires: Option<&str>,
+    requires: Option<&RequiresCallee>,
     config: &Config,
 ) {
     let Some((callee_claims, source)) = &callee.claims else {
@@ -7714,7 +7776,12 @@ fn check_call(
     // caller that asserts `idempotent` or `deterministic` is not checked for
     // it. A callee with an effect a `deterministic` caller can't have is
     // reported for the effect only (see `Claims::excess_over`).
-    let excess = site.excess(callee_claims);
+    let panics = match requires {
+        // Its proof discharged them, so its claims have no other.
+        Some(requires) => requires.charged,
+        None => callee.panics(),
+    };
+    let excess = site.excess(callee_claims, panics);
     // A `may_panic` from the implicit panics' table has a rewrite that
     // can't panic, which the help leads with (#74), and so do some calls
     // whose only panic an argument's shape rules out (#83).
@@ -7724,7 +7791,9 @@ fn check_call(
             .helps
             .extend(implicit_rewrite(cx.tcx, site, callee, &config.divisors));
         effects_context.helps.extend(shape_rewrite(callee, config));
-        effects_context.notes.extend(requires.map(str::to_owned));
+        effects_context
+            .notes
+            .extend(requires.map(|requires| requires.note.clone()));
     }
     check_effects(cx, site, callee, &excess.effects, &effects_context);
     check_idempotent(cx, site, callee, &excess.retry_hazards, &context);
