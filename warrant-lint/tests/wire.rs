@@ -70,7 +70,7 @@
 //! toolchain.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, OnceLock};
 
 /// The tests run `cargo-warrant`, built once, and each its own workspace;
@@ -291,6 +291,14 @@ fn bumps_on_a_copy() {
             Some(1)
         )
     );
+    // With a stdout nobody reads, the exit status is the same (#121).
+    for (command, status) in [("check", 1), ("wire", 1), ("facts", 0)] {
+        assert_eq!(
+            status_with_stdout_closed(warrant_command(&wire, &[command])),
+            Some(status),
+            "{command}"
+        );
+    }
     edit(&types, |text| text.replace(log_body.1, log_body.0));
     assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
     // `codec` can't see `relay`, which depends on it; `relay` records the
@@ -1628,6 +1636,12 @@ fn fixture_dir() -> PathBuf {
 /// Runs `cargo-warrant` in `dir` with `args`, checking with this lint
 /// library.
 fn warrant(dir: &Path, args: &[&str]) -> Output {
+    warrant_command(dir, args)
+        .output()
+        .expect("failed to run cargo-warrant")
+}
+
+fn warrant_command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(cargo_warrant());
     command
         .current_dir(dir)
@@ -1636,7 +1650,29 @@ fn warrant(dir: &Path, args: &[&str]) -> Output {
         .arg(env!("CARGO_MANIFEST_DIR"))
         .args(["--", "--locked"]);
     scrub_env(&mut command);
-    command.output().expect("failed to run cargo-warrant")
+    command
+}
+
+/// Runs `command` with a stdout nobody reads, as after `| head -1` (#121):
+/// its exit status, after checking it did not panic.
+fn status_with_stdout_closed(mut command: Command) -> Option<i32> {
+    let mut reader = Command::new("git")
+        .arg("--version")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("failed to run `git`");
+    let pipe = reader.stdin.take().expect("stdin is piped");
+    reader.wait().unwrap();
+    let output = command
+        .stdout(pipe)
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|child| child.wait_with_output())
+        .expect("failed to run cargo-warrant");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    output.status.code()
 }
 
 /// Runs `cargo-warrant` in `dir` with `args` and nothing for `cargo

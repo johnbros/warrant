@@ -63,6 +63,7 @@ mod prove;
 mod since;
 mod version;
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -235,7 +236,8 @@ with `--check`, every file as committed; for `wire`, no group refused), 1
 when something is (for `prove`, a function failed, not recorded or not
 checked, while every unit was checked and its file written), 2 when the
 diff, check, risk map, proofs or wire files could not be made (for `prove`,
-also when a unit was not checked).
+also when a unit was not checked). It is the same when stdout is closed
+before all of the output is read (`| head`).
 ";
 
 fn main() -> ExitCode {
@@ -250,76 +252,36 @@ fn main() -> ExitCode {
     }
     let command = match parse_args(&args) {
         Ok(Some(command)) => command,
-        Ok(None) => {
-            print!("{USAGE}");
-            return ExitCode::SUCCESS;
-        }
+        Ok(None) => return finish(USAGE, ExitCode::SUCCESS),
         Err(error) => {
             eprintln!("error: {error}\n\n{USAGE}");
             return ExitCode::from(2);
         }
     };
+    // What the command prints on stdout, and its exit status.
     let result = match &command {
         Subcommand::Diff(diff) => run(diff),
         Subcommand::Risk(command) => risk(command).map(|report| {
-            match command.format {
-                Format::Text => print!("{report}"),
-                Format::Markdown => print!("{}", report.markdown()),
-            }
-            Exit::Code(ExitCode::SUCCESS)
+            let text = match command.format {
+                Format::Text => report.to_string(),
+                Format::Markdown => report.markdown(),
+            };
+            (text, ExitCode::SUCCESS)
         }),
         Subcommand::Check { dylint, since } => {
-            check(dylint, since.as_deref()).map(|(notes, found)| {
-                for note in &notes {
-                    println!("note: {note}");
-                }
-                if !notes.is_empty() {
-                    println!();
-                }
-                if found.is_empty() {
-                    println!("check passed");
-                    Exit::Code(ExitCode::SUCCESS)
-                } else {
-                    for (index, diagnostic) in found.iter().enumerate() {
-                        if index > 0 {
-                            println!();
-                        }
-                        print!("{diagnostic}");
-                    }
-                    let plural = if found.len() == 1 { "" } else { "s" };
-                    println!("\ncheck failed: {} error{plural}", found.len());
-                    Exit::Code(ExitCode::from(1))
-                }
-            })
+            check(dylint, since.as_deref()).map(|(notes, found)| check_text(&notes, &found))
         }
-        Subcommand::Wire { keep, dylint } => wire(keep, dylint).map(|(text, refused)| {
-            print!("{text}");
-            Exit::Code(ExitCode::from(u8::from(refused)))
-        }),
-        Subcommand::Facts { dylint } => facts(dylint).map(|text| {
-            print!("{text}");
-            Exit::Code(ExitCode::SUCCESS)
-        }),
+        Subcommand::Wire { keep, dylint } => {
+            wire(keep, dylint).map(|(text, refused)| (text, ExitCode::from(u8::from(refused))))
+        }
+        Subcommand::Facts { dylint } => facts(dylint).map(|text| (text, ExitCode::SUCCESS)),
         Subcommand::Prove(command) => workspace_root()
             .and_then(|root| prove::prove(&root, command))
-            .map(|outcome| {
-                print!("{}", outcome.report);
-                Exit::Code(outcome.code)
-            }),
-        Subcommand::Version => {
-            println!("{}", version::version());
-            Ok(Exit::Code(ExitCode::SUCCESS))
-        }
+            .map(|outcome| (outcome.report, outcome.code)),
+        Subcommand::Version => Ok((format!("{}\n", version::version()), ExitCode::SUCCESS)),
     };
     match result {
-        Ok(Exit::Report(report, fail_on, format)) => {
-            match format {
-                Format::Text => print!("{report}"),
-                Format::Markdown => print!("{}", report.markdown(fail_on)),
-            }
-            ExitCode::from(if report.reaches(fail_on) { 1 } else { 0 })
-        }
-        Ok(Exit::Code(code)) => code,
+        Ok((text, code)) => finish(&text, code),
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::from(2)
@@ -327,12 +289,47 @@ fn main() -> ExitCode {
     }
 }
 
-/// What a command ends with, short of an error.
-enum Exit {
-    /// A diff's report, printed in the format asked for, and the least
-    /// severe class that fails it (`--fail-on`).
-    Report(warrant_core::diff::Report, Class, Format),
-    Code(ExitCode),
+/// Writes `text` to stdout and returns the status to exit with: `code`,
+/// also when stdout was closed before all of it was read (`| head -1`,
+/// #121), which ends the output quietly. Every subcommand prints through
+/// here, once it has finished: `print!` panics on a closed stdout. Text
+/// that can't be written for another reason (a full disk) is an error.
+fn finish(text: &str, code: ExitCode) -> ExitCode {
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+            eprintln!("error: could not write to stdout: {error}");
+            ExitCode::from(2)
+        }
+        _ => code,
+    }
+}
+
+/// What `check` prints, and its exit status: the notes, then what it found.
+fn check_text(notes: &[String], found: &[Diagnostic]) -> (String, ExitCode) {
+    let mut text = String::new();
+    for note in notes {
+        text.push_str(&format!("note: {note}\n"));
+    }
+    if !notes.is_empty() {
+        text.push('\n');
+    }
+    if found.is_empty() {
+        text.push_str("check passed\n");
+        return (text, ExitCode::SUCCESS);
+    }
+    for (index, diagnostic) in found.iter().enumerate() {
+        if index > 0 {
+            text.push('\n');
+        }
+        text.push_str(&diagnostic.to_string());
+    }
+    let plural = if found.len() == 1 { "" } else { "s" };
+    text.push_str(&format!("\ncheck failed: {} error{plural}\n", found.len()));
+    (text, ExitCode::from(1))
 }
 
 /// How `diff` prints its report (`--format`, #77).
@@ -653,7 +650,7 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
     })))
 }
 
-fn run(command: &Diff) -> Result<Exit, String> {
+fn run(command: &Diff) -> Result<(String, ExitCode), String> {
     let root = workspace_root()?;
     let base = Side::revision(&root, &command.base)?;
     let head = match &command.head {
@@ -730,7 +727,12 @@ fn run(command: &Diff) -> Result<Exit, String> {
         }
         report.add_consumers(&graph);
     }
-    Ok(Exit::Report(report, command.fail_on, command.format))
+    let text = match command.format {
+        Format::Text => report.to_string(),
+        Format::Markdown => report.markdown(command.fail_on),
+    };
+    let failed = report.reaches(command.fail_on);
+    Ok((text, ExitCode::from(u8::from(failed))))
 }
 
 /// `cargo warrant risk`: the risk map of a revision, or of the working

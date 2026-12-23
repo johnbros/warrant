@@ -57,7 +57,9 @@ Don't start later milestones without being asked.
   side and prints the risk map, each claim item's warrant
   (`warrant-core/src/risk.rs`; `cargo-warrant/tests/risk.rs` checks the
   shop's map against `cargo-warrant/tests/shop_risk.txt`, which it rewrites
-  in place on a difference, to review and commit); `--version` (#84)
+  in place on a difference, to review and commit); every subcommand's text
+  goes to stdout through `main.rs`'s `finish`, never `print!`, which panics
+  on a closed stdout (#121); `--version` (#84)
   prints the commit `cargo-warrant/build.rs` asks `git` for
   (`cargo-warrant/src/version.rs`, with the note that the workspace pins
   the lint at another rev). Proofs files from Flux (M3c-2) are read:

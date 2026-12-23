@@ -21,7 +21,7 @@
 //! `PATH`, and builds `cargo-warrant` from the root workspace.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 
 /// What `prove` prints on the copy with no proofs files, from the
@@ -248,6 +248,15 @@ fn prove_from_recorded_flux_output() {
     );
     // The file is left as it was.
     assert_eq!(std::fs::read_to_string(&proofs).unwrap(), committed);
+
+    // With a stdout nobody reads, the exit status is the same (#121).
+    for args in [&["prove", "--check"][..], &["prove"]] {
+        assert_eq!(
+            status_with_stdout_closed(warrant_command(&copy, args)),
+            Some(1),
+            "{args:?}"
+        );
+    }
 }
 
 /// Flux's output with no timings for the binary, as when cargo stops at
@@ -375,6 +384,28 @@ fn warrant_command(dir: &Path, args: &[&str]) -> Command {
     scrub_env(&mut command);
     command.env("WARRANT_PROVE_REPLAY", recorded());
     command
+}
+
+/// Runs `command` with a stdout nobody reads, as after `| head -1` (#121):
+/// its exit status, after checking it did not panic.
+fn status_with_stdout_closed(mut command: Command) -> Option<i32> {
+    let mut reader = Command::new("git")
+        .arg("--version")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("failed to run `git`");
+    let pipe = reader.stdin.take().expect("stdin is piped");
+    reader.wait().unwrap();
+    let output = command
+        .stdout(pipe)
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|child| child.wait_with_output())
+        .expect("failed to run cargo-warrant");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    output.status.code()
 }
 
 /// `cargo-warrant`, built once from the root workspace.
