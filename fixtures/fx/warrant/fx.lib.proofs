@@ -1,6 +1,6 @@
 # warrant proofs v2: crate `fx` (lib). Written by cargo warrant prove; do not edit.
 # verifier: flux 94a22733fc198adc88b5f84855c2846dea4874d6
-# settings: allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, std-extern-specs
+# settings: allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, rules=2, std-extern-specs
 # pointer widths: 32, 64
 <Fx as std::clone::Clone>::clone = verified  # fp 0f4ef10b2e4de0ae
 <Fx as std::ops::Add>::add = verified  # fp d024e682196fb97f
@@ -12,4 +12,5 @@ loose::halve = verified  # fp 4463c1a326e9c95c
 mul24 = verified, requires  # fp c21c614a9d1d3f2d
 mul24_clamped = verified  # fp acc64919a0571d05
 positive = verified, requires  # fp 2ac9897c62b2ce0e
+shift_low = verified  # fp 0cc2435347626c11
 table::get = verified  # fp 3fb3fefb352e3023

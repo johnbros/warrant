@@ -46,8 +46,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use serde_json::Value;
-use warrant_core::proofs::{Expected, ProofsHeader, Verifier, is_commit, proofs_file_name};
-use warrant_core::prove::{FLUX_WIDTHS, FluxError, FluxUnit, LintUnit, SETTINGS, differences};
+use warrant_core::facts::Facts;
+use warrant_core::proofs::{
+    Expected, ProofsFile, ProofsHeader, Verifier, is_commit, proofs_file_name,
+};
+use warrant_core::prove::{
+    FLUX_WIDTHS, FluxError, FluxUnit, LintUnit, Others, SETTINGS, differences,
+};
 use warrant_core::widths::width_phrase;
 
 use crate::collect::{self, Workspace};
@@ -244,6 +249,12 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
         pointer_widths: widths.clone(),
     };
 
+    // What a proof in one unit finds of the functions of the others it
+    // rests on (#118): which units Flux checks at all, and what a proofs
+    // file this run does not write must say to be honoured.
+    let flux_units = flux_units(&workspace);
+    let honoured = expected(&dylint_toml)?;
+
     // 3. Flux, once per pointer width, and again while a unit chosen waits
     // on one Flux reported errors in.
     let context = Context {
@@ -306,10 +317,30 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
     let mut recorded = Vec::new();
     let mut changed = false;
     let mut gaps = Gaps::default();
-    // Each unit after those it depends on, which have fewer of their own.
-    let mut order: Vec<&Unit> = chosen.iter().collect();
-    order.sort_by_key(|unit| (dependencies.get(*unit).map_or(0, BTreeSet::len), *unit));
-    for unit in order {
+    let mut others = Others::new();
+    let units: BTreeSet<&Unit> = chosen.iter().chain(lint_units.keys()).collect();
+    for unit in in_order(units, &dependencies) {
+        if let Some(lint) = lint_units.get(unit) {
+            // Until this run judges it, if it does.
+            let text = || {
+                let file = root
+                    .join(&dir)
+                    .join(proofs_file_name(&lint.crate_name, &lint.kind));
+                std::fs::read_to_string(file).ok()
+            };
+            let known = unjudged(
+                lint,
+                flux_units.contains(unit),
+                &dir,
+                text,
+                &honoured,
+                &others,
+            );
+            others.extend(known);
+        }
+        if !chosen.contains(unit) {
+            continue;
+        }
         let (crate_name, kind) = unit;
         let name = heading(unit);
         let Some(lint) = lint_units.get(unit) else {
@@ -361,7 +392,7 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
             ));
             continue;
         }
-        let proven = match warrant_core::prove::prove(lint, &flux_runs, &header) {
+        let proven = match warrant_core::prove::prove(lint, &flux_runs, &header, &others) {
             Ok(proven) => proven,
             Err(error) => {
                 if error.is_unfinished() && !printed_stderr {
@@ -375,6 +406,7 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
             }
         };
         gaps.add(&proven);
+        others.extend(proven.elsewhere(lint));
         let file = format!("{dir}/{}", proofs_file_name(crate_name, kind));
         let path = root.join(&file);
         let committed = match std::fs::read_to_string(&path) {
@@ -408,9 +440,9 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
             let left_out: Vec<String> = left_out.into_iter().map(named).collect();
             report.push_str(&format!(
                 "  note: Flux checked it in a further run, since cargo stops at a unit's errors \
-                 before the units that depend on it: in that run, the functions of {} that have \
-                 no proofs entry were left out (`-Finclude`), so a call to one fails here as \
-                 not included\n",
+                 before the units that depend on it: in that run, the functions of {} that \
+                 Flux did not verify were left out (`-Finclude`), so a call to one fails here \
+                 as not included\n",
                 and_list(&left_out)
             ));
         }
@@ -477,6 +509,91 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
         report,
         code: ExitCode::from(code),
     })
+}
+
+/// The units of the members that enable Flux.
+fn flux_units(workspace: &Workspace) -> BTreeSet<Unit> {
+    workspace
+        .members
+        .values()
+        .filter(|member| member.flux)
+        .flat_map(|member| member.targets.iter().cloned())
+        .collect()
+}
+
+/// `units`, each after those it depends on, which have fewer of their own.
+fn in_order<'a>(
+    units: BTreeSet<&'a Unit>,
+    dependencies: &BTreeMap<Unit, BTreeSet<Unit>>,
+) -> Vec<&'a Unit> {
+    let mut order: Vec<&Unit> = units.into_iter().collect();
+    order.sort_by_key(|unit| (dependencies.get(*unit).map_or(0, BTreeSet::len), *unit));
+    order
+}
+
+/// What a proof finds of the functions of `lint`, a unit no run judges: by
+/// its committed proofs file (`text`, in `dir`), if its package enables
+/// Flux (`flux`) and the file says what is `honoured`; otherwise by what
+/// Flux sees where they are called.
+fn unjudged(
+    lint: &LintUnit,
+    flux: bool,
+    dir: &str,
+    text: impl Fn() -> Option<String>,
+    honoured: &Expected,
+    others: &Others,
+) -> Others {
+    if !flux {
+        return warrant_core::prove::not_flux(lint, others);
+    }
+    let file = text()
+        .and_then(|text| ProofsFile::parse(&text).ok())
+        .filter(|file| file.header.mismatches(honoured).is_empty());
+    let path = format!("{dir}/{}", proofs_file_name(&lint.crate_name, &lint.kind));
+    warrant_core::prove::committed(lint, &path, file.as_ref())
+}
+
+/// What the committed proofs files, `(name, text)` in `dir`, say of the
+/// functions of `units` for the proofs in others that rest on them, for
+/// `cargo warrant check` (#118).
+pub fn committed(
+    root: &Path,
+    units: &[Facts],
+    dir: &str,
+    files: &[(String, String)],
+    honoured: &Expected,
+) -> Result<Others, String> {
+    let workspace = Workspace::read(root)?;
+    let flux_units = flux_units(&workspace);
+    let lint_units: BTreeMap<Unit, LintUnit> = units
+        .iter()
+        .map(|facts| {
+            (
+                (facts.crate_name.clone(), facts.kind.clone()),
+                LintUnit::of(facts),
+            )
+        })
+        .collect();
+    let mut others = Others::new();
+    for unit in in_order(lint_units.keys().collect(), &unit_dependencies(&workspace)) {
+        let name = proofs_file_name(&unit.0, &unit.1);
+        let text = || {
+            files
+                .iter()
+                .find(|(file, _)| *file == name)
+                .map(|(_, text)| text.clone())
+        };
+        let known = unjudged(
+            &lint_units[unit],
+            flux_units.contains(unit),
+            dir,
+            text,
+            honoured,
+            &others,
+        );
+        others.extend(known);
+    }
+    Ok(others)
 }
 
 /// The functions of the units proven that have no entry for want of a
@@ -641,7 +758,7 @@ struct Reached {
     /// Those error messages as cargo printed them, normalised, for a
     /// recording.
     messages: Vec<String>,
-    /// The units it depends on whose functions with no proofs entry were
+    /// The units it depends on whose functions Flux did not verify were
     /// left out of the run that got to it, since cargo stopped at their
     /// errors in an earlier one.
     left_out: Vec<Unit>,
@@ -772,17 +889,21 @@ fn kept(
     let mut flux_unit = flux::read_unit(&reached.dir, &unit.0, context.root)?;
     flux_unit.errors = reached.errors.clone();
     flux_unit.ignore_default = context.ignore_default.get(unit).copied().unwrap_or(false);
-    Ok(
-        warrant_core::prove::prove(lint, &[(width, flux_unit)], context.header)
-            .ok()
-            .map(|proven| warrant_core::prove::include_patterns(lint, &proven)),
+    Ok(warrant_core::prove::prove(
+        lint,
+        &[(width, flux_unit)],
+        context.header,
+        // What rests on another unit is kept either way.
+        &Others::new(),
     )
+    .ok()
+    .map(|proven| warrant_core::prove::include_patterns(lint, &proven)))
 }
 
 /// What a recording holds for one pointer width, in `dir`: the error
 /// messages, each unit's log directory, and `left-out.txt`, a line
 /// `<crate>.<kind>\t<crate>.<kind>` for each unit a further run got to and
-/// each unit whose functions with no proofs entry it left out.
+/// each unit whose functions Flux did not verify it left out.
 fn replayed(dir: &Path, width: u32, context: &Context) -> Result<WidthRun, String> {
     let messages = read(&dir.join("messages.json"))?;
     let mut errors = flux::read_messages(&messages, context.root);
@@ -1254,7 +1375,11 @@ fn write_recording(
 
 /// The lint's view of a unit's functions, as a recording keeps it: a line
 /// `fn <path> <fingerprint> <site> <key> <body>` for each, and `flux <path>
-/// <depth> <scope> <attribute>` for each Flux attribute, tab-separated.
+/// <depth> <scope> <attribute>` for each Flux attribute, `gap <path> <at>
+/// <what>` for each thing in it Flux passes without checking, and `rests
+/// <path> <how> <path>` for each function it rests on (#118),
+/// tab-separated. The functions' hashes, which depend on where the
+/// workspace is, are left out.
 fn lint_text(lint: &LintUnit) -> String {
     let mut text = String::new();
     for function in &lint.functions {
@@ -1278,6 +1403,17 @@ fn lint_text(lint: &LintUnit) -> String {
                 function.path, attribute.depth, attribute.scope, attribute.text
             ));
         }
+        for gap in &function.gaps {
+            text.push_str(&format!("gap\t{}\t{gap}\n", function.path));
+        }
+        for rest in &function.rests {
+            text.push_str(&format!(
+                "rests\t{}\t{}\t{}\n",
+                function.path,
+                rest.how.name(),
+                rest.path
+            ));
+        }
     }
     text
 }
@@ -1291,6 +1427,7 @@ fn read(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use warrant_core::facts::{DefHash, Gap, Rest, RestKind};
     use warrant_core::fingerprint::Digest;
     use warrant_core::flux::Attribute;
     use warrant_core::proofs::Verdict;
@@ -1329,6 +1466,11 @@ mod tests {
         }
     }
 
+    /// A hash made up from a function's path, which a recording gives alone.
+    fn made_up_hash(path: &str) -> DefHash {
+        DefHash::parse(&Digest::of(path).to_string().repeat(2)).unwrap()
+    }
+
     /// The functions of `fixtures/fx`'s unit of `kind` as warrant-lint's
     /// facts gave them in the run Flux was recorded in (`fx.<kind>.lint`,
     /// [`lint_text`]).
@@ -1338,13 +1480,29 @@ mod tests {
         for line in text.lines() {
             match line.split('\t').collect::<Vec<_>>()[..] {
                 ["fn", path, fp, at, key, body] => functions.push(LintFunction {
+                    hash: made_up_hash(path),
                     path: path.to_owned(),
                     fingerprint: Digest::parse(fp).unwrap(),
                     at: warrant_core::facts::Location::parse(at),
                     key: key.to_owned(),
                     flux: Vec::new(),
                     body: warrant_core::facts::Extent::parse(body),
+                    gaps: Vec::new(),
+                    rests: Vec::new(),
                 }),
+                ["gap", _, ref gap @ ..] => {
+                    let function = functions.last_mut().unwrap();
+                    function.gaps.push(Gap::parse(gap).unwrap());
+                }
+                ["rests", _, how, path] => {
+                    let function = functions.last_mut().unwrap();
+                    function.rests.push(Rest {
+                        from: function.hash,
+                        to: made_up_hash(path),
+                        how: RestKind::parse(how).unwrap(),
+                        path: path.to_owned(),
+                    });
+                }
                 ["flux", path, depth, scope, text] => {
                     let function = functions.last_mut().unwrap();
                     assert_eq!(function.path, path);
@@ -1400,14 +1558,28 @@ mod tests {
             pointer_widths: widths.clone(),
         };
         let lib = fx(&recorded, "lib");
-        let proven = warrant_core::prove::prove(&lib, &runs("lib"), &header).unwrap();
+        let proven =
+            warrant_core::prove::prove(&lib, &runs("lib"), &header, &Others::new()).unwrap();
+        // The library's functions, as the binary names them.
+        let verdicts = proven.elsewhere(&lib);
+        let others: Others = lib
+            .functions
+            .iter()
+            .map(|function| {
+                let hash = made_up_hash(&format!("fx::{}", function.path));
+                (hash, verdicts[&function.hash].clone())
+            })
+            .collect();
         let committed = read(&manifest.join("../fixtures/fx/warrant/fx.lib.proofs")).unwrap();
         assert_eq!(proven.text().as_deref(), Some(committed.as_str()));
         assert_eq!(proven.summary("wrote `warrant/fx.lib.proofs`"), SUMMARY);
-        // What a further run keeps of the library: its functions with an
-        // entry, by where each starts.
+        // What a further run keeps of the library: its functions that Flux
+        // verified, by where each starts.
         let patterns = warrant_core::prove::include_patterns(&lib, &proven);
-        assert_eq!(patterns.len(), proven.file.entries.len());
+        assert_eq!(
+            patterns.len(),
+            proven.file.entries.len() + proven.withheld.len()
+        );
         assert!(
             patterns.contains(&"span:src/lib.rs:30:1".to_owned()),
             "{patterns:?}"
@@ -1415,25 +1587,28 @@ mod tests {
         // The binary, which that run got to: a call to a function left out
         // fails.
         let bin = fx(&recorded, "bin");
-        let proven = warrant_core::prove::prove(&bin, &runs("bin"), &header).unwrap();
+        let proven = warrant_core::prove::prove(&bin, &runs("bin"), &header, &others).unwrap();
         let committed = read(&manifest.join("../fixtures/fx/warrant/fx.bin.proofs")).unwrap();
         assert_eq!(proven.text().as_deref(), Some(committed.as_str()));
         assert_eq!(proven.with(Verdict::Verified), ["square"]);
         let failed: Vec<&str> = proven.failed.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(failed, ["main", "ratio", "sum3"]);
+        assert_eq!(failed, ["main", "ratio"]);
+        let withheld: Vec<&str> = proven.withheld.iter().map(|w| w.path.as_str()).collect();
+        assert_eq!(withheld, ["shifted", "sum3"]);
         // At 64 bits alone, `next_index` verifies.
         let header64 = ProofsHeader {
             pointer_widths: vec![64],
             ..header
         };
-        let proven = warrant_core::prove::prove(&lib, &runs("lib")[1..], &header64).unwrap();
+        let proven =
+            warrant_core::prove::prove(&lib, &runs("lib")[1..], &header64, &Others::new()).unwrap();
         assert!(proven.with(Verdict::Verified).contains(&"next_index"));
     }
 
     /// What `prove` prints for the fixture, from the recording.
     const SUMMARY: &str = "\
-fx (lib): 10 verified (2 under their `requires`), 1 trusted, 5 failed, 4 not recorded, 1 ignored; wrote `warrant/fx.lib.proofs`
-  verified: <Fx as std::clone::Clone>::clone, <Fx as std::ops::Add>::add, Fx::half, Pair::first, clamp24, loose::halve, mul24_clamped, table::get
+fx (lib): 11 verified (2 under their `requires`), 1 trusted, 5 failed, 10 not recorded, 1 ignored; wrote `warrant/fx.lib.proofs`
+  verified: <Fx as std::clone::Clone>::clone, <Fx as std::ops::Add>::add, Fx::half, Pair::first, clamp24, loose::halve, mul24_clamped, shift_low, table::get
   verified, requires: mul24, positive
   trusted: isqrt
   failed: calls_ignored
@@ -1446,12 +1621,24 @@ fx (lib): 10 verified (2 under their `requires`), 1 trusted, 5 failed, 4 not rec
     arithmetic operation may overflow (src/lib.rs:151:5)
   failed: nth
     call to alloc[2c3a]::vec::{impl#16}::index may panic: MightPanic(Transitive) (src/lib.rs:101:23)
+  not recorded: <Dial as std::ops::Drop>::drop
+    the shift `self.0 = 1 << self.0` (src/lib.rs:220:9) panics if its amount is not in 0..=31, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 31` does
   not recorded: add_twice
     it calls `add_unchecked`, whose proof is not recorded, and its proof rests on that one's
   not recorded: add_unchecked
     `check_overflow = \"none\"` in `#[flux::opts]` on the function overrides the `check_overflow = \"strict\"` the proofs file's settings state
+  not recorded: drops_dial
+    it may drop a value whose destructor is `<Dial as std::ops::Drop>::drop`, whose proof is not recorded, and its proof rests on that one's
   not recorded: loose::mul
     `check_overflow = \"none\"` in `#[flux::opts]` on module `loose` overrides the `check_overflow = \"strict\"` the proofs file's settings state
+  not recorded: scale_down
+    it calls `shift_by`, whose proof is not recorded, and its proof rests on that one's
+  not recorded: scale_down_later
+    it calls `shift_by`, whose proof is not recorded, and its proof rests on that one's
+  not recorded: scale_with
+    `shift(x, n)` (src/lib.rs:211:5) calls through a function pointer, and Flux does not check that the function it calls can't panic
+  not recorded: shift_by
+    the shift `x >> n` (src/lib.rs:183:5) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
   not recorded: sum_should_fail
     it is marked `#[flux::should_fail]`, so Flux reports it only if it verifies
   ignored by Flux: triple_ignored

@@ -667,7 +667,7 @@ verifier = { name = "flux", commit = "94a22733fc198adc88b5f84855c2846dea4874d6" 
 ```text
 # warrant proofs v2: crate `fx` (lib). Written by cargo warrant prove; do not edit.
 # verifier: flux 94a22733fc198adc88b5f84855c2846dea4874d6
-# settings: allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, std-extern-specs
+# settings: allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, rules=2, std-extern-specs
 # pointer widths: 32, 64
 <Fx as std::clone::Clone>::clone = verified  # fp 0f4ef10b2e4de0ae
 ...
@@ -717,9 +717,9 @@ pub fn mul24(a: i64, b: i64) -> i64 {
 
 ```text
 $ cargo warrant prove
-Flux 94a22733fc198adc88b5f84855c2846dea4874d6 (2026-12-17), with allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, std-extern-specs, for 32- and 64-bit targets
-fx (lib): 10 verified (2 under their `requires`), 1 trusted, 5 failed, 4 not recorded, 1 ignored; wrote `warrant/fx.lib.proofs`
-  verified: <Fx as std::clone::Clone>::clone, <Fx as std::ops::Add>::add, Fx::half, Pair::first, clamp24, loose::halve, mul24_clamped, table::get
+Flux 94a22733fc198adc88b5f84855c2846dea4874d6 (2026-12-17), with allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, rules=2, std-extern-specs, for 32- and 64-bit targets
+fx (lib): 11 verified (2 under their `requires`), 1 trusted, 5 failed, 10 not recorded, 1 ignored; wrote `warrant/fx.lib.proofs`
+  verified: <Fx as std::clone::Clone>::clone, <Fx as std::ops::Add>::add, Fx::half, Pair::first, clamp24, loose::halve, mul24_clamped, shift_low, table::get
   verified, requires: mul24, positive
   trusted: isqrt
   failed: calls_ignored
@@ -732,35 +732,57 @@ fx (lib): 10 verified (2 under their `requires`), 1 trusted, 5 failed, 4 not rec
     arithmetic operation may overflow (src/lib.rs:151:5)
   failed: nth
     call to alloc[2c3a]::vec::{impl#16}::index may panic: MightPanic(Transitive) (src/lib.rs:101:23)
+  not recorded: <Dial as std::ops::Drop>::drop
+    the shift `self.0 = 1 << self.0` (src/lib.rs:220:9) panics if its amount is not in 0..=31, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 31` does
   not recorded: add_twice
     it calls `add_unchecked`, whose proof is not recorded, and its proof rests on that one's
   not recorded: add_unchecked
     `check_overflow = "none"` in `#[flux::opts]` on the function overrides the `check_overflow = "strict"` the proofs file's settings state
+  not recorded: drops_dial
+    it may drop a value whose destructor is `<Dial as std::ops::Drop>::drop`, whose proof is not recorded, and its proof rests on that one's
   not recorded: loose::mul
     `check_overflow = "none"` in `#[flux::opts]` on module `loose` overrides the `check_overflow = "strict"` the proofs file's settings state
+  not recorded: scale_down
+    it calls `shift_by`, whose proof is not recorded, and its proof rests on that one's
+  not recorded: scale_down_later
+    it calls `shift_by`, whose proof is not recorded, and its proof rests on that one's
+  not recorded: scale_with
+    `shift(x, n)` (src/lib.rs:211:5) calls through a function pointer, and Flux does not check that the function it calls can't panic
+  not recorded: shift_by
+    the shift `x >> n` (src/lib.rs:183:5) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
   not recorded: sum_should_fail
     it is marked `#[flux::should_fail]`, so Flux reports it only if it verifies
   ignored by Flux: triple_ignored
   note: `positive` is proven not to panic only where the `#[flux::no_panic_if]` on the function holds, so its proof holds only under a `requires`
-fx (bin): 1 verified (0 under their `requires`), 0 trusted, 3 failed; wrote `warrant/fx.bin.proofs`
+fx (bin): 1 verified (0 under their `requires`), 0 trusted, 2 failed, 2 not recorded; wrote `warrant/fx.bin.proofs`
   verified: square
   failed: main
     call to std[2523]::io::stdio::_print may panic: MightPanic(NoMIRAvailable)
   failed: ratio
     use of function `fx::div_or_zero` that was not included when checking external crate (src/main.rs:18:5)
-  failed: sum3
-    use of function `fx::add_twice` that was not included when checking external crate (src/main.rs:25:5)
-  note: Flux checked it in a further run, since cargo stops at a unit's errors before the units that depend on it: in that run, the functions of `fx` (lib) that have no proofs entry were left out (`-Finclude`), so a call to one fails here as not included
+  not recorded: shifted
+    it calls `fx::shift_by`, whose proof is not recorded, and its proof rests on that one's
+  not recorded: sum3
+    it calls `fx::add_twice`, whose proof is not recorded, and its proof rests on that one's
+  note: Flux checked it in a further run, since cargo stops at a unit's errors before the units that depend on it: in that run, the functions of `fx` (lib) that Flux did not verify were left out (`-Finclude`), so a call to one fails here as not included
 note: warrant-lint reported 2 errors before these proofs (not shown); `cargo warrant check` reports what remains once they are written
 next: `cargo warrant check` checks the workspace with these proofs, writing the `by(flux)` marks they make into the claims snapshots; commit both
-prove: not every function is proven (8 failed, 4 not recorded); the proofs files record the rest
+prove: not every function is proven (7 failed, 12 not recorded); the proofs files record the rest
 ```
 
-A function Flux verified at every width gets an entry, `verified, requires` when its Flux signature refines an argument or has a `requires`, or a `#[flux::no_panic_if]` applies, at any width; one the source marks `#[flux::trusted]` (on it, its impl, a module or the crate root) and Flux did not check gets a `trusted` one. Flux's attributes are read from the source, since they are behind `cfg(flux)`. Some get no entry though Flux passed them, and are listed as *not recorded*, with why: one under an `#[flux::opts(...)]` that weakens the header's settings (`check_overflow = "none"` on it or a module around it, a key Warrant does not know), one marked `should_fail` or `proven_externally`, one a macro generated that may carry attributes Warrant can't read, and one whose proof rests on a function of the crate with none (`add_twice` calls `add_unchecked`). One the source has Flux `ignore` (or the package's `[package.metadata.flux.ignore] default = true`) gets none and is listed as ignored. A function Flux rejected at any width gets none, and its errors are listed (`failed for 32-bit targets` when only some widths fail). An error Flux pins to no item, such as "use of ignored function `triple_ignored`", fails the function whose body holds it (`calls_ignored`, #111). A unit with an error no function's body holds, or that Flux did not finish, is not proven at all: its file is left as it is. A unit with no entries has no file. Functions ignored only by `[package.metadata.flux.ignore] default = true` are counted, not listed.
+A function Flux verified at every width gets an entry, `verified, requires` when its Flux signature refines an argument or has a `requires`, or a `#[flux::no_panic_if]` applies, at any width; one the source marks `#[flux::trusted]` (on it, its impl, a module or the crate root) and Flux did not check gets a `trusted` one. Flux's attributes are read from the source, since they are behind `cfg(flux)`. Some get no entry though Flux passed them, and are listed as *not recorded*, with why: one under an `#[flux::opts(...)]` that weakens the header's settings (`check_overflow = "none"` on it or a module around it, a key Warrant does not know), one marked `should_fail` or `proven_externally`, one a macro generated that may carry attributes Warrant can't read, one with something Flux passes without checking (below), and one whose proof rests on a function of the workspace with none (`add_twice` calls `add_unchecked`, and the binary's `sum3` calls `add_twice`). One the source has Flux `ignore` (or the package's `[package.metadata.flux.ignore] default = true`) gets none and is listed as ignored. A function Flux rejected at any width gets none, and its errors are listed (`failed for 32-bit targets` when only some widths fail). An error Flux pins to no item, such as "use of ignored function `triple_ignored`", fails the function whose body holds it (`calls_ignored`, #111). A unit with an error no function's body holds, or that Flux did not finish, is not proven at all: its file is left as it is. A unit with no entries has no file. Functions ignored only by `[package.metadata.flux.ignore] default = true` are counted, not listed.
 
-Cargo stops at a unit with errors before the units that depend on it, so a binary whose library has a failed function would go unchecked (#110). `prove` checks it in a further run of Flux, in which the library includes only its functions that have an entry (Flux's `-Finclude`): a call from the binary to any other fails as not included (`ratio` above), so no proof rests on a function without one. A unit still left unchecked reads ``not checked: `fx` (lib) has Flux errors``.
+An entry means the function can't panic, whatever `implicit_panics` selects, so `prove` records none where Flux passes something it does not check (#118, provisional):
 
-The exit status is 0 when every function of every unit is proven (Flux's `trusted` and ignored functions aside, which are listed); 1 when every unit was checked and the files written, but some function failed or was not recorded (``prove: not every function is proven (8 failed, 4 not recorded); the proofs files record the rest``), the usual state of a real crate, which a job can accept or gate on; and 2 when a unit was not checked, so its file is left as it is, or `prove` could not run (no pin, another Flux, no member that enables Flux, a `-p`, `--lib` or `--bin` that names nothing), which nothing should pass silently.
+- *A shift by an amount that may reach the type's width.* Write the bound in the shift, where the lint sees it: a constant, or `n & 63` for a 64-bit type (`& 31` for 32 bits, `& 127` for 128; for `usize`, the narrowest of `pointer_widths`), also through a `let` or a cast; `n % 64` does for an unsigned `n`. A guard (`if n < 64`) or a Flux `requires` is not seen.
+- *A call through a function pointer.* Take an `impl Fn` or a generic parameter instead, which Flux checks.
+- *A destructor from outside the workspace, or behind a `dyn`.* A `Drop` impl of the workspace is a function like any other: dropping a value rests on its proof.
+
+What a function `flux::trusted` does is taken on trust, a shift included. `check` also reports an entry that rests on a function of another crate that has lost its own.
+
+Cargo stops at a unit with errors before the units that depend on it, so a binary whose library has a failed function would go unchecked (#110). `prove` checks it in a further run of Flux, in which the library includes only its functions that Flux verified (Flux's `-Finclude`): a call from the binary to any other fails as not included (`ratio` above), and one to a function whose proof is not recorded is not recorded either (`shifted`), so no proof rests on a function without one. A unit still left unchecked reads ``not checked: `fx` (lib) has Flux errors``.
+
+The exit status is 0 when every function of every unit is proven (Flux's `trusted` and ignored functions aside, which are listed); 1 when every unit was checked and the files written, but some function failed or was not recorded (``prove: not every function is proven (7 failed, 12 not recorded); the proofs files record the rest``), the usual state of a real crate, which a job can accept or gate on; and 2 when a unit was not checked, so its file is left as it is, or `prove` could not run (no pin, another Flux, no member that enables Flux, a `-p`, `--lib` or `--bin` that names nothing), which nothing should pass silently.
 
 `cargo warrant prove --check` runs the same, writes nothing, and exits 1 if a proofs file is not what Flux proves now, listing the entries that differ (`- mul24 = verified, requires  # fp c21c614a9d1d3f2d`, then the `+` line), 0 if every file is up to date. `check` already fails on a stale file without Flux; `prove --check` is for a job that has Flux, to catch a proof Flux no longer makes. It exits 2 as `prove` does.
 

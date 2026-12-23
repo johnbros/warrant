@@ -906,12 +906,18 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
                     .collect();
                 let expected = prove::expected(&dylint_toml)
                     .map_err(|problem| format!("`dylint.toml`: {problem}"))?;
+                let others = if proofs.is_empty() {
+                    warrant_core::prove::Others::new()
+                } else {
+                    prove::committed(&root, &collected.units, dir, &proofs, &expected)?
+                };
                 found.extend(warrant_core::check::stale_proofs(
                     &collected.units,
                     dir,
                     &proofs,
                     &unchecked,
                     &expected,
+                    &others,
                 ));
             } else if !proofs.is_empty() {
                 notes.push(format!(

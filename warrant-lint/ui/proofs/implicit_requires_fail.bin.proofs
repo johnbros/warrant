@@ -1,6 +1,6 @@
 # warrant proofs v2: crate `implicit_requires_fail` (bin). Written by cargo warrant prove; do not edit.
 # verifier: flux 94a22733fc198adc88b5f84855c2846dea4874d6
-# settings: allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, std-extern-specs
+# settings: allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, rules=2, std-extern-specs
 # pointer widths: 64
 wide::at = verified, requires  # fp fbf320a5d2d7dc86
 wide::square = verified, requires  # fp 6606182ce9c891d0

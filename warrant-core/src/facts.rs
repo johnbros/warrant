@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v17: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v18: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -127,6 +127,21 @@
 //!   [`crate::flux::attributes`] writes it, or `(unread: <where from>)`
 //!   when the item's attributes may come from a macro the lint can't see
 //!   into. `cargo warrant prove` reads them with [`crate::flux::Marks`].
+//! - `gap <hash> <at> <what>...` (v18, #118) for each thing in a function's
+//!   body, its closures included, that Flux passes without checking
+//!   ([`GapKind`]), when `dylint.toml` names a verifier: where it is, a
+//!   [`Location`] or `(unknown)`, then `shift <bits> <code>` (a shift whose
+//!   amount the lint can't bound below the bits), `pointer <code>` (a call
+//!   through a function pointer), `drop <type>` (a destructor from outside
+//!   the workspace, or of the type behind a `dyn`), or `unread` (the body could not be read). `cargo
+//!   warrant prove` records no proof of such a function.
+//! - `rests <hash> <callee> <how> <path>` (v18, #118), with them,
+//!   for each function of the workspace a function's body may run, which
+//!   its proof rests on: `how` is `calls` (called, or an impl's method that
+//!   a call through a generic parameter or a `dyn` may run) or `drops` (the
+//!   destructor of a value it owns), and the callee is named by its path as
+//!   this unit's claims snapshot would print it, from its crate's name when
+//!   it is another's.
 //! - `wire <root> <constant> <crate> <path> <value> <root key>` (v12,
 //!   M4a) for each function of the unit with a `wire(version = PATH)` claim
 //!   (a *root*): the version constant it names, by its hash, its crate and
@@ -224,8 +239,9 @@ use crate::{Claims, Marks};
 /// `also`, the further version constants of wire claims (#106). `16` gives
 /// each `site` record the extent of the function's body (#111). `17` adds
 /// the root's key to `wire` and `also`, and `golden` records in test units
-/// (M4c).
-pub const FACTS_VERSION: u32 = 17;
+/// (M4c). `18` adds `gap` and `rests`, what Flux's verdict on a function
+/// does not cover (#118).
+pub const FACTS_VERSION: u32 = 18;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -502,6 +518,171 @@ pub struct FluxRecord {
     pub attribute: crate::flux::Attribute,
 }
 
+/// Something in a function's body that Flux passes without checking (v18,
+/// #118), so that its verdict on the function does not say it can't panic
+/// there.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GapKind {
+    /// A shift whose amount the lint can't bound.
+    Shift {
+        /// The number of bits the amount must be below: the shifted type's.
+        bits: u64,
+        /// The shift, as the source writes it.
+        code: String,
+    },
+    /// A call through a function pointer.
+    Pointer {
+        /// The call, as the source writes it.
+        code: String,
+    },
+    /// A value whose destructor may run, of a type from outside the
+    /// workspace or of the one behind a `dyn`.
+    Drop {
+        /// The type.
+        name: String,
+    },
+    /// The body could not be read.
+    Unread,
+}
+
+impl GapKind {
+    /// The fields of its record.
+    fn fields(&self) -> String {
+        match self {
+            GapKind::Shift { bits, code } => format!("shift\t{bits}\t{code}"),
+            GapKind::Pointer { code } => format!("pointer\t{code}"),
+            GapKind::Drop { name } => format!("drop\t{name}"),
+            GapKind::Unread => "unread".to_owned(),
+        }
+    }
+
+    /// Reads [`GapKind::fields`].
+    fn parse(fields: &[&str]) -> Option<GapKind> {
+        match *fields {
+            ["shift", bits, code] if !code.is_empty() => Some(GapKind::Shift {
+                bits: bits.parse().ok()?,
+                code: code.to_owned(),
+            }),
+            ["pointer", code] if !code.is_empty() => Some(GapKind::Pointer {
+                code: code.to_owned(),
+            }),
+            ["drop", name] if !name.is_empty() => Some(GapKind::Drop {
+                name: name.to_owned(),
+            }),
+            ["unread"] => Some(GapKind::Unread),
+            _ => None,
+        }
+    }
+}
+
+/// A [`GapKind`] and where it is.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Gap {
+    /// Where it is, `None` if the lint could not say where relative to the
+    /// workspace root.
+    pub at: Option<Location>,
+    /// What it is.
+    pub kind: GapKind,
+}
+
+impl Gap {
+    /// Why Flux's verdict on a function with it is no proof, and for a
+    /// shift what to write instead.
+    pub fn reason(&self) -> String {
+        let at = self
+            .at
+            .as_ref()
+            .map_or_else(String::new, |at| format!(" ({at})"));
+        match &self.kind {
+            GapKind::Shift { bits, code } => {
+                let most = bits - 1;
+                format!(
+                    "the shift `{code}`{at} panics if its amount is not in 0..={most}, which \
+                     Flux does not check and warrant-lint can't rule out; bound the amount in \
+                     the shift itself, as `n & {most}` does"
+                )
+            }
+            GapKind::Pointer { code } => format!(
+                "`{code}`{at} calls through a function pointer, and Flux does not check that \
+                 the function it calls can't panic"
+            ),
+            GapKind::Drop { name } => format!(
+                "it may drop a `{name}`{at}, whose destructor is none the workspace defines, \
+                 and Flux does not check that it can't panic"
+            ),
+            GapKind::Unread => {
+                format!("warrant-lint could not read its body{at} for what Flux does not check")
+            }
+        }
+    }
+}
+
+impl fmt::Display for Gap {
+    /// As its record writes it, after the function.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.at {
+            Some(at) => write!(f, "{at}")?,
+            None => f.write_str(UNKNOWN)?,
+        }
+        write!(f, "\t{}", self.kind.fields())
+    }
+}
+
+impl Gap {
+    /// Reads the fields [`Gap`]'s `Display` writes.
+    pub fn parse(fields: &[&str]) -> Option<Gap> {
+        let (at, kind) = fields.split_first()?;
+        Some(Gap {
+            at: match *at {
+                UNKNOWN => None,
+                at => Some(Location::parse(at)?),
+            },
+            kind: GapKind::parse(kind)?,
+        })
+    }
+}
+
+/// How a function rests on another (v18, #118).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RestKind {
+    /// It calls it, or may, through a generic parameter or a `dyn`.
+    Calls,
+    /// It owns a value whose destructor it is.
+    Drops,
+}
+
+impl RestKind {
+    /// As the record writes it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            RestKind::Calls => "calls",
+            RestKind::Drops => "drops",
+        }
+    }
+
+    /// Reads [`RestKind::name`].
+    pub fn parse(text: &str) -> Option<RestKind> {
+        [RestKind::Calls, RestKind::Drops]
+            .into_iter()
+            .find(|kind| kind.name() == text)
+    }
+}
+
+/// A function of the workspace that a function's body may run, so that a
+/// proof of it rests on that one's (v18, #118).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Rest {
+    /// The function, in this unit.
+    pub from: DefHash,
+    /// The one it rests on, in this unit or another.
+    pub to: DefHash,
+    /// How.
+    pub how: RestKind,
+    /// The path of the one it rests on, as this unit's claims snapshot would
+    /// print it: from its crate's name when it is another's.
+    pub path: String,
+}
+
 /// A function with a `wire(version = PATH)` claim and the constant it names
 /// (v12, M4a).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -671,6 +852,11 @@ pub struct Facts {
     /// The Flux attributes on each function and the items around it, when
     /// the lint was given a verifier (v11).
     pub flux: Vec<FluxRecord>,
+    /// What Flux passes without checking in each function, when the lint
+    /// was given a verifier (v18).
+    pub gaps: Vec<(DefHash, Gap)>,
+    /// The functions each function's body may run, with them (v18).
+    pub rests: Vec<Rest>,
     /// The unit's wire roots and their version constants (v12).
     pub wire: Vec<WireRoot>,
     /// The further version constants its roots name with `also` (v15):
@@ -902,6 +1088,24 @@ impl Facts {
                 record.attribute.text
             )
         });
+        let mut gaps = self.gaps.clone();
+        gaps.sort();
+        gaps.dedup();
+        let gaps = gaps
+            .into_iter()
+            .map(|(function, gap)| format!("gap\t{function}\t{gap}"));
+        let mut rests = self.rests.clone();
+        rests.sort();
+        rests.dedup();
+        let rests = rests.into_iter().map(|rest| {
+            format!(
+                "rests\t{}\t{}\t{}\t{}",
+                rest.from,
+                rest.to,
+                rest.how.name(),
+                rest.path
+            )
+        });
         let mut wire = self.wire.clone();
         wire.sort();
         wire.dedup();
@@ -977,6 +1181,8 @@ impl Facts {
             .chain(fingerprints)
             .chain(sites)
             .chain(flux)
+            .chain(gaps)
+            .chain(rests)
             .chain(wire)
             .chain(also)
             .chain(given)
@@ -1063,6 +1269,15 @@ impl Facts {
                         },
                     })
                 }
+                ["gap", function, ref gap @ ..] => facts
+                    .gaps
+                    .push((hash(function)?, Gap::parse(gap).ok_or_else(bad)?)),
+                ["rests", from, to, how, path] if !path.is_empty() => facts.rests.push(Rest {
+                    from: hash(from)?,
+                    to: hash(to)?,
+                    how: RestKind::parse(how).ok_or_else(bad)?,
+                    path: path.to_owned(),
+                }),
                 [
                     "exceeds",
                     impl_fn,
@@ -1297,7 +1512,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v17: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v18: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -1509,6 +1724,57 @@ mod tests {
                     },
                 },
             ],
+            gaps: vec![
+                (
+                    h(2),
+                    Gap {
+                        at: Location::parse("store/src/pricing.rs:5:9"),
+                        kind: GapKind::Shift {
+                            bits: 64,
+                            code: "x >> n".to_owned(),
+                        },
+                    },
+                ),
+                (
+                    h(2),
+                    Gap {
+                        at: Location::parse("store/src/pricing.rs:5:20"),
+                        kind: GapKind::Pointer {
+                            code: "f(x)".to_owned(),
+                        },
+                    },
+                ),
+                (
+                    h(1),
+                    Gap {
+                        at: None,
+                        kind: GapKind::Drop {
+                            name: "guard::Guard".to_owned(),
+                        },
+                    },
+                ),
+                (
+                    h(1),
+                    Gap {
+                        at: None,
+                        kind: GapKind::Unread,
+                    },
+                ),
+            ],
+            rests: vec![
+                Rest {
+                    from: h(2),
+                    to: h(12),
+                    how: RestKind::Drops,
+                    path: "<ids::Id as std::ops::Drop>::drop".to_owned(),
+                },
+                Rest {
+                    from: h(1),
+                    to: h(2),
+                    how: RestKind::Calls,
+                    path: "pricing::sales_tax".to_owned(),
+                },
+            ],
             wire: vec![
                 WireRoot {
                     root: h(2),
@@ -1571,7 +1837,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v17: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v18: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -1597,6 +1863,12 @@ mod tests {
              site\t00000000000000000000000000000002\tstore/src/pricing.rs:4:1\tpricing-sales_tax\tstore/src/pricing.rs:4:40-6:2\n\
              flux\t00000000000000000000000000000002\t0\tfn\ttrusted\n\
              flux\t00000000000000000000000000000002\t1\tmod pricing\topts(check_overflow = \"none\")\n\
+             gap\t00000000000000000000000000000001\t(unknown)\tdrop\tguard::Guard\n\
+             gap\t00000000000000000000000000000001\t(unknown)\tunread\n\
+             gap\t00000000000000000000000000000002\tstore/src/pricing.rs:5:9\tshift\t64\tx >> n\n\
+             gap\t00000000000000000000000000000002\tstore/src/pricing.rs:5:20\tpointer\tf(x)\n\
+             rests\t00000000000000000000000000000001\t00000000000000000000000000000002\tcalls\tpricing::sales_tax\n\
+             rests\t00000000000000000000000000000002\t0000000000000000000000000000000c\tdrops\t<ids::Id as std::ops::Drop>::drop\n\
              wire\t00000000000000000000000000000001\t0000000000000000000000000000000b\tids\tsave::VERSION\t-1\t<store::log::LogLines as std::iter::Iterator>::next\n\
              wire\t00000000000000000000000000000002\t0000000000000000000000000000000a\tstore\tPROTOCOL_VERSION\t7\tstore::pricing::sales_tax\n\
              also\t00000000000000000000000000000002\t0000000000000000000000000000000d\tstore\tRULES\t12\tstore::pricing::sales_tax\n\
@@ -1635,6 +1907,12 @@ mod tests {
         let mut flux = sample().flux;
         flux.sort();
         assert_eq!(read.flux, flux);
+        let mut gaps = sample().gaps;
+        gaps.sort();
+        assert_eq!(read.gaps, gaps);
+        let mut rests = sample().rests;
+        rests.sort();
+        assert_eq!(read.rests, rests);
         assert_eq!(read.codec, sample().codec);
         assert_eq!(read.snapshot_file(), "store.lib.claims");
         assert_eq!(read.snapshot, sample().snapshot);
@@ -1676,7 +1954,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v17: crate `frames` (test), warrant-lint 0.0.0\n\
+            "# warrant facts v18: crate `frames` (test), warrant-lint 0.0.0\n\
              tested\tcanonical_frames\tcanonical\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n\
              tested\troundtrip_frames\troundtrip\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n\
              golden\tgolden_frames\tcodec\tcodec::encode_frame\tcodec/golden/frames.hex\n"
@@ -1694,7 +1972,7 @@ mod tests {
             "codec\t00000000000000000000000000000002\troundtrip\t::e\t0000000000000000000000000000000c\tids\t::d",
         ] {
             let text =
-                format!("# warrant facts v17: crate `a` (test), warrant-lint 0.0.0\n{bad}\n");
+                format!("# warrant facts v18: crate `a` (test), warrant-lint 0.0.0\n{bad}\n");
             assert_eq!(Facts::parse(&text), Err(FactsError::Record(2)), "{bad}");
         }
     }
@@ -1775,7 +2053,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v17: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v18: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -1821,7 +2099,7 @@ mod tests {
             Facts::parse("# warrant facts v9: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(9))
         );
-        let header = "# warrant facts v17: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v18: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -1887,7 +2165,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v17"
+            "line 1: the facts are format v1, and this reader reads v18"
         );
     }
 }

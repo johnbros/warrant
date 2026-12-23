@@ -45,6 +45,10 @@
 //! whose only panic is its index past the end (#83): `v.insert(0, x)`
 //! can't panic, as no length is below `0`.
 //!
+//! And it decides which shifts `cargo warrant prove` records no proof of
+//! (#118; [`Shifts`]): Flux checks no shift's amount, so a proof stands
+//! only where the amount is bounded here.
+//!
 //! Constants, statics, array lengths, repeat counts, const generic
 //! arguments, enum discriminants and inline `const { }` blocks are evaluated
 //! at compile time, where a failing check is a compile error, not a panic:
@@ -115,7 +119,7 @@ pub fn asserts_in<'tcx>(
 /// Runs `f` on the MIR of `def` read here: the one built for borrow
 /// checking, before optimisation. `None` for anything but a function,
 /// closure or coroutine, or if it is gone.
-fn with_mir<'tcx, R>(
+pub fn with_mir<'tcx, R>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
     f: impl FnOnce(&mir::Body<'tcx>) -> R,
@@ -212,6 +216,66 @@ pub fn constant_argument(
         found
     })
     .flatten()
+}
+
+/// The shifts of one body whose amount can't be bounded (#118): Flux does
+/// not check a shift's amount, so its verdict on a function with one does
+/// not say the shift can't panic.
+pub struct Shifts<'a, 'tcx> {
+    fold: Fold<'a, 'tcx>,
+    narrowest: u64,
+}
+
+impl<'a, 'tcx> Shifts<'a, 'tcx> {
+    /// Those of `body`, of `def`, where the narrowest pointer the project
+    /// builds for has `narrowest` bits.
+    pub fn new(
+        tcx: TyCtxt<'tcx>,
+        def: LocalDefId,
+        body: &'a mir::Body<'tcx>,
+        narrowest: u64,
+    ) -> Self {
+        let mut fold = Fold::new(tcx, def, body);
+        fold.narrowest = Some(narrowest);
+        Shifts { fold, narrowest }
+    }
+
+    /// For `value << amount` or `value >> amount` on integers, `None` if
+    /// `amount` is known to be a shift `value`'s type allows at every
+    /// pointer width the project builds for: a constant, or a value whose
+    /// range says so (`n & 63`, `n % 64`). Otherwise the number of bits it
+    /// must be below: the type's, and for `usize` and `isize` the narrowest
+    /// pointer's.
+    pub fn unbounded(&self, value: &Operand<'tcx>, amount: &Operand<'tcx>) -> Option<u64> {
+        let decls = &self.fold.body.local_decls;
+        let ty = value.ty(decls, self.fold.tcx);
+        let (size, _) = self.fold.int(ty)?;
+        let bits = if ty.is_ptr_sized_integral() {
+            size.min(self.narrowest)
+        } else {
+            size
+        };
+        let range = match self.fold.operand(amount, 0) {
+            Some(Val::Int(value)) => {
+                let (size, signed) = self.fold.int(amount.ty(decls, self.fold.tcx))?;
+                if signed {
+                    Some(Range::point(sign_extend(value, size)))
+                } else {
+                    i128::try_from(value).ok().map(Range::point)
+                }
+            }
+            _ => self.fold.range(amount, 0),
+        };
+        let allowed = Range {
+            lo: 0,
+            hi: i128::from(bits) - 1,
+        };
+        if range.is_some_and(|range| range.within(allowed)) {
+            None
+        } else {
+            Some(bits)
+        }
+    }
 }
 
 fn asserts_of<'tcx>(
@@ -481,6 +545,10 @@ struct Fold<'a, 'tcx> {
     defs: Vec<Option<Def<'a, 'tcx>>>,
     /// For a local with no definition in `defs`, why, for the diagnostic.
     why: Vec<Option<Source>>,
+    /// The narrowest pointer to answer for (#118), in bits, where it is not
+    /// only the target's: a cast to `usize` or `isize` then keeps a range
+    /// only if that pointer holds all of it.
+    narrowest: Option<u64>,
     /// The range found for each local's definition, once worked out.
     found: RefCell<Vec<Option<Option<Range>>>>,
 }
@@ -497,6 +565,7 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
             body,
             defs,
             why,
+            narrowest: None,
             found: RefCell::new(vec![None; n]),
         };
         for data in body.basic_blocks.iter() {
@@ -686,14 +755,19 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
     /// - `+`, `-`, `*` and negation of ranges, when the result fits the
     ///   type: the result of a previous operator in the same expression.
     ///
-    /// `None` only for a type [`Fold::full`] has no range for (`u128`,
-    /// `i128`, anything not an integer).
+    /// `None` only for a type [`Fold::full`] has no range for: anything not
+    /// an integer, and a `u128` or `i128` its expression says nothing about
+    /// (`n & 127` and `n % 128` do, #118).
     fn range(&self, operand: &Operand<'tcx>, depth: usize) -> Option<Range> {
-        let full = self.full(operand.ty(&self.body.local_decls, self.tcx))?;
+        let ty = operand.ty(&self.body.local_decls, self.tcx);
         let found = if depth > DEPTH {
             None
         } else {
             self.found(operand, depth)
+        };
+        let Some(full) = self.full(ty) else {
+            let (_, signed) = self.int(ty)?;
+            return found.filter(|range| signed || range.lo >= 0);
         };
         Some(found.filter(|range| range.within(full)).unwrap_or(full))
     }
@@ -751,12 +825,30 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
         }
     }
 
+    /// Whether a value in `range`, cast to `to`, is the same at the
+    /// narrowest pointer width answered for (`narrowest`): always, unless
+    /// `to` is `usize` or `isize` and that width can't hold it.
+    fn fits_narrowest(&self, to: Ty<'tcx>, range: Range) -> bool {
+        match self.narrowest {
+            Some(bits) if to.is_ptr_sized_integral() && bits < 128 => {
+                let (lo, hi) = if to.is_signed() {
+                    (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1)
+                } else {
+                    (0, (1_i128 << bits) - 1)
+                };
+                range.within(Range { lo, hi })
+            }
+            _ => true,
+        }
+    }
+
     fn local_range(&self, local: Local, depth: usize) -> Option<Range> {
         match self.defs[local.as_usize()]? {
             Def::Rvalue(rvalue) => match rvalue {
-                Rvalue::Use(operand, ..) | Rvalue::Cast(mir::CastKind::IntToInt, operand, _) => {
-                    self.range(operand, depth)
-                }
+                Rvalue::Use(operand, ..) => self.range(operand, depth),
+                Rvalue::Cast(mir::CastKind::IntToInt, operand, to) => self
+                    .range(operand, depth)
+                    .filter(|range| self.fits_narrowest(*to, *range)),
                 Rvalue::UnaryOp(UnOp::Neg, operand) => {
                     let range = self.range(operand, depth)?;
                     Some(Range {
@@ -781,9 +873,26 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
         rhs: &Operand<'tcx>,
         depth: usize,
     ) -> Option<Range> {
-        let (bits, _) = self.int(lhs.ty(&self.body.local_decls, self.tcx))?;
-        let a = self.range(lhs, depth)?;
-        let b = self.range(rhs, depth)?;
+        let (bits, signed) = self.int(lhs.ty(&self.body.local_decls, self.tcx))?;
+        let (a, b) = match (self.range(lhs, depth), self.range(rhs, depth)) {
+            (Some(a), Some(b)) => (a, b),
+            // A `u128` or `i128` nothing is known about: `&` with a value
+            // that is never negative and `%` by a constant bound it.
+            (Some(known), None) | (None, Some(known)) if op == BinOp::BitAnd && known.lo >= 0 => {
+                return Some(Range {
+                    lo: 0,
+                    hi: known.hi,
+                });
+            }
+            (None, Some(n)) if op == BinOp::Rem => {
+                let m = n.as_point().filter(|n| *n != 0)?.checked_abs()? - 1;
+                return Some(Range {
+                    lo: if signed { -m } else { 0 },
+                    hi: m,
+                });
+            }
+            _ => return None,
+        };
         // A shift's amount, if it is a constant below the width.
         let amount = || {
             b.as_point()
@@ -1188,6 +1297,12 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                 } else {
                     bits
                 };
+                if self.narrowest.is_some()
+                    && !i128::try_from(value)
+                        .is_ok_and(|value| self.fits_narrowest(*to, Range::point(value)))
+                {
+                    return None;
+                }
                 Some(Val::Int(truncate(value, to_bits)))
             }
             Rvalue::BinaryOp(op, operands) => {

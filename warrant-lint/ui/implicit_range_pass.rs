@@ -129,7 +129,15 @@ fn patterns(x: i64) -> i64 {
     px + y + a + b + c + d
 }
 
+// `u128` and `i128`, whose own ranges are too wide to work with: a mask and
+// a remainder bound them all the same (#118).
+#[warrant(pure, deterministic)]
+fn shifted_128(x: u128, n: u128, k: i128) -> u128 {
+    (x >> (n & 127)) ^ (x << (n % 128)) ^ (x >> (k & 127))
+}
+
 fn main() {
+    let _ = shifted_128(u128::MAX, u128::MAX, i128::MIN);
     let _ = masked(u64::MAX);
     let _ = widened(u32::MAX);
     let _ = product(i32::MIN, i32::MIN);

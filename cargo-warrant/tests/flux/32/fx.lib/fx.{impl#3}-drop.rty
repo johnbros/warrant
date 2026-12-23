@@ -1,7 +1,7 @@
 (
     Generics {
         parent: Some(
-            DefId(0:27 ~ fx[78e7]::{impl#4}),
+            DefId(0:20 ~ fx[86c5]::{impl#3}),
         ),
         parent_count: 0,
         own_params: [],
@@ -10,11 +10,11 @@
     EarlyBinder(
         RefinementGenerics {
             parent: Some(
-                DefId(0:27 ~ fx[78e7]::{impl#4}),
+                DefId(0:20 ~ fx[86c5]::{impl#3}),
             ),
             parent_count: 0,
             own_params: [],
         },
     ),
-    fn(&DebruijnIndex(0)BoundRegion { var: 0, kind: Named(DefId(0:46 ~ fx[78e7]::{impl#4}::clone::'_)) } Fx) -> Fx,
+    fn(&DebruijnIndex(0)BoundRegion { var: 0, kind: Named(DefId(0:62 ~ fx[86c5]::{impl#3}::drop::'_)) } mut Dial) -> (),
 )

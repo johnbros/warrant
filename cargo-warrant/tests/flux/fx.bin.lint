@@ -1,4 +1,13 @@
-fn	main	add1712543326e51	src/main.rs:28:1	main	src/main.rs:28:11-30:2
+fn	main	dd046bde3c9cea40	src/main.rs:35:1	main	src/main.rs:35:11-38:2
+rests	main	calls	ratio
+rests	main	calls	shifted
+rests	main	calls	square
+rests	main	calls	sum3
 fn	ratio	525eba92849038de	src/main.rs:17:1	ratio	src/main.rs:17:33-19:2
+rests	ratio	calls	fx::div_or_zero
+fn	shifted	de5d22899d993d50	src/main.rs:31:1	shifted	src/main.rs:31:35-33:2
+rests	shifted	calls	fx::shift_by
 fn	square	97f18457aa900a0c	src/main.rs:10:1	square	src/main.rs:10:26-12:2
+rests	square	calls	fx::mul24_clamped
 fn	sum3	a7be3be0709d7e85	src/main.rs:24:1	sum3	src/main.rs:24:32-26:2
+rests	sum3	calls	fx::add_twice

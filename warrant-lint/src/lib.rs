@@ -79,6 +79,7 @@ mod eval;
 mod facts;
 mod fingerprint;
 mod flux_attrs;
+mod gaps;
 mod paths;
 mod proofs;
 mod snapshot;
@@ -896,6 +897,8 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             .filter_map(|(def_id, _)| def_id.as_local())
             .collect();
         let flux = flux_attrs::records(cx, &local);
+        // What Flux's verdict on each does not cover (v18, #118), with them.
+        let (gaps, rests) = self.gaps(cx, &local);
         facts::write(
             cx,
             &collected,
@@ -904,6 +907,7 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             &function_fps,
             sites,
             flux,
+            (gaps, rests),
             exceeds,
             &vouched,
             &follows,
@@ -1174,6 +1178,50 @@ impl Warrant {
                 Some((*def_id, scope.closure(item.hash, &origins)?.fingerprint))
             })
             .collect()
+    }
+
+    /// What Flux's verdict on each of `functions` does not cover, for the
+    /// facts file (v18, #118, see [`gaps`]): what it passes without
+    /// checking, and the workspace's functions a proof rests on.
+    fn gaps(
+        &self,
+        cx: &LateContext<'_>,
+        functions: &[LocalDefId],
+    ) -> (
+        Vec<(warrant_core::facts::DefHash, warrant_core::facts::Gap)>,
+        Vec<warrant_core::facts::Rest>,
+    ) {
+        let tcx = cx.tcx;
+        let target = u32::from(tcx.sess.target.pointer_width);
+        let narrowest = self
+            .config
+            .pointer_widths
+            .as_ref()
+            .and_then(|widths| widths.widths().min())
+            .map_or(target, |width| width.min(target));
+        let (mut gaps, mut rests) = (Vec::new(), Vec::new());
+        for &function in functions {
+            let from = facts::hash(tcx, function.to_def_id());
+            let found = gaps::of(tcx, function, u64::from(narrowest), &|def_id| {
+                self.in_workspace(cx, def_id)
+            });
+            gaps.extend(found.gaps.into_iter().map(|(span, kind)| {
+                let at = self.location(cx, span.source_callsite());
+                (from, warrant_core::facts::Gap { at, kind })
+            }));
+            rests.extend(
+                found
+                    .rests
+                    .into_iter()
+                    .map(|(def_id, how)| warrant_core::facts::Rest {
+                        from,
+                        to: facts::hash(tcx, def_id),
+                        how,
+                        path: snapshot::snapshot_path(tcx, def_id),
+                    }),
+            );
+        }
+        (gaps, rests)
     }
 
     /// Where `span` is, relative to the workspace root, for the facts file

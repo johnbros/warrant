@@ -32,6 +32,7 @@ use std::fmt;
 use crate::facts::{DefHash, Exceeds, Facts, Held, Location, Vouched};
 use crate::fingerprint::Kind;
 use crate::proofs::{Expected, PROOFS_EXTENSION, ProofsFile};
+use crate::prove::{LintUnit, Others, rests_unproven};
 use crate::{Claims, Effect, Excess, Property};
 
 /// One error `check` reports, rendered like the lint's diagnostics, with no
@@ -515,14 +516,17 @@ pub fn freshness(
 /// read then, by the lint or here. A file whose header is not what `cargo
 /// warrant prove` writes now (`expected`: another verifier commit than
 /// `dylint.toml` pins, other settings, a pointer width it does not cover,
-/// #102) is stale whole, as the lint honours none of its entries. Sorted by
-/// file name.
+/// #102) is stale whole, as the lint honours none of its entries. A proof
+/// is stale too when its function rests on one of another unit that has no
+/// entry in that unit's file now (`others`, #118): its own fingerprint
+/// covers its crate only. Sorted by file name.
 pub fn stale_proofs(
     units: &[Facts],
     dir: &str,
     files: &[(String, String)],
     unchecked: &[String],
     expected: &Expected,
+    others: &Others,
 ) -> Vec<Diagnostic> {
     let mut files: Vec<&(String, String)> = files.iter().collect();
     files.sort();
@@ -601,6 +605,15 @@ pub fn stale_proofs(
             continue;
         }
         let mut notes = Vec::new();
+        let mut unproven = Vec::new();
+        let functions = LintUnit::of(unit);
+        // Its own functions are covered by the fingerprints.
+        let own: BTreeSet<DefHash> = functions.functions.iter().map(|f| f.hash).collect();
+        let others: Others = others
+            .iter()
+            .filter(|(hash, _)| !own.contains(hash))
+            .map(|(hash, is)| (*hash, is.clone()))
+            .collect();
         for entry in &file.entries {
             let item = unit
                 .items
@@ -616,7 +629,14 @@ pub fn stale_proofs(
                 .find(|(function, _)| *function == item.hash)
                 .map(|(_, digest)| *digest);
             match now {
-                Some(now) if now == entry.fingerprint => {}
+                Some(now) if now == entry.fingerprint => {
+                    if entry.verdict.is_proof() {
+                        let why = rests_unproven(&functions, &entry.path, &others);
+                        if !why.is_empty() {
+                            unproven.push(format!("`{}`: {}", entry.path, why.join("; ")));
+                        }
+                    }
+                }
                 Some(now) => notes.push(format!(
                     "`{}`'s fingerprint is {now}, and its proof is of {}",
                     entry.path, entry.fingerprint
@@ -626,6 +646,24 @@ pub fn stale_proofs(
                     entry.path
                 )),
             }
+        }
+        if !unproven.is_empty() {
+            let count = unproven.len();
+            found.push(Diagnostic {
+                message: format!(
+                    "stale proofs: {count} {} in `{path}` {} on a function of another crate that \
+                     has no proof",
+                    if count == 1 { "entry" } else { "entries" },
+                    if count == 1 { "rests" } else { "rest" },
+                ),
+                at: None,
+                notes: unproven,
+                helps: vec![
+                    "rerun `cargo warrant prove` and commit the proofs files; warrant-lint, which \
+                     checks one crate at a time, still honours these entries"
+                        .to_owned(),
+                ],
+            });
         }
         if notes.is_empty() {
             continue;
@@ -1128,6 +1166,14 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
             });
         }
         fx.fingerprints = vec![(DefHash(1), Digest(0x11)), (DefHash(2), Digest(0x22))];
+        fx.sites = [1, 2]
+            .map(|hash| crate::facts::Site {
+                function: DefHash(hash),
+                at: None,
+                key: "key".to_owned(),
+                body: None,
+            })
+            .to_vec();
         let header = "# warrant proofs v2: crate `fx` (lib). Written by cargo warrant prove; do not edit.\n\
                       # verifier: flux 0123456789abcdef0123456789abcdef01234567\n\
                       # settings: check-overflow=strict\n\
@@ -1145,7 +1191,7 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
         let units = [fx];
         let files = [("fx.lib.proofs".to_owned(), fresh.clone())];
         assert_eq!(
-            stale_proofs(&units, "warrant", &files, &[], &expected),
+            stale_proofs(&units, "warrant", &files, &[], &expected, &Others::new()),
             Vec::new()
         );
         let stale = format!(
@@ -1165,6 +1211,7 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
             &files,
             &["skipped.bin".to_owned()],
             &expected,
+            &Others::new(),
         );
         let text: Vec<String> = found.iter().map(ToString::to_string).collect();
         assert_eq!(
@@ -1183,6 +1230,41 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
                  = help: delete `warrant/old.lib.proofs`, and commit that\n",
             ]
         );
+        // Entries of functions that call one of another crate, which has no
+        // entry there now (#118).
+        let mut resting = units.clone();
+        let shr = DefHash::parse("000000000000000000000000000000aa").unwrap();
+        for item in units[0].items.iter() {
+            resting[0].rests.push(crate::facts::Rest {
+                from: item.hash,
+                to: shr,
+                how: crate::facts::RestKind::Calls,
+                path: "kern::shr".to_owned(),
+            });
+        }
+        let files = [("fx.lib.proofs".to_owned(), fresh.clone())];
+        let others: Others = [(
+            shr,
+            crate::prove::Elsewhere::NoEntry(
+                "which has no fresh entry in `warrant/kern.lib.proofs`".to_owned(),
+            ),
+        )]
+        .into();
+        let found = stale_proofs(&resting, "warrant", &files, &[], &expected, &others);
+        let text: Vec<String> = found.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            text,
+            [
+                "error: stale proofs: 2 entries in `warrant/fx.lib.proofs` rest on a function of \
+              another crate that has no proof\n  \
+              = note: `lerp`: it calls `kern::shr`, which has no fresh entry in \
+              `warrant/kern.lib.proofs`, and its proof rests on that one's\n  \
+              = note: `mul_fx`: it calls `kern::shr`, which has no fresh entry in \
+              `warrant/kern.lib.proofs`, and its proof rests on that one's\n  \
+              = help: rerun `cargo warrant prove` and commit the proofs files; warrant-lint, \
+              which checks one crate at a time, still honours these entries\n"
+            ]
+        );
         // Proven under another commit than the pin, and not for 16-bit
         // targets, which `pointer_widths` lists: stale whole, though every
         // fingerprint matches.
@@ -1193,7 +1275,7 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
             widths_from: "`pointer_widths = [16, 32, 64]` lists".to_owned(),
             ..expected.clone()
         };
-        let found = stale_proofs(&units, "warrant", &files, &[], &pinned);
+        let found = stale_proofs(&units, "warrant", &files, &[], &pinned, &Others::new());
         let text: Vec<String> = found.iter().map(ToString::to_string).collect();
         assert_eq!(
             text,
@@ -1217,7 +1299,7 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
             ]),
             ..expected.clone()
         };
-        let found = stale_proofs(&units, "warrant", &files, &[], &other);
+        let found = stale_proofs(&units, "warrant", &files, &[], &other, &Others::new());
         assert_eq!(
             found[0].notes,
             [
@@ -1226,7 +1308,7 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
             ]
         );
         let files = [("fx.lib.proofs".to_owned(), "# warrant claims v9".to_owned())];
-        let found = stale_proofs(&units, "warrant", &files, &[], &expected);
+        let found = stale_proofs(&units, "warrant", &files, &[], &expected, &Others::new());
         assert_eq!(found.len(), 1);
         assert!(
             found[0]

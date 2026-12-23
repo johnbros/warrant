@@ -94,7 +94,8 @@ Don't start later milestones without being asked.
   inside is coverage; `risk` lists a kept group with golden bytes and no
   outside lines as tested. The lint and `check` honour a proofs file
   only if its header matches the pin, `prove`'s settings and the widths
-  (#102).
+  (#102); raise `warrant_core::prove::RULES`, one of the settings, when
+  `prove` comes to record less (#118).
   `WARRANT_PROVE_REPLAY=<dir>` reads a recording of Flux's output instead of
   running it, and `WARRANT_PROVE_RECORD=<dir>` writes one after a real run;
   `cargo-warrant/tests/flux/` is Flux's output on `fixtures/fx`. Stable, no rustc
@@ -105,7 +106,9 @@ Don't start later milestones without being asked.
   reads the crate's proofs file (`src/proofs.rs`) and computes each
   function's fingerprint before checking bodies (`src/fingerprint.rs`), and
   writes the Flux attributes on each function and around it
-  (`src/flux_attrs.rs`). It writes the roots of `wire(...)` claims, their
+  (`src/flux_attrs.rs`), and what Flux passes without checking in it and
+  the workspace functions it may run, which its proof rests on
+  (`src/gaps.rs`, `gap` and `rests` records, #118). It writes the roots of `wire(...)` claims, their
   constants and values to the facts (`src/wire.rs`, M4a) and reports
   `warrant_wire`. It writes codec claims as `codec` records
   (`src/codec.rs`, M4b, with the bad ones under `warrant_wire`), and in a
@@ -208,15 +211,19 @@ Don't start later milestones without being asked.
   commit).
 - `fixtures/fx/`: a one-package workspace of fixed-point kernels that Flux
   checks (`[package.metadata.flux] enabled = true`, `flux::` attributes
-  behind `cfg(flux)`), a lib and a bin (`src/main.rs`) calling verified,
-  failed and unrecorded lib functions (#110), with their claims snapshots
+  behind `cfg(flux)`), with a runtime shift, a call by pointer and a
+  destructor, which Flux passes unchecked, and their callers (#118), a lib
+  and a bin (`src/main.rs`) calling verified, failed and unrecorded lib
+  functions (#110), with their claims snapshots
   and the proofs files `cargo warrant prove` wrote for them. `warrant-lint/tests/prove.rs` runs
   `check`, `prove` and `prove --check` on a temporary copy with the
   recording in `cargo-warrant/tests/flux/` (no Flux needed): `prove` must
   write the committed proofs file byte for byte, and a change to `mul24`
-  must make it stale; `a_unit_not_checked` replays it without the bin's
-  further run (exit 2, and 1 with `--lib`). Its `prove_with_flux` is `#[ignore]`d and runs the
-  real Flux. When the fixture or the Flux pin changes, rerun `cargo warrant
+  must make it stale; `what_flux_does_not_check` reads the lint's `gap`
+  and `rests` records for a temporary workspace (#118);
+  `a_unit_not_checked` replays the recording without the bin's further run
+  (exit 2, and 1 with `--lib`). Its `prove_with_flux` is `#[ignore]`d and
+  runs the real Flux. When the fixture or the Flux pin changes, rerun `cargo warrant
   prove` in a copy with Flux at the pin and `WARRANT_PROVE_RECORD` set to
   `cargo-warrant/tests/flux`, and review and commit the recording and the
   fixture's `warrant/` files.

@@ -58,7 +58,8 @@ const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
 /// the impls a check found a function with claims reaches through generic
 /// code (v9), and `function_fps` each function's fingerprint, when
 /// `dylint.toml` names a verifier (v9, M3c), with `sites`, where each is
-/// defined (v10) and where its body is (v16, #111).
+/// defined (v10) and where its body is (v16, #111), and what Flux's verdict
+/// on each does not cover, `(gaps, rests)` (v18, #118).
 /// `fingerprints` are the items a fingerprint covers, what each reaches in
 /// the workspace, and their ends (M3c, see [`crate::fingerprint`]); a
 /// `uses` edge already a `call` edge is left out. A file that can't be
@@ -77,6 +78,10 @@ pub fn write(
     function_fps: &[(DefId, warrant_core::fingerprint::Digest)],
     sites: Vec<warrant_core::facts::Site>,
     flux: Vec<warrant_core::facts::FluxRecord>,
+    (gaps, rests): (
+        Vec<(DefHash, warrant_core::facts::Gap)>,
+        Vec<warrant_core::facts::Rest>,
+    ),
     exceeds: Vec<Exceeds>,
     vouched: &[VouchedAt],
     follows: &[(DefId, DefId, Vec<String>)],
@@ -141,6 +146,8 @@ pub fn write(
         .collect();
     facts.sites = sites;
     facts.flux = flux;
+    facts.gaps = gaps;
+    facts.rests = rests;
     facts.exceeds = exceeds;
     facts.vouched = vouched
         .iter()

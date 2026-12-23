@@ -1249,6 +1249,12 @@ use warrant_macros::warrant;
 pub fn halve(x: Option<u32>) -> u32 {
     x.unwrap() / 2
 }
+
+/// A third of the value; panics on `None`, and has no proof.
+#[warrant(effects(may_panic))]
+pub fn third(x: Option<u32>) -> u32 {
+    x.unwrap() / 3
+}
 ";
 
 /// A caller in `app` with no proof of its own, so charged for the call.
@@ -1262,13 +1268,19 @@ use warrant_macros::warrant;
 pub fn half_of(x: u32) -> u32 {
     store::proved::halve(Some(x))
 }
+
+/// A third of `x`, by a function of `store` with no proof.
+#[warrant(effects(may_panic))]
+pub fn third_of(x: u32) -> u32 {
+    store::proved::third(Some(x))
+}
 ";
 
 /// The header of the copy's `warrant/store.lib.proofs`.
 const PROOFS_HEADER: &str = "\
 # warrant proofs v2: crate `store` (lib). Written by cargo warrant prove; do not edit.
 # verifier: flux 0123456789abcdef0123456789abcdef01234567
-# settings: allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, std-extern-specs
+# settings: allow-raw-deref=none, check-overflow=strict, lean=off, no-panic, rules=2, std-extern-specs
 # pointer widths: 64
 ";
 
@@ -1278,7 +1290,8 @@ const PROOFS_HEADER: &str = "\
 /// across the crates, and `check` passes it; once the function changes,
 /// the entry is stale, `check` fails on it, and the lint charges the panic
 /// in `store` again, with a note; without the verifier, `check` notes
-/// that nothing reads the file.
+/// that nothing reads the file. In between, proofs in `app` that rest on
+/// functions of `store` with and without one (#118).
 #[test]
 fn check_proofs_on_a_copy_of_the_shop() {
     let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1366,6 +1379,50 @@ fn check_proofs_on_a_copy_of_the_shop() {
         "error: `cargo dylint` reported 15 errors, printed above\n\ncheck failed: 1 error\n",
         "\n{stderr}"
     );
+
+    // Proofs in `app` that rest on functions of `store`, which Flux checks
+    // too: the one whose callee has an entry discharges its charge, and
+    // `check` reports the one whose callee has none (#118).
+    let dump = dump_of(&shop);
+    let entry = |path: &str| {
+        let line = dump
+            .lines()
+            .find(|line| line.trim_start().starts_with(&format!("item fn {path} ")))
+            .unwrap_or_else(|| panic!("no fingerprint for `{path}`\n{dump}"));
+        let fp = line.rsplit(", fp ").next().unwrap();
+        format!("{path} = verified  # fp {fp}\n")
+    };
+    let app_proofs = shop.join("warrant/app.bin.proofs");
+    std::fs::write(
+        &app_proofs,
+        format!(
+            "{}{}{}",
+            PROOFS_HEADER.replace("`store` (lib)", "`app` (bin)"),
+            entry("halving::half_of"),
+            entry("halving::third_of")
+        ),
+    )
+    .unwrap();
+    edit(&shop.join("store/Cargo.toml"), |text| {
+        format!("{text}\n[package.metadata.flux]\nenabled = true\n")
+    });
+    std::fs::write(shop.join("app/src/halving.rs"), HALVING).unwrap();
+    let output = warrant(&shop, &["check"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("`halving::half_of` is"), "\n{stderr}");
+    let report = stdout(&output);
+    assert!(
+        report.contains(
+            "error: stale proofs: 1 entry in `warrant/app.bin.proofs` rests on a function of \
+             another crate that has no proof\n  \
+             = note: `halving::third_of`: it calls `store::proved::third`, which has no fresh \
+             entry in `warrant/store.lib.proofs`, and its proof rests on that one's\n  \
+             = help: rerun `cargo warrant prove` and commit the proofs files; warrant-lint, \
+             which checks one crate at a time, still honours these entries\n"
+        ),
+        "\n{report}\n{stderr}"
+    );
+    std::fs::remove_file(&app_proofs).unwrap();
 
     // Pinned at another commit than the file's, and built for 32-bit
     // targets too, which the file does not cover (#102): the file is stale
@@ -1477,6 +1534,14 @@ fn check_proofs_on_a_copy_of_the_shop() {
         "\n{report}"
     );
     assert!(!report.contains("stale proofs"), "\n{report}");
+}
+
+/// What `cargo warrant facts` prints in `dir`.
+fn dump_of(dir: &Path) -> String {
+    let output = warrant(dir, &["facts"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "\n{stderr}");
+    stdout(&output)
 }
 
 /// Copies the shop to `to`, with `warrant-macros` found from there.

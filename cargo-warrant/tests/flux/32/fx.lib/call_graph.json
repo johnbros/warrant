@@ -25,6 +25,66 @@
   },
   {
     "deps": [],
+    "path": "drops_dial",
+    "span": {
+      "end_col": 26,
+      "end_line": 226,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 226
+    },
+    "uid": 2
+  },
+  {
+    "deps": [],
+    "path": "<Dial as std::ops::Drop>::drop",
+    "span": {
+      "end_col": 23,
+      "end_line": 219,
+      "file": "src/lib.rs",
+      "start_col": 5,
+      "start_line": 219
+    },
+    "uid": 3
+  },
+  {
+    "deps": [],
+    "path": "scale_with",
+    "span": {
+      "end_col": 69,
+      "end_line": 210,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 210
+    },
+    "uid": 4
+  },
+  {
+    "deps": [],
+    "path": "shift_by",
+    "span": {
+      "end_col": 39,
+      "end_line": 182,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 182
+    },
+    "uid": 5
+  },
+  {
+    "deps": [],
+    "path": "shift_low",
+    "span": {
+      "end_col": 40,
+      "end_line": 188,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 188
+    },
+    "uid": 6
+  },
+  {
+    "deps": [],
     "path": "triple_ignored",
     "span": {
       "end_col": 37,
@@ -33,7 +93,7 @@
       "start_col": 1,
       "start_line": 143
     },
-    "uid": 2
+    "uid": 7
   },
   {
     "deps": [],
@@ -45,7 +105,7 @@
       "start_col": 1,
       "start_line": 166
     },
-    "uid": 3
+    "uid": 8
   },
   {
     "deps": [],
@@ -57,7 +117,7 @@
       "start_col": 1,
       "start_line": 158
     },
-    "uid": 4
+    "uid": 9
   },
   {
     "deps": [],
@@ -69,7 +129,7 @@
       "start_col": 1,
       "start_line": 150
     },
-    "uid": 5
+    "uid": 10
   },
   {
     "deps": [],
@@ -81,7 +141,7 @@
       "start_col": 1,
       "start_line": 108
     },
-    "uid": 6
+    "uid": 11
   },
   {
     "deps": [],
@@ -93,7 +153,7 @@
       "start_col": 1,
       "start_line": 100
     },
-    "uid": 7
+    "uid": 12
   },
   {
     "deps": [],
@@ -105,7 +165,7 @@
       "start_col": 5,
       "start_line": 92
     },
-    "uid": 8
+    "uid": 13
   },
   {
     "deps": [],
@@ -117,7 +177,7 @@
       "start_col": 5,
       "start_line": 81
     },
-    "uid": 9
+    "uid": 14
   },
   {
     "deps": [],
@@ -129,7 +189,7 @@
       "start_col": 5,
       "start_line": 70
     },
-    "uid": 10
+    "uid": 15
   },
   {
     "deps": [],
@@ -141,7 +201,7 @@
       "start_col": 5,
       "start_line": 61
     },
-    "uid": 11
+    "uid": 16
   },
   {
     "deps": [],
@@ -153,7 +213,7 @@
       "start_col": 10,
       "start_line": 55
     },
-    "uid": 12
+    "uid": 17
   },
   {
     "deps": [],
@@ -165,7 +225,7 @@
       "start_col": 1,
       "start_line": 50
     },
-    "uid": 13
+    "uid": 18
   },
   {
     "deps": [],
@@ -177,7 +237,7 @@
       "start_col": 1,
       "start_line": 42
     },
-    "uid": 14
+    "uid": 19
   },
   {
     "deps": [],
@@ -189,7 +249,7 @@
       "start_col": 1,
       "start_line": 11
     },
-    "uid": 15
+    "uid": 20
   },
   {
     "deps": [],
@@ -201,11 +261,39 @@
       "start_col": 1,
       "start_line": 18
     },
-    "uid": 16
+    "uid": 21
   },
   {
     "deps": [
-      2
+      5
+    ],
+    "path": "scale_down_later::{closure#0}",
+    "span": {
+      "end_col": 25,
+      "end_line": 203,
+      "file": "src/lib.rs",
+      "start_col": 17,
+      "start_line": 203
+    },
+    "uid": 22
+  },
+  {
+    "deps": [
+      5
+    ],
+    "path": "scale_down",
+    "span": {
+      "end_col": 41,
+      "end_line": 195,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 195
+    },
+    "uid": 23
+  },
+  {
+    "deps": [
+      7
     ],
     "path": "calls_ignored",
     "span": {
@@ -215,11 +303,11 @@
       "start_col": 1,
       "start_line": 174
     },
-    "uid": 17
+    "uid": 24
   },
   {
     "deps": [
-      6
+      11
     ],
     "path": "add_twice",
     "span": {
@@ -229,11 +317,11 @@
       "start_col": 1,
       "start_line": 115
     },
-    "uid": 18
+    "uid": 25
   },
   {
     "deps": [
-      15
+      20
     ],
     "path": "mul24_unclamped",
     "span": {
@@ -243,12 +331,12 @@
       "start_col": 1,
       "start_line": 36
     },
-    "uid": 19
+    "uid": 26
   },
   {
     "deps": [
-      15,
-      16
+      20,
+      21
     ],
     "path": "mul24_clamped",
     "span": {
@@ -258,6 +346,20 @@
       "start_col": 1,
       "start_line": 30
     },
-    "uid": 20
+    "uid": 27
+  },
+  {
+    "deps": [
+      22
+    ],
+    "path": "scale_down_later",
+    "span": {
+      "end_col": 47,
+      "end_line": 202,
+      "file": "src/lib.rs",
+      "start_col": 1,
+      "start_line": 202
+    },
+    "uid": 28
   }
 ]

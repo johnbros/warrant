@@ -174,3 +174,55 @@ pub fn sum_should_fail(a: i64, b: i64) -> i64 {
 pub fn calls_ignored(x: i64) -> i64 {
     triple_ignored(x)
 }
+
+/// `x >> n`, which panics for `n >= 64`: Flux verifies it, since it checks
+/// no shift's amount, and `prove` records no proof, since the lint can't
+/// bound the amount either (#118).
+#[warrant(effects(may_panic))]
+pub fn shift_by(x: i64, n: u32) -> i64 {
+    x >> n
+}
+
+/// `x >> n`, which can't panic: the lint bounds the amount.
+#[warrant(pure)]
+pub fn shift_low(x: i64, n: u32) -> i64 {
+    x >> (n & 63)
+}
+
+/// `x / 2 ^ n`, by `shift_by`: Flux verifies it, and its proof rests on
+/// that one's.
+#[warrant(effects(may_panic))]
+pub fn scale_down(x: i64, n: u32) -> i64 {
+    shift_by(x, n)
+}
+
+/// The same from a closure, whose calls Flux's call graph does not give to
+/// this function.
+#[warrant(effects(may_panic))]
+pub fn scale_down_later(x: i64, n: u32) -> i64 {
+    let scale = |x: i64| shift_by(x, n);
+    scale(x)
+}
+
+/// The shift by a function pointer, which Flux does not look through.
+#[warrant(effects(may_panic))]
+#[allow(warrant_unknown_callee)]
+pub fn scale_with(x: i64, n: u32, shift: fn(i64, u32) -> i64) -> i64 {
+    shift(x, n)
+}
+
+/// A dial that turns when it is dropped, by a shift.
+pub struct Dial(pub u32);
+
+impl Drop for Dial {
+    #[warrant(effects(may_panic))]
+    fn drop(&mut self) {
+        self.0 = 1 << self.0;
+    }
+}
+
+/// Drops a `Dial`: Flux checks no destructor where it runs.
+#[warrant(effects(may_panic))]
+pub fn drops_dial(n: u32) {
+    let _dial = Dial(n);
+}

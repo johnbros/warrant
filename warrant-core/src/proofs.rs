@@ -182,6 +182,20 @@ pub struct Expected {
 /// taken as weaker: unknown is not safe.
 const ORDERED_SETTINGS: [(&str, &[&str]); 1] = [("check-overflow", &["none", "lazy", "strict"])];
 
+/// The setting that states the version of `prove`'s own rules for what it
+/// records (`rules=2`, [`crate::prove::RULES`], #118). A higher version is
+/// stronger, and a header without the setting was written under 1.
+pub const RULES_SETTING: &str = "rules";
+
+/// The version of a `rules` setting with `value`, or of a header without
+/// one; `None` if it is no number.
+fn rules(value: Option<&Option<&str>>) -> Option<u32> {
+    match value {
+        None => Some(1),
+        Some(value) => value.and_then(|value| value.parse().ok()),
+    }
+}
+
 impl ProofsHeader {
     /// The settings by name, with their values (`None` for a flag).
     fn settings_by_name(&self) -> BTreeMap<&str, Option<&str>> {
@@ -197,7 +211,8 @@ impl ProofsHeader {
     /// How this header's proofs are weaker than `base`'s, one reason each,
     /// empty if they are not: a setting dropped, added or changed other
     /// than up a known order ([`ORDERED_SETTINGS`]: `check-overflow` from
-    /// `lazy` to `strict` is stronger), or another pointer width (a proof
+    /// `lazy` to `strict` is stronger; `rules`, which is 1 where it is not
+    /// stated, to a higher one), or another pointer width (a proof
     /// for one width says nothing about another). Another verifier commit
     /// is not weaker by itself: `cargo warrant prove --check` reruns the
     /// verifier for that.
@@ -218,6 +233,14 @@ impl ProofsHeader {
             None => name.to_owned(),
         };
         for name in names {
+            // Stricter rules record less: a header that gains the setting,
+            // or raises it, is no weaker.
+            if name == RULES_SETTING
+                && let (Some(before), Some(after)) = (rules(old.get(name)), rules(new.get(name)))
+                && after >= before
+            {
+                continue;
+            }
             match (old.get(name), new.get(name)) {
                 (Some(before), None) => {
                     reasons.push(format!("setting dropped: {}", spell(name, *before)));
@@ -817,6 +840,23 @@ raw::read_table = trusted  # fp 0a1b2c3d4e5f6071
         assert_eq!(
             header(&["check-overflow=strict", "no-panic", "x"], 32).weaker_than(&base),
             ["setting added: x", "pointer widths 64 -> 32"]
+        );
+        // Stricter rules are not weaker, stated or raised; laxer ones are,
+        // and so are ones that can't be read (#118).
+        let ruled = |rules| header(&["check-overflow=strict", "no-panic", rules], 64);
+        assert!(ruled("rules=2").weaker_than(&base).is_empty());
+        assert!(ruled("rules=10").weaker_than(&ruled("rules=9")).is_empty());
+        assert_eq!(
+            base.weaker_than(&ruled("rules=2")),
+            ["setting dropped: rules=2"]
+        );
+        assert_eq!(
+            ruled("rules=2").weaker_than(&ruled("rules=3")),
+            ["setting rules=3 -> rules=2"]
+        );
+        assert_eq!(
+            ruled("rules=new").weaker_than(&ruled("rules=2")),
+            ["setting rules=2 -> rules=new"]
         );
         // A width added is not weaker; one dropped is.
         let mut both = base.clone();

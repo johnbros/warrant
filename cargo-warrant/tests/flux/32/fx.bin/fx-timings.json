@@ -1,1 +1,1 @@
-{"total":31,"functions":[{"def_path":"main","time_ms":30},{"def_path":"square","time_ms":0},{"def_path":"ratio","time_ms":0},{"def_path":"sum3","time_ms":0}],"queries":[{"task_key":"main###Body","time_ms":21}]}
+{"total":49,"functions":[{"def_path":"main","time_ms":48},{"def_path":"square","time_ms":0},{"def_path":"ratio","time_ms":0},{"def_path":"shifted","time_ms":0},{"def_path":"sum3","time_ms":0}],"queries":[{"task_key":"main###Body","time_ms":30}]}

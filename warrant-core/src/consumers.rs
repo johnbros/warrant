@@ -361,13 +361,26 @@ impl Graph {
                 record.attribute.text
             ));
         }
+        // What Flux passes without checking in each function, and the
+        // functions it rests on (v18).
+        for (function, gap) in &unit.gaps {
+            lines.push(format!("gap {}: {}", name(function), gap.reason()));
+        }
+        for rest in &unit.rests {
+            lines.push(format!(
+                "rests {} -> {}, {}",
+                name(&rest.from),
+                rest.path,
+                rest.how.name()
+            ));
+        }
         // `fn`, `impl`, `call`, `exceeds`, `vouched`, `follows`, `item`,
-        // `uses`, `end`, `flux`, then by text.
+        // `uses`, `end`, `flux`, `gap`, `rests`, then by text.
         lines.sort_by(|a, b| {
             let rank = |line: &str| {
                 [
                     "fn ", "impl ", "call ", "exceeds ", "vouched ", "follows ", "item ", "uses ",
-                    "end ", "flux ",
+                    "end ", "flux ", "gap ", "rests ",
                 ]
                 .iter()
                 .position(|prefix| line.starts_with(prefix))
