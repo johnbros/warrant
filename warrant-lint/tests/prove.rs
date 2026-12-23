@@ -579,11 +579,18 @@ fn what_flux_does_not_check() {
     write("uses/src/lib.rs", USES);
     write(
         "dylint.toml",
-        "[warrant_lint]\nverifier = \"flux\"\npointer_widths = [32, 64]\n",
+        "[warrant_lint]\nverifier = \"flux\"\npointer_widths = [32, 64]\n\n\
+         [warrant_lint.implicit_panics]\n\"kernel\" = [\"overflow\"]\n",
     );
     let output = warrant(&dir, &["facts"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
+    // The key that would select it names no crate, and a warning says so,
+    // once for the workspace (#119).
+    let warning = "warning: the key `\"kernel\" = [\"overflow\"]` in \
+                   `[warrant_lint.implicit_panics]` in `dylint.toml` names crate `kernel`, which \
+                   is not in the workspace or among its dependencies, so it charges nothing";
+    assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
     let found: String = stdout(&output)
         .lines()
         .filter(|line| {

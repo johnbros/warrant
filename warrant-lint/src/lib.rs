@@ -400,8 +400,9 @@ declare_lint! {
 declare_lint! {
     /// ### What it does
     ///
-    /// Reports a key in `dylint.toml`'s `[warrant_lint.default]` that names
-    /// nothing, so its default covers nothing: a module path whose crate is
+    /// Reports a key in `dylint.toml`'s `[warrant_lint.default]` or
+    /// `[warrant_lint.implicit_panics]` that names nothing, so its default
+    /// covers nothing, or its value charges nothing: a module path whose crate is
     /// the one being checked but that names none of its modules
     /// (`"sim::wrold"`), or a crate name that is neither a workspace crate
     /// nor one of their dependencies (`"smi"`).
@@ -426,7 +427,8 @@ declare_lint! {
     /// the crate root of the crate it names (`#![allow(warrant_unmatched_default)]`).
     pub WARRANT_UNMATCHED_DEFAULT,
     Warn,
-    "a key in `[warrant_lint.default]` names no module or crate, so its default covers nothing"
+    "a key in `[warrant_lint.default]` or `[warrant_lint.implicit_panics]` names no module or \
+     crate, so it does nothing"
 }
 
 declare_lint! {
@@ -977,14 +979,17 @@ impl Warrant {
     }
 
     /// What cargo knows about the workspace, if it can say; read once. The
-    /// dependencies' crates are only needed to check default keys, so they
-    /// are read only when there are defaults (see
-    /// [`Self::check_default_keys`]).
+    /// dependencies' crates are only needed to check the keys that name
+    /// crates and modules (see [`Self::check_default_keys`]) and for
+    /// fingerprints, so they are read only when there are such keys or a
+    /// verifier.
     fn workspace(&self) -> Option<&workspace::Workspace> {
         self.workspace
             .get_or_init(|| {
                 workspace::Workspace::read(
-                    !self.config.defaults.is_empty() || self.config.verifier.is_some(),
+                    !self.config.defaults.is_empty()
+                        || !self.config.implicit.modules.is_empty()
+                        || self.config.verifier.is_some(),
                 )
             })
             .as_ref()
@@ -5245,14 +5250,39 @@ fn dropped<'tcx>(
 }
 
 impl Warrant {
-    /// Reports the keys of `[warrant_lint.default]` that name nothing (see
-    /// [`WARRANT_UNMATCHED_DEFAULT`]): at the end of the crate's build, in
-    /// key order. Not in a test harness build (`--tests`), whose modules are
+    /// Reports the keys of `[warrant_lint.default]` and
+    /// `[warrant_lint.implicit_panics]` (#119) that name nothing (see
+    /// [`WARRANT_UNMATCHED_DEFAULT`]): at the end of the crate's build, the
+    /// first table's in key order, then the second's. Not in a test harness
+    /// build (`--tests`), whose modules are
     /// the crate's plus its tests, which the crate's own build reports for.
     fn check_default_keys(&self, cx: &LateContext<'_>) {
         let tcx = cx.tcx;
-        let defaults = &self.config.defaults;
-        if defaults.is_empty() || tcx.sess.opts.test {
+        // Each key, how a warning names its entry, and what comes of a key
+        // that names nothing.
+        let keys: Vec<(&str, String, &str)> = self
+            .config
+            .defaults
+            .entries()
+            .map(|entry| {
+                (
+                    entry.pattern.as_str(),
+                    format!("the default `{entry}` in `dylint.toml`"),
+                    "so it covers nothing",
+                )
+            })
+            .chain(self.config.implicit.modules.entries().map(|(key, value)| {
+                (
+                    key,
+                    format!(
+                        "the key `\"{key}\" = {value}` in `[warrant_lint.implicit_panics]` in \
+                         `dylint.toml`"
+                    ),
+                    "so it charges nothing",
+                )
+            }))
+            .collect();
+        if keys.is_empty() || tcx.sess.opts.test {
             return;
         }
         let krate = tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE).to_string();
@@ -5266,9 +5296,12 @@ impl Warrant {
         let mut unmatched: Vec<(String, String, String)> = Vec::new();
 
         // Module paths in this crate.
-        let own: Vec<_> = defaults
-            .for_crate(&krate)
-            .filter(|entry| entry.pattern.as_str() != krate)
+        let own: Vec<_> = keys
+            .iter()
+            .filter(|(key, ..)| {
+                key.strip_prefix(krate.as_str())
+                    .is_some_and(|rest| rest.starts_with("::"))
+            })
             .collect();
         // A library leaves its keys to a binary of the same crate name,
         // which sees the library's modules as well as its own.
@@ -5283,8 +5316,7 @@ impl Warrant {
             });
         if !own.is_empty() && !deferred {
             let modules = crate_modules(tcx, &krate, kind_rank == 1);
-            for entry in own {
-                let key = entry.pattern.as_str();
+            for &&(key, ref entry, so) in &own {
                 if modules.iter().any(|module| module == key) {
                     continue;
                 }
@@ -5308,10 +5340,7 @@ impl Warrant {
                     format!("the modules in `{parent}` are {}", join_list(children))
                 };
                 unmatched.push((
-                    format!(
-                        "the default `{entry}` in `dylint.toml` names no module of crate \
-                         `{krate}`, so it covers nothing"
-                    ),
+                    format!("{entry} names no module of crate `{krate}`, {so}"),
                     help,
                     "a module compiled out by `cfg` in this build is not seen; if that is why, \
                      allow `warrant_unmatched_default` in this crate's root"
@@ -5345,8 +5374,7 @@ impl Warrant {
                 name == krate && rank == kind_rank && manifest_dir.as_deref() == Some(dir)
             });
             if reporter {
-                for entry in defaults.entries() {
-                    let key = entry.pattern.as_str();
+                for &(key, ref entry, so) in &keys {
                     let name = key.split("::").next().unwrap_or(key);
                     if ws.has_target(name) || ws.crates.binary_search(&name.to_owned()).is_ok() {
                         continue;
@@ -5365,8 +5393,8 @@ impl Warrant {
                     names.dedup();
                     unmatched.push((
                         format!(
-                            "the default `{entry}` in `dylint.toml` names crate `{name}`, which is \
-                             not in the workspace or among its dependencies, so it covers nothing"
+                            "{entry} names crate `{name}`, which is not in the workspace or among \
+                             its dependencies, {so}"
                         ),
                         format!(
                             "a key starts with a crate's name as rustc spells it, with `_` for \

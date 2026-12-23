@@ -12,3 +12,5 @@ pointer_widths = [32, 64]
 default = ["bounds", "division"]
 "implicit_modules_fail::wide" = ["calls", "bounds", "division", "overflow"]
 "implicit_modules_fail::wide::lax" = "ignore"
+# A typo: no module `wied`, so it charges nothing (#119).
+"implicit_modules_fail::wied" = ["overflow"]

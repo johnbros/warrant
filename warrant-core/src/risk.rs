@@ -395,6 +395,9 @@ impl std::error::Error for RiskError {}
 pub struct Report {
     /// `[warrant_lint] implicit_panics`, or its table (#113).
     implicit: crate::implicit::Scoped,
+    /// The crates with a claims snapshot, by name: a key of that table for
+    /// any other charges nothing (#119).
+    crates: BTreeSet<String>,
     /// `[warrant_lint] pointer_widths` (#72), `None` if unset.
     pointer_widths: Option<PointerWidths>,
     /// Each crate file, by file name.
@@ -676,6 +679,7 @@ pub fn risk(
 
     Ok(Report {
         implicit: settings.scoped(),
+        crates: read.iter().map(|file| file.crate_name.clone()).collect(),
         pointer_widths: settings.pointer_widths.clone(),
         files: report_files,
         entries,
@@ -749,6 +753,15 @@ impl Report {
             &self.implicit.quote(None),
         )];
         panics.extend(self.implicit.modules.entries().map(|(key, value)| {
+            // A key whose crate has no snapshot charges nothing (#119).
+            let krate = crate::diff::key_crate(key);
+            if !self.crates.contains(krate) {
+                return format!(
+                    "implicit panics in `{key}`: the key matches nothing, as no claims snapshot \
+                     is of a crate `{krate}` ({})",
+                    self.implicit.quote(Some(key))
+                );
+            }
             panics_line(
                 format!("implicit panics in `{key}`"),
                 value,
@@ -1991,15 +2004,23 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
             .implicit_modules
             .insert("store::ops", ImplicitPanics::list(&PanicKind::ALL))
             .unwrap();
+        // No crate `stor` has a snapshot: nothing is charged under it (#119).
+        settings
+            .implicit_modules
+            .insert("stor::ops", ImplicitPanics::charge())
+            .unwrap();
         let text = report(&files, &settings).to_string();
         let header: Vec<&str> = text.split_once("\n\n").unwrap().0.lines().collect();
         assert_eq!(
-            header[2..5],
+            header[2..6],
             [
                 "implicit panics where no entry below decides charged as `may_panic`: `calls`, \
                  `bounds`, `division` (`default = \"charge\"` in `[warrant_lint.implicit_panics]`): \
                  `pure`, or an effects bound without `may_panic`, rules those out too; not \
                  charged: `overflow`",
+                "implicit panics in `stor::ops`: the key matches nothing, as no claims snapshot is \
+                 of a crate `stor` (`\"stor::ops\" = \"charge\"` in \
+                 `[warrant_lint.implicit_panics]`)",
                 "implicit panics in `store::ops` charged as `may_panic`: `calls`, `bounds`, \
                  `division`, `overflow` (`\"store::ops\" = [\"calls\", \"bounds\", \"division\", \
                  \"overflow\"]` in `[warrant_lint.implicit_panics]`): `pure`, or an effects bound \
@@ -2010,7 +2031,7 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
             ]
         );
         assert!(header[0].ends_with("with the implicit panics `implicit_panics` selects"));
-        assert!(header[5].starts_with("pointer widths:"), "{}", header[5]);
+        assert!(header[6].starts_with("pointer widths:"), "{}", header[6]);
     }
 
     #[test]

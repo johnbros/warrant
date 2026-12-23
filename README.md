@@ -92,7 +92,7 @@ default = "charge"
 "app::sim::debug" = "ignore"
 ```
 
-Give one form or the other: TOML holds one value for a key, so a `dylint.toml` with both is not valid TOML, and nothing in it is read. A function proven not to panic only under its `requires` (below) charges a caller only where the caller's own module selects the kind of a panic its proof discharges; one in another crate of the workspace charges every caller, since its snapshot line does not say the kind.
+Give one form or the other: TOML holds one value for a key, so a `dylint.toml` with both is not valid TOML, and nothing in it is read. A key that names no module or crate charges nothing, and gets the same `warrant_unmatched_default` warning as a [default's](#a-default-claim-for-a-whole-crate-or-module) (#119). A function proven not to panic only under its `requires` (below) charges a caller only where the caller's own module selects the kind of a panic its proof discharges; one in another crate of the workspace charges every caller, since its snapshot line does not say the kind.
 
 The kinds:
 
@@ -645,7 +645,7 @@ conditional: proven apart from what callers pass, or, under `by(flux, requires)`
       pure: apart from `f`
 ```
 
-With `[warrant_lint.implicit_panics]` (#113), the header's line on implicit panics is the `default`'s ("implicit panics where no entry below decides charged as `may_panic`: ..."), followed by one line for each entry, by module path ("implicit panics in `app::sim` charged as `may_panic`: ...").
+With `[warrant_lint.implicit_panics]` (#113), the header's line on implicit panics is the `default`'s ("implicit panics where no entry below decides charged as `may_panic`: ..."), followed by one line for each entry, by module path ("implicit panics in `app::sim` charged as `may_panic`: ..."). An entry whose crate has no claims snapshot is said to match nothing instead, there and in `diff` (#119).
 
 The full report is `cargo-warrant/tests/shop_risk.txt`. Sections go from the weakest reason to the strongest, a section with nothing in it is left out (its count stays in the header), and within one, crate files by name and lines as the file has them, each with its items that are not proven and their causes. A line whose items have different levels is listed in each section, with the items of that one.
 

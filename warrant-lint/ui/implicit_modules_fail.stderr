@@ -69,5 +69,11 @@ LL |             hash as usize % len
    = help: reduce the value before the cast, so that every width listed holds it, as in `(hash % len as u64) as usize`; or convert it with `usize::try_from(hash)`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
    = help: if `wide::lax::slot` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
 
-error: aborting due to 7 previous errors
+warning: the key `"implicit_modules_fail::wied" = ["overflow"]` in `[warrant_lint.implicit_panics]` in `dylint.toml` names no module of crate `implicit_modules_fail`, so it charges nothing
+   |
+   = note: a module compiled out by `cfg` in this build is not seen; if that is why, allow `warrant_unmatched_default` in this crate's root
+   = help: the modules in `implicit_modules_fail` are `implicit_modules_fail::narrow` and `implicit_modules_fail::wide`
+   = note: `#[warn(warrant_unmatched_default)]` on by default
+
+error: aborting due to 7 previous errors; 1 warning emitted
 

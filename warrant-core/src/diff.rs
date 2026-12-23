@@ -858,6 +858,12 @@ pub fn diff_with_golden(
 /// is taken from its path: the crate, then the path, and for an impl's
 /// method, its type's path, or its trait's for a type of the standard
 /// library ([`line_module`]).
+///
+/// An entry whose crate has no claims snapshot matches no line (#119): a
+/// key misspelt, or a package's name where its library has another. No kind
+/// is said to be charged under it, nor to have been, on the side with no
+/// snapshot, and the change says that it matches nothing; with no snapshot
+/// on either side that is all there is to say, a coverage change.
 fn implicit_panics_entries(
     base: &BTreeMap<String, SnapshotFile>,
     head: &BTreeMap<String, SnapshotFile>,
@@ -886,10 +892,40 @@ fn implicit_panics_entries(
             Some(key) => scoped.for_module(key).1,
         };
         let (was, is) = (charged(&old), charged(&new));
-        let dropped: Vec<PanicKind> = was.kinds().filter(|&kind| !is.charges(kind)).collect();
-        let added: Vec<PanicKind> = is.kinds().filter(|&kind| !was.charges(kind)).collect();
+        let mut dropped: Vec<PanicKind> = was.kinds().filter(|&kind| !is.charges(kind)).collect();
+        let mut added: Vec<PanicKind> = is.kinds().filter(|&kind| !was.charges(kind)).collect();
+        if dropped.is_empty() && added.is_empty() {
+            continue;
+        }
+        // The entries whose crate a side has no snapshot of.
+        let krate = key.map(key_crate);
+        let unmatched = |scoped: &Scoped, files: &BTreeMap<String, SnapshotFile>| {
+            krate.filter(|krate| {
+                scoped.value(key).is_some() && !files.values().any(|file| file.crate_name == *krate)
+            })
+        };
+        let missing = |files: &BTreeMap<String, SnapshotFile>| {
+            krate.is_some_and(|krate| !files.values().any(|file| file.crate_name == krate))
+        };
+        if missing(base) {
+            dropped.clear();
+        }
+        if missing(head) {
+            added.clear();
+        }
+        let nothing: Vec<String> = [("base", &old, base), ("head", &new, head)]
+            .into_iter()
+            .filter_map(|(side, scoped, files)| Some((side, unmatched(scoped, files)?)))
+            .map(|(side, krate)| {
+                format!(
+                    "matches nothing at {side}: no claims snapshot is of a crate `{krate}`, so no \
+                     implicit panic is charged under this key"
+                )
+            })
+            .collect();
         let (class, files) = match (dropped.is_empty(), added.is_empty()) {
-            (true, true) => continue,
+            (true, true) if nothing.is_empty() => continue,
+            (true, true) => (Class::Coverage, head),
             (false, _) => (Class::Voided, base),
             (true, false) => (Class::Strengthened, head),
         };
@@ -934,13 +970,18 @@ fn implicit_panics_entries(
                 per_file.push(format!("{} ({}) {count}", file.crate_name, file.kind));
             }
         }
-        if !per_file.is_empty() {
+        if !per_file.is_empty() && class != Class::Coverage {
             changes.push(Change::affecting(
                 class,
                 format!("lines without `may_panic`: {}", per_file.join(", ")),
                 Affects::Callers,
             ));
         }
+        changes.extend(
+            nothing
+                .into_iter()
+                .map(|text| Change::new(Some(Class::Coverage), text)),
+        );
         let value = |scoped: &Scoped| scoped.value(key).map(|value| value.written().to_owned());
         // The form the head writes it in, or the base's if the head gives
         // neither.
@@ -997,6 +1038,12 @@ fn implicit_panics_entries(
         });
     }
     entries
+}
+
+/// The crate a key of `[warrant_lint.implicit_panics]` names, or starts
+/// with.
+pub(crate) fn key_crate(key: &str) -> &str {
+    key.split("::").next().unwrap_or(key)
 }
 
 /// The module a snapshot line's function is taken to be in, for
@@ -3766,6 +3813,46 @@ overflow, divide by zero or index out of range; indexing an array or slice out o
 integer division or remainder by zero and `MIN / -1`; or integer overflow in `+`, `-`, `*` and \
 negation, and shifts too far
       lines without `may_panic`: app (bin) 1
+"
+        );
+        // An entry for a crate with no snapshot (#119): nothing is charged
+        // under it, and nothing was.
+        assert_eq!(
+            run(
+                table(charge(), &[("ap::ops", all())]),
+                table(charge(), &[("ap", ImplicitPanics::ignore())])
+            ),
+            "\
+dylint.toml
+  coverage:
+    [warrant_lint.implicit_panics] \"ap\" = unset (as default: \"charge\") -> \"ignore\"  \
+(0 functions)
+      matches nothing at head: no claims snapshot is of a crate `ap`, so no implicit panic is \
+charged under this key
+    [warrant_lint.implicit_panics] \"ap::ops\" = [\"calls\", \"bounds\", \"division\", \
+\"overflow\"] -> unset (as \"ap\": \"ignore\")  (0 functions)
+      matches nothing at base: no claims snapshot is of a crate `ap`, so no implicit panic is \
+charged under this key
+"
+        );
+        // One whose crate has a snapshot at head only: no line was charged
+        // at base, so narrowing it voids none.
+        let report = with_settings(
+            &files[1..],
+            &files,
+            table(charge(), &[("app::ops", all())]),
+            table(charge(), &[("app::ops", ImplicitPanics::list(&[Bounds]))]),
+        );
+        assert!(!report.is_voided());
+        assert_eq!(
+            report.to_string().split("app (bin)").next().unwrap(),
+            "\
+dylint.toml
+  coverage:
+    [warrant_lint.implicit_panics] \"app::ops\" = [\"calls\", \"bounds\", \"division\", \
+\"overflow\"] -> [\"bounds\"]  (4 functions)
+      matches nothing at base: no claims snapshot is of a crate `app`, so no implicit panic is \
+charged under this key
 "
         );
         // `default` changed: the lines no entry covers.
