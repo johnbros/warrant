@@ -77,6 +77,35 @@ type GoldenOf = (Vec<GoldenEvidence>, Vec<String>);
 /// How many of a kept group's members golden bytes do not reach the map
 /// names (M4c).
 const SHOWN_OUTSIDE: usize = 5;
+
+/// The header's line on what `value` charges, for `subject` ("implicit
+/// panics", or in a module, #113), written in `dylint.toml` as `written`.
+fn panics_line(subject: String, value: &ImplicitPanics, written: &str) -> String {
+    if value.is_ignore() {
+        return format!(
+            "{subject}: none charged ({written}): `pure`, or an effects bound without \
+             `may_panic`, rules out explicit panics only"
+        );
+    }
+    let names = |kinds: Vec<PanicKind>| {
+        let names: Vec<String> = kinds.iter().map(|kind| format!("`{kind}`")).collect();
+        names.join(", ")
+    };
+    let left: Vec<PanicKind> = PanicKind::ALL
+        .into_iter()
+        .filter(|&kind| !value.charges(kind))
+        .collect();
+    let left = if left.is_empty() {
+        String::new()
+    } else {
+        format!("; not charged: {}", names(left))
+    };
+    format!(
+        "{subject} charged as `may_panic`: {} ({written}): `pure`, or an effects bound without \
+         `may_panic`, rules those out too{left}",
+        names(value.kinds().collect())
+    )
+}
 use crate::{
     Claims, ImplicitPanics, PanicKind, PointerWidths, Property, ReadError, SnapshotFile,
     SnapshotLine,
@@ -364,8 +393,8 @@ impl std::error::Error for RiskError {}
 /// with a newline; [`Report::markdown`] is the same as Markdown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
-    /// `[warrant_lint] implicit_panics`, `None` if unset.
-    implicit_panics: Option<ImplicitPanics>,
+    /// `[warrant_lint] implicit_panics`, or its table (#113).
+    implicit: crate::implicit::Scoped,
     /// `[warrant_lint] pointer_widths` (#72), `None` if unset.
     pointer_widths: Option<PointerWidths>,
     /// Each crate file, by file name.
@@ -585,7 +614,7 @@ pub fn risk(
     let crates: BTreeSet<&str> = read.iter().map(|file| file.crate_name.as_str()).collect();
     // The crate a key names first; an impl key's is its type's (#78).
     let first_segment = |key: &str| crate::key_crate(key).to_owned();
-    let implicit = settings.implicit();
+    let implicit = settings.scoped().union();
     let mut entries = Vec::new();
     for entry in settings.claims.entries() {
         let key = entry.pattern.as_str();
@@ -646,7 +675,7 @@ pub fn risk(
     entries.sort_by(|a, b| (a.reason, &a.krate, &a.order).cmp(&(b.reason, &b.krate, &b.order)));
 
     Ok(Report {
-        implicit_panics: settings.implicit_panics.clone(),
+        implicit: settings.scoped(),
         pointer_widths: settings.pointer_widths.clone(),
         files: report_files,
         entries,
@@ -704,41 +733,28 @@ impl Report {
     /// `by(...)` marks trust (M3c), and the proofs files no mark comes from
     /// (#112).
     fn header(&self) -> Vec<String> {
-        let implicit = self.implicit_panics.clone().unwrap_or_default();
-        let layered = if implicit.is_ignore() {
+        let layered = if self.implicit.is_ignore() {
             ""
         } else {
             ", with the implicit panics `implicit_panics` selects"
         };
-        let written = match &self.implicit_panics {
-            None => "`implicit_panics` unset".to_owned(),
-            Some(value) => format!("`implicit_panics = {value}`"),
-        };
-        let panics = if implicit.is_ignore() {
-            format!(
-                "implicit panics: none charged ({written}): `pure`, or an effects bound \
-                 without `may_panic`, rules out explicit panics only"
-            )
-        } else {
-            let names = |kinds: Vec<PanicKind>| {
-                let names: Vec<String> = kinds.iter().map(|kind| format!("`{kind}`")).collect();
-                names.join(", ")
-            };
-            let left: Vec<PanicKind> = PanicKind::ALL
-                .into_iter()
-                .filter(|&kind| !implicit.charges(kind))
-                .collect();
-            let left = if left.is_empty() {
-                String::new()
+        // The default, then each entry of the table (#113).
+        let mut panics = vec![panics_line(
+            if self.implicit.modules.is_empty() {
+                "implicit panics".to_owned()
             } else {
-                format!("; not charged: {}", names(left))
-            };
-            format!(
-                "implicit panics charged as `may_panic`: {} ({written}): `pure`, or an \
-                 effects bound without `may_panic`, rules those out too{left}",
-                names(implicit.kinds().collect())
+                "implicit panics where no entry below decides".to_owned()
+            },
+            &self.implicit.default.clone().unwrap_or_default(),
+            &self.implicit.quote(None),
+        )];
+        panics.extend(self.implicit.modules.entries().map(|(key, value)| {
+            panics_line(
+                format!("implicit panics in `{key}`"),
+                value,
+                &self.implicit.quote(Some(key)),
             )
-        };
+        }));
         [
             format!(
                 "trusted, not listed: warrant-lint, and its built-in claims table for the \
@@ -747,11 +763,10 @@ impl Report {
             "assumed: the snapshot files are what warrant-lint computes, from a run that \
              passed (`cargo warrant check`)"
                 .to_owned(),
-            panics,
-            self.widths_line(),
-            self.wire_line(),
         ]
         .into_iter()
+        .chain(panics)
+        .chain([self.widths_line(), self.wire_line()])
         .chain(self.verifiers.iter().map(|(header, crates)| {
             let settings = if header.settings.is_empty() {
                 "no settings".to_owned()
@@ -1958,6 +1973,44 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
             text.contains("\nwire: no versions in 1 file; 1 codec claim: 1 tested\n"),
             "{text}"
         );
+    }
+
+    /// The table form (#113): the default's line, then one for each
+    /// entry, by module path.
+    #[test]
+    fn implicit_panics_by_module_in_the_header() {
+        let files = [file("store.lib", "a = pure\n")];
+        let mut settings = settings(&[], &[]);
+        settings.implicit_table = true;
+        settings.implicit_panics = Some(ImplicitPanics::charge());
+        settings
+            .implicit_modules
+            .insert("store::quiet", ImplicitPanics::ignore())
+            .unwrap();
+        settings
+            .implicit_modules
+            .insert("store::ops", ImplicitPanics::list(&PanicKind::ALL))
+            .unwrap();
+        let text = report(&files, &settings).to_string();
+        let header: Vec<&str> = text.split_once("\n\n").unwrap().0.lines().collect();
+        assert_eq!(
+            header[2..5],
+            [
+                "implicit panics where no entry below decides charged as `may_panic`: `calls`, \
+                 `bounds`, `division` (`default = \"charge\"` in `[warrant_lint.implicit_panics]`): \
+                 `pure`, or an effects bound without `may_panic`, rules those out too; not \
+                 charged: `overflow`",
+                "implicit panics in `store::ops` charged as `may_panic`: `calls`, `bounds`, \
+                 `division`, `overflow` (`\"store::ops\" = [\"calls\", \"bounds\", \"division\", \
+                 \"overflow\"]` in `[warrant_lint.implicit_panics]`): `pure`, or an effects bound \
+                 without `may_panic`, rules those out too",
+                "implicit panics in `store::quiet`: none charged (`\"store::quiet\" = \"ignore\"` \
+                 in `[warrant_lint.implicit_panics]`): `pure`, or an effects bound without \
+                 `may_panic`, rules out explicit panics only",
+            ]
+        );
+        assert!(header[0].ends_with("with the implicit panics `implicit_panics` selects"));
+        assert!(header[5].starts_with("pointer widths:"), "{}", header[5]);
     }
 
     #[test]

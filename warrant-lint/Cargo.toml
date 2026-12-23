@@ -240,6 +240,20 @@ path = "ui/implicit_const_pass.rs"
 name = "implicit_const_fail"
 path = "ui/implicit_const_fail.rs"
 
+# Run with `ui/implicit_modules_fail.dylint.toml` and the others named
+# below, which set `implicit_panics` per module (#113).
+[[example]]
+name = "implicit_modules_fail"
+path = "ui/implicit_modules_fail.rs"
+
+[[example]]
+name = "implicit_requires_fail"
+path = "ui/implicit_requires_fail.rs"
+
+[[example]]
+name = "implicit_both_config"
+path = "ui/implicit_both_config.rs"
+
 # Run with `ui/det_width_*.dylint.toml`, which list the pointer widths
 # `deterministic` covers: casts that differ between them (#72).
 [[example]]

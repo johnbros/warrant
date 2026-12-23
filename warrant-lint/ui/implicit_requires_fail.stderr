@@ -1,0 +1,29 @@
+error: `wide::area` is declared `pure` but calls `wide::square`, which has effect `may_panic`
+  --> $DIR/implicit_requires_fail.rs:31:9
+   |
+LL |         square(w) / 2
+   |         ^^^^^^^^^
+   |
+note: `wide::square` is declared here
+  --> $DIR/implicit_requires_fail.rs:18:5
+   |
+LL |     pub fn square(x: u32) -> u32 {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `wide::square` is proven not to panic by flux only for the arguments its `requires` allows (`by(flux, requires)`), so a caller without a fresh proof of its own is charged `may_panic` for calling it
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `narrow::first` is declared `pure` but calls `wide::at`, which has effect `may_panic`
+  --> $DIR/implicit_requires_fail.rs:47:9
+   |
+LL |         super::wide::at(xs, 0)
+   |         ^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: `wide::at` is declared here
+  --> $DIR/implicit_requires_fail.rs:24:5
+   |
+LL |     pub fn at(xs: &[u32], i: usize) -> u32 {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `wide::at` is proven not to panic by flux only for the arguments its `requires` allows (`by(flux, requires)`), so a caller without a fresh proof of its own is charged `may_panic` for calling it
+
+error: aborting due to 2 previous errors
+

@@ -69,7 +69,7 @@ use std::process::{Command, ExitCode};
 use warrant_core::check::Diagnostic;
 use warrant_core::consumers::Graph;
 use warrant_core::diff::{Builtin, Class, Settings};
-use warrant_core::implicit::{self, ImplicitPanics};
+use warrant_core::implicit::{self, ImplicitPanics, Modules};
 use warrant_core::proofs::PROOFS_EXTENSION;
 use warrant_core::widths::{self, PointerWidths};
 use warrant_core::wire::WIRE_EXTENSION;
@@ -1422,10 +1422,19 @@ fn snapshot_dir(text: &str) -> Result<String, String> {
 fn settings(text: &str) -> Result<Settings, String> {
     let table: toml::Table = text.parse().map_err(|error| format!("{error}"))?;
     let section = table.get("warrant_lint");
-    let implicit_panics = match section.and_then(|section| section.get("implicit_panics")) {
-        None => None,
-        Some(value) => Some(implicit_panics(value)?),
-    };
+    let (implicit_panics, implicit_modules, implicit_table) =
+        match section.and_then(|section| section.get("implicit_panics")) {
+            None => (None, Modules::new(), false),
+            Some(toml::Value::Table(entries)) => {
+                let (default, modules) = implicit_table(entries)?;
+                (default, modules, true)
+            }
+            Some(value) => (
+                Some(implicit_panics(value, "`warrant_lint.implicit_panics`")?),
+                Modules::new(),
+                false,
+            ),
+        };
     let pointer_widths = match section.and_then(|section| section.get("pointer_widths")) {
         None => None,
         Some(value) => Some(pointer_widths(value)?),
@@ -1455,15 +1464,42 @@ fn settings(text: &str) -> Result<Settings, String> {
     }
     Ok(Settings {
         implicit_panics,
+        implicit_modules,
+        implicit_table,
         pointer_widths,
         claims,
         defaults,
     })
 }
 
+/// `[warrant_lint.implicit_panics]`, the table form (#113), read as the
+/// lint reads it: its `default`, and its entries for modules.
+fn implicit_table(entries: &toml::Table) -> Result<(Option<ImplicitPanics>, Modules), String> {
+    let mut default = None;
+    let mut modules = Modules::new();
+    for (key, value) in entries {
+        if key == "default" {
+            default = Some(implicit_panics(
+                value,
+                "`[warrant_lint.implicit_panics]` entry `default`",
+            )?);
+            continue;
+        }
+        let read = implicit_panics(
+            value,
+            &format!("`[warrant_lint.implicit_panics]` entry `\"{key}\"`"),
+        )?;
+        modules.insert(key, read).map_err(|problem| {
+            format!("`[warrant_lint.implicit_panics]` has an invalid key `\"{key}\"`: {problem}")
+        })?;
+    }
+    Ok((default, modules))
+}
+
 /// `[warrant_lint] implicit_panics`, read as the lint reads it (#57, #70):
-/// `"charge"`, `"ignore"` or a list of kinds, each once.
-fn implicit_panics(value: &toml::Value) -> Result<ImplicitPanics, String> {
+/// `"charge"`, `"ignore"` or a list of kinds, each once. `what` names it
+/// in the error.
+fn implicit_panics(value: &toml::Value, what: &str) -> Result<ImplicitPanics, String> {
     let items: Vec<Result<&str, &str>>;
     let read = match value {
         toml::Value::String(text) => implicit::Value::Str(text),
@@ -1491,7 +1527,7 @@ fn implicit_panics(value: &toml::Value) -> Result<ImplicitPanics, String> {
             }
             other => format!("{} {}", article(other.type_str()), other.type_str()),
         };
-        format!("`warrant_lint.implicit_panics` {problem}; found {found}")
+        format!("{what} {problem}; found {found}")
     })
 }
 
@@ -2178,6 +2214,39 @@ mod tests {
                  `[\"bounds\", \"bounds\"]`"
                     .to_owned()
             )
+        );
+        // The table form (#113).
+        let table = settings(
+            "[warrant_lint.implicit_panics]\ndefault = \"charge\"\n\"app::ops\" = [\"overflow\"]\n",
+        )
+        .unwrap();
+        assert!(table.implicit_table);
+        assert_eq!(table.implicit_panics, Some(ImplicitPanics::charge()));
+        assert_eq!(
+            table.scoped().for_module("app::ops::wide").1,
+            ImplicitPanics::list(&[PanicKind::Overflow])
+        );
+        assert_eq!(
+            settings("[warrant_lint.implicit_panics]\n\"app::*\" = \"charge\"\n"),
+            Err(
+                "`[warrant_lint.implicit_panics]` has an invalid key `\"app::*\"`: an entry \
+                 covers the module it names and everything in it, so write the module's path \
+                 without `::*`, e.g. `\"app\"`"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            settings("[warrant_lint.implicit_panics]\ndefault = 1\n"),
+            Err(format!(
+                "`[warrant_lint.implicit_panics]` entry `default` {}; found an integer",
+                &MUST["`warrant_lint.implicit_panics` ".len()..]
+            ))
+        );
+        assert!(
+            settings(
+                "[warrant_lint]\nimplicit_panics = \"charge\"\n[warrant_lint.implicit_panics]\n"
+            )
+            .is_err()
         );
         assert_eq!(
             settings("[warrant_lint]\nimplicit_panics = [\"index\"]\n"),

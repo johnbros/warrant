@@ -1,0 +1,14 @@
+# Passed to the `implicit_modules_fail` UI test as the workspace's
+# `dylint.toml`.
+
+[warrant_lint]
+# For the division help of a cast whose result depends on the width (#79).
+pointer_widths = [32, 64]
+
+# `implicit_panics` per crate or module (#113): the longest module path
+# that is a function's module or contains it decides, and `default` is the
+# value everywhere else.
+[warrant_lint.implicit_panics]
+default = ["bounds", "division"]
+"implicit_modules_fail::wide" = ["calls", "bounds", "division", "overflow"]
+"implicit_modules_fail::wide::lax" = "ignore"

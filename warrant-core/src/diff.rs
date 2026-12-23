@@ -96,7 +96,7 @@ use crate::{
     Claims, Defaults, Effect, Marks, Property, ReadError, SnapshotFile, SnapshotLine, Table,
 };
 
-pub use crate::implicit::{ImplicitPanics, PanicKind};
+pub use crate::implicit::{ImplicitPanics, Modules, PanicKind, Scoped};
 pub use crate::widths::PointerWidths;
 pub use markdown::{COLLAPSE_OVER, MARKDOWN_LIMIT};
 
@@ -108,8 +108,14 @@ pub(crate) mod markdown;
 /// default is a `dylint.toml` that sets none of them, or no `dylint.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
-    /// `[warrant_lint] implicit_panics`, `None` if unset.
+    /// `[warrant_lint] implicit_panics`, or the `default` of its table,
+    /// `None` if unset.
     pub implicit_panics: Option<ImplicitPanics>,
+    /// The entries for modules of `[warrant_lint.implicit_panics]`, the
+    /// table form (#113); empty for the plain form.
+    pub implicit_modules: Modules,
+    /// Whether `implicit_panics` is written as the table (#113).
+    pub implicit_table: bool,
     /// `[warrant_lint] pointer_widths` (#72), `None` if unset.
     pub pointer_widths: Option<PointerWidths>,
     /// `[warrant_lint.claims]`, read as the lint reads it.
@@ -122,6 +128,16 @@ impl Settings {
     /// The implicit panics that were charged: `"ignore"` if unset.
     pub fn implicit(&self) -> ImplicitPanics {
         self.implicit_panics.clone().unwrap_or_default()
+    }
+
+    /// `implicit_panics` whichever way it is written, with its entries for
+    /// modules (#113).
+    pub fn scoped(&self) -> Scoped {
+        Scoped {
+            default: self.implicit_panics.clone(),
+            modules: self.implicit_modules.clone(),
+            table: self.implicit_table,
+        }
     }
 
     /// The pointer widths `deterministic` covers beyond the target being
@@ -354,7 +370,8 @@ pub(crate) enum What {
     /// each side (`None` if unset, which means `default`). `count` says
     /// how many lines it bears on.
     Setting {
-        key: &'static str,
+        section: &'static str,
+        key: String,
         old: Option<String>,
         new: Option<String>,
         default: Unset,
@@ -388,12 +405,12 @@ pub(crate) enum What {
 
 /// What a setting left unset means: a value it could be set to
 /// (`"ignore"`), or something no value says (the target's width).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Unset {
     /// The value, as written in `dylint.toml`.
-    Value(&'static str),
+    Value(String),
     /// What it means, in words.
-    Means(&'static str),
+    Means(String),
 }
 
 /// A table of entries in `dylint.toml`.
@@ -505,6 +522,7 @@ impl fmt::Display for What {
                 "{path}: more than one line, can't be told apart; compare by hand"
             ),
             What::Setting {
+                section,
                 key,
                 old,
                 new,
@@ -519,7 +537,7 @@ impl fmt::Display for What {
                 };
                 write!(
                     f,
-                    "[warrant_lint] {key} = {} -> {}  ({count})",
+                    "{section} {key} = {} -> {}  ({count})",
                     value(old),
                     value(new)
                 )
@@ -789,15 +807,16 @@ pub fn diff_with_golden(
     }
     // The wire files, after the crate files (M4a).
     files.extend(wire_files(&base_wire, &head_wire, golden));
-    let mut config: Vec<Entry> = implicit_panics_entry(&base, &head, base_settings, head_settings)
-        .into_iter()
-        .chain(pointer_widths_entry(
-            &base,
-            &head,
-            base_settings,
-            head_settings,
-        ))
-        .collect();
+    let mut config: Vec<Entry> =
+        implicit_panics_entries(&base, &head, base_settings, head_settings)
+            .into_iter()
+            .chain(pointer_widths_entry(
+                &base,
+                &head,
+                base_settings,
+                head_settings,
+            ))
+            .collect();
     config.extend(claims_entries(
         &base,
         &head,
@@ -821,92 +840,227 @@ pub fn diff_with_golden(
     })
 }
 
-/// The entry for `[warrant_lint] implicit_panics`, if the kinds of
-/// implicit panic it charges changed (#57, #70). A kind dropped is voided:
-/// a line without `may_panic` was checked to rule those panics out, and no
-/// longer is, so the lines are counted at base. A kind added, and none
-/// dropped, is strengthened, counted at head. Lines marked `table` are not
-/// counted: nothing checked their claims either way. A change in how the
-/// same kinds are written (`"ignore"`, unset or `[]`; `"charge"` or its
-/// list) is none.
-fn implicit_panics_entry(
+/// The entries for `[warrant_lint] implicit_panics`, or for each entry of
+/// its table (#113), whose kinds of implicit panic charged changed (#57,
+/// #70). A kind dropped is voided: a line without `may_panic` was checked
+/// to rule those panics out, and no longer is, so the lines are counted at
+/// base. A kind added, and none dropped, is strengthened, counted at head.
+/// Lines marked `table` are not counted: nothing checked their claims
+/// either way. A change in how the same kinds are written (`"ignore"`,
+/// unset or `[]`; `"charge"` or its list; the plain form or the table's
+/// `default`) is none.
+///
+/// With the table, each entry is compared with itself: an entry added or
+/// removed with what its modules were charged by before or after, the
+/// next shorter key or `default`. A line counts towards the entry whose
+/// key is its module's on either side, the longer if they differ (that one
+/// was added or removed). A snapshot line does not say its module, so it
+/// is taken from its path: the crate, then the path, and for an impl's
+/// method, its type's path, or its trait's for a type of the standard
+/// library ([`line_module`]).
+fn implicit_panics_entries(
     base: &BTreeMap<String, SnapshotFile>,
     head: &BTreeMap<String, SnapshotFile>,
     base_settings: &Settings,
     head_settings: &Settings,
-) -> Option<Entry> {
-    let (old, new) = (base_settings.implicit(), head_settings.implicit());
-    let dropped: Vec<PanicKind> = old.kinds().filter(|&kind| !new.charges(kind)).collect();
-    let added: Vec<PanicKind> = new.kinds().filter(|&kind| !old.charges(kind)).collect();
-    let mut changes = Vec::new();
-    if !dropped.is_empty() {
-        let (names, described) = kind_list(&dropped);
-        changes.push(Change::affecting(
-            Class::Voided,
-            format!(
-                "implicit panics no longer charged: {names}; a line without `may_panic` no \
-                 longer rules out {described}"
-            ),
-            Affects::Callers,
-        ));
-    }
-    if !added.is_empty() {
-        let (names, described) = kind_list(&added);
-        changes.push(Change::affecting(
-            Class::Strengthened,
-            format!(
-                "implicit panics now charged: {names}; a line without `may_panic` now rules out \
-                 {described}"
-            ),
-            Affects::Callers,
-        ));
-    }
-    let (class, files) = match (dropped.is_empty(), added.is_empty()) {
-        (true, true) => return None,
-        (false, _) => (Class::Voided, base),
-        (true, false) => (Class::Strengthened, head),
+) -> Vec<Entry> {
+    let (old, new) = (base_settings.scoped(), head_settings.scoped());
+    let keys: BTreeSet<Option<&str>> = std::iter::once(None)
+        .chain(old.modules.entries().map(|(key, _)| Some(key)))
+        .chain(new.modules.entries().map(|(key, _)| Some(key)))
+        .collect();
+    // The entry a line counts towards.
+    let counts_towards = |file: &SnapshotFile, line: &SnapshotLine| -> Option<String> {
+        let module = line_module(&file.crate_name, &line.path);
+        let (was, is) = (old.for_module(&module).0, new.for_module(&module).0);
+        match (was, is) {
+            (Some(was), Some(is)) if is.len() > was.len() => Some(is.to_owned()),
+            (Some(was), _) => Some(was.to_owned()),
+            (None, is) => is.map(str::to_owned),
+        }
     };
-    let mut total = 0;
-    let mut per_file = Vec::new();
-    for file in files.values() {
-        let count = file
-            .lines
-            .iter()
-            .filter(|line| {
-                !line.marks.is_table() && !line.claims.effects.contains(&Effect::MayPanic)
-            })
-            .count();
-        if count > 0 {
-            total += count;
-            per_file.push(format!("{} ({}) {count}", file.crate_name, file.kind));
+    let mut entries = Vec::new();
+    for key in keys {
+        let charged = |scoped: &Scoped| match key {
+            None => scoped.default.clone().unwrap_or_default(),
+            Some(key) => scoped.for_module(key).1,
+        };
+        let (was, is) = (charged(&old), charged(&new));
+        let dropped: Vec<PanicKind> = was.kinds().filter(|&kind| !is.charges(kind)).collect();
+        let added: Vec<PanicKind> = is.kinds().filter(|&kind| !was.charges(kind)).collect();
+        let (class, files) = match (dropped.is_empty(), added.is_empty()) {
+            (true, true) => continue,
+            (false, _) => (Class::Voided, base),
+            (true, false) => (Class::Strengthened, head),
+        };
+        let place = key.map_or_else(String::new, |key| format!(" in `{key}`"));
+        let mut changes = Vec::new();
+        if !dropped.is_empty() {
+            let (names, described) = kind_list(&dropped);
+            changes.push(Change::affecting(
+                Class::Voided,
+                format!(
+                    "implicit panics no longer charged{place}: {names}; a line without \
+                     `may_panic` no longer rules out {described}"
+                ),
+                Affects::Callers,
+            ));
+        }
+        if !added.is_empty() {
+            let (names, described) = kind_list(&added);
+            changes.push(Change::affecting(
+                Class::Strengthened,
+                format!(
+                    "implicit panics now charged{place}: {names}; a line without `may_panic` now \
+                     rules out {described}"
+                ),
+                Affects::Callers,
+            ));
+        }
+        let mut total = 0;
+        let mut per_file = Vec::new();
+        for file in files.values() {
+            let count = file
+                .lines
+                .iter()
+                .filter(|line| {
+                    !line.marks.is_table()
+                        && !line.claims.effects.contains(&Effect::MayPanic)
+                        && counts_towards(file, line).as_deref() == key
+                })
+                .count();
+            if count > 0 {
+                total += count;
+                per_file.push(format!("{} ({}) {count}", file.crate_name, file.kind));
+            }
+        }
+        if !per_file.is_empty() {
+            changes.push(Change::affecting(
+                class,
+                format!("lines without `may_panic`: {}", per_file.join(", ")),
+                Affects::Callers,
+            ));
+        }
+        let value = |scoped: &Scoped| scoped.value(key).map(|value| value.written().to_owned());
+        // The form the head writes it in, or the base's if the head gives
+        // neither.
+        let table = new.table || (new.default.is_none() && new.modules.is_empty() && old.table);
+        let (section, name, default) = match key {
+            None if table => (
+                "[warrant_lint.implicit_panics]",
+                "default".to_owned(),
+                Unset::Value("\"ignore\"".to_owned()),
+            ),
+            None => (
+                "[warrant_lint]",
+                "implicit_panics".to_owned(),
+                Unset::Value("\"ignore\"".to_owned()),
+            ),
+            Some(key) => {
+                // What the side that has no entry charges there.
+                let unset = if old.value(Some(key)).is_none() {
+                    &old
+                } else {
+                    &new
+                };
+                let from = match unset.for_module(key).0 {
+                    Some(shorter) => format!("\"{shorter}\""),
+                    None if unset.table => "default".to_owned(),
+                    None => "implicit_panics".to_owned(),
+                };
+                (
+                    "[warrant_lint.implicit_panics]",
+                    format!("\"{key}\""),
+                    Unset::Means(format!("as {from}: {}", charged(unset))),
+                )
+            }
+        };
+        entries.push(Entry {
+            class,
+            key: (
+                SETTING,
+                key.map_or_else(
+                    || "implicit_panics".to_owned(),
+                    |key| format!("implicit_panics {key}"),
+                ),
+            ),
+            what: What::Setting {
+                section,
+                key: name,
+                old: value(&old),
+                new: value(&new),
+                default,
+                count: plural(total, "function", "functions"),
+            },
+            changes,
+            consumers: None,
+        });
+    }
+    entries
+}
+
+/// The module a snapshot line's function is taken to be in, for
+/// `[warrant_lint.implicit_panics]` (#113), as a path whose longest prefix
+/// that is a key decides: the crate's name, then the line's path without
+/// generic arguments; for a method of `<T as Trait>`, `T`'s path, or
+/// `Trait`'s if `T` is the standard library's (or a primitive, a
+/// reference, a slice or a tuple). The snapshot says no more: an impl in
+/// another module than its type is taken to be in its type's.
+fn line_module(krate: &str, path: &str) -> String {
+    let path = match path.strip_prefix('<') {
+        None => path.to_owned(),
+        Some(rest) => {
+            let mut depth = 0usize;
+            let mut split = None;
+            for (at, c) in rest.char_indices() {
+                match c {
+                    '<' => depth += 1,
+                    '>' if depth == 0 => {
+                        split.get_or_insert((at, at));
+                        break;
+                    }
+                    '>' => depth -= 1,
+                    ' ' if depth == 0 && rest[at..].starts_with(" as ") && split.is_none() => {
+                        split = Some((at, at + 4));
+                    }
+                    _ => {}
+                }
+            }
+            let (ty, trait_path) = match split {
+                Some((end, start)) if end != start => {
+                    let close = rest.rfind(">::").unwrap_or(rest.len());
+                    (&rest[..end], Some(&rest[start..close.max(start)]))
+                }
+                Some((end, _)) => (&rest[..end], None),
+                None => (rest, None),
+            };
+            let primitive = [
+                "bool", "char", "str", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize",
+                "u8", "u16", "u32", "u64", "u128", "usize",
+            ]
+            .contains(&ty);
+            let foreign = ["std", "core", "alloc"].contains(&crate::key_crate(ty))
+                || primitive
+                || ty.starts_with(['&', '[', '(', '*']);
+            match trait_path {
+                Some(trait_path) if foreign => trait_path.to_owned(),
+                _ => ty.to_owned(),
+            }
+        }
+    };
+    let mut plain = String::new();
+    let mut depth = 0usize;
+    for c in path.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => plain.push(c),
+            _ => {}
         }
     }
-    if !per_file.is_empty() {
-        changes.push(Change::affecting(
-            class,
-            format!("lines without `may_panic`: {}", per_file.join(", ")),
-            Affects::Callers,
-        ));
-    }
-    let value = |settings: &Settings| {
-        settings
-            .implicit_panics
-            .as_ref()
-            .map(|value| value.written().to_owned())
-    };
-    Some(Entry {
-        class,
-        key: (SETTING, "implicit_panics".to_owned()),
-        what: What::Setting {
-            key: "implicit_panics",
-            old: value(base_settings),
-            new: value(head_settings),
-            default: Unset::Value("\"ignore\""),
-            count: plural(total, "function", "functions"),
-        },
-        changes,
-        consumers: None,
-    })
+    let plain = plain.replace("::::", "::");
+    let plain = plain.trim_end_matches("::");
+    format!("{krate}::{plain}")
 }
 
 /// The entry for `[warrant_lint] pointer_widths`, if the widths
@@ -1011,10 +1165,11 @@ fn pointer_widths_entry(
         class,
         key: (SETTING, "pointer_widths".to_owned()),
         what: What::Setting {
-            key: "pointer_widths",
+            section: "[warrant_lint]",
+            key: "pointer_widths".to_owned(),
             old: value(base_settings),
             new: value(head_settings),
-            default: Unset::Means("the checked target's width"),
+            default: Unset::Means("the checked target's width".to_owned()),
             count: plural(total, "function", "functions"),
         },
         changes,
@@ -1065,7 +1220,7 @@ fn claims_entries(
             .collect()
     };
     let (old, new) = (claims(old_table), claims(new_table));
-    let implicit = head_settings.implicit();
+    let implicit = head_settings.scoped().union();
     let keys: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
     let mut entries = Vec::new();
     for key in keys {
@@ -3500,6 +3655,156 @@ dylint.toml
                 || markdown.contains("unset (the checked target's width)"),
             "{markdown}"
         );
+    }
+
+    /// `implicit_panics` per module (#113): each entry of the table is
+    /// compared with itself, an entry added or removed with what its
+    /// modules had before or after, and counts the lines its key is the
+    /// longest for. The form alone is no change.
+    #[test]
+    fn implicit_panics_by_module() {
+        let app = "\
+main = effects(console)
+other = effects(may_panic)
+ops::add = pure
+ops::wide::mul = pure
+<ops::Wide as std::ops::Add>::add = pure
+<std::vec::Vec<u8> as ops::Sum>::sum = pure
+";
+        let files = [file("app.bin", app), file("store.lib", "a = pure\n")];
+        use PanicKind::{Bounds, Calls, Division, Overflow};
+        let all = || ImplicitPanics::list(&[Calls, Bounds, Division, Overflow]);
+        let table = |default: Option<ImplicitPanics>, modules: &[(&str, ImplicitPanics)]| {
+            let mut settings = implicit(default);
+            settings.implicit_table = true;
+            for (key, value) in modules {
+                settings
+                    .implicit_modules
+                    .insert(key, value.clone())
+                    .unwrap();
+            }
+            settings
+        };
+        let run = |base, head| with_settings(&files, &files, base, head).to_string();
+
+        // An entry added, over the plain form: strengthened for its lines.
+        assert_eq!(
+            run(implicit(charge()), table(charge(), &[("app::ops", all())])),
+            "\
+dylint.toml
+  strengthened:
+    [warrant_lint.implicit_panics] \"app::ops\" = unset (as implicit_panics: \"charge\") -> \
+[\"calls\", \"bounds\", \"division\", \"overflow\"]  (4 functions)
+      implicit panics now charged in `app::ops`: `overflow`; a line without `may_panic` now rules \
+out integer overflow in `+`, `-`, `*` and negation, and shifts too far
+      lines without `may_panic`: app (bin) 4
+"
+        );
+        // The plain form and the table's `default` alone: no change.
+        assert_eq!(
+            run(implicit(charge()), table(charge(), &[])),
+            "no claims changed\n"
+        );
+        // An entry narrowed: voided for its lines, counted at base.
+        let narrowed = with_settings(
+            &files,
+            &files,
+            table(charge(), &[("app::ops", all())]),
+            table(charge(), &[("app::ops", ImplicitPanics::list(&[Bounds]))]),
+        );
+        assert!(narrowed.is_voided());
+        assert_eq!(
+            narrowed.to_string(),
+            "\
+dylint.toml
+  voided:
+    [warrant_lint.implicit_panics] \"app::ops\" = [\"calls\", \"bounds\", \"division\", \
+\"overflow\"] -> [\"bounds\"]  (4 functions)
+      implicit panics no longer charged in `app::ops`: `calls`, `division`, `overflow`; a line \
+without `may_panic` no longer rules out the panics of std functions that overflow, divide by zero \
+or index out of range; integer division or remainder by zero and `MIN / -1`; or integer \
+overflow in `+`, `-`, `*` and negation, and shifts too far
+      lines without `may_panic`: app (bin) 4
+"
+        );
+        // An entry removed: what `default` charges there instead.
+        assert_eq!(
+            run(
+                table(charge(), &[("app::ops", all())]),
+                table(charge(), &[])
+            ),
+            "\
+dylint.toml
+  voided:
+    [warrant_lint.implicit_panics] \"app::ops\" = [\"calls\", \"bounds\", \"division\", \
+\"overflow\"] -> unset (as default: \"charge\")  (4 functions)
+      implicit panics no longer charged in `app::ops`: `overflow`; a line without `may_panic` no \
+longer rules out integer overflow in `+`, `-`, `*` and negation, and shifts too far
+      lines without `may_panic`: app (bin) 4
+"
+        );
+        // A longer key added: only its own lines.
+        assert_eq!(
+            run(
+                table(charge(), &[("app::ops", all())]),
+                table(
+                    charge(),
+                    &[
+                        ("app::ops", all()),
+                        ("app::ops::wide", ImplicitPanics::ignore())
+                    ]
+                )
+            ),
+            "\
+dylint.toml
+  voided:
+    [warrant_lint.implicit_panics] \"app::ops::wide\" = unset (as \"app::ops\": [\"calls\", \
+\"bounds\", \"division\", \"overflow\"]) -> \"ignore\"  (1 function)
+      implicit panics no longer charged in `app::ops::wide`: `calls`, `bounds`, `division`, \
+`overflow`; a line without `may_panic` no longer rules out the panics of std functions that \
+overflow, divide by zero or index out of range; indexing an array or slice out of bounds; \
+integer division or remainder by zero and `MIN / -1`; or integer overflow in `+`, `-`, `*` and \
+negation, and shifts too far
+      lines without `may_panic`: app (bin) 1
+"
+        );
+        // `default` changed: the lines no entry covers.
+        assert_eq!(
+            run(
+                table(charge(), &[("app::ops", all())]),
+                table(ignore(), &[("app::ops", all())])
+            ),
+            "\
+dylint.toml
+  voided:
+    [warrant_lint.implicit_panics] default = \"charge\" -> \"ignore\"  (2 functions)
+      implicit panics no longer charged: `calls`, `bounds`, `division`; a line without \
+`may_panic` no longer rules out the panics of std functions that overflow, divide by zero or \
+index out of range; indexing an array or slice out of bounds; or integer division or remainder \
+by zero and `MIN / -1`
+      lines without `may_panic`: app (bin) 1, store (lib) 1
+"
+        );
+    }
+
+    #[test]
+    fn line_modules() {
+        for (path, module) in [
+            ("main", "app::main"),
+            ("ops::wide::mul", "app::ops::wide::mul"),
+            ("units::Qty::<u8>::small", "app::units::Qty::small"),
+            ("<ops::Wide as std::ops::Add>::add", "app::ops::Wide"),
+            (
+                "<ops::Wide<u8> as std::convert::From<u8>>::from",
+                "app::ops::Wide",
+            ),
+            ("<std::vec::Vec<u8> as ops::Sum>::sum", "app::ops::Sum"),
+            ("<u32 as ops::Sum>::sum", "app::ops::Sum"),
+            ("<Score as std::fmt::Display>::fmt", "app::Score"),
+            ("<ops::Wide>::new", "app::ops::Wide"),
+        ] {
+            assert_eq!(line_module("app", path), module, "{path}");
+        }
     }
 
     /// With a list of kinds (#70), dropping one voids exactly the lines

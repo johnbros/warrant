@@ -1,0 +1,10 @@
+# Passed to the `implicit_both_config` UI test as the workspace's
+# `dylint.toml`.
+
+# `implicit_panics` given both ways (#113): TOML holds one value for a key,
+# so the file is not valid TOML, and the lint reads none of it.
+[warrant_lint]
+implicit_panics = "charge"
+
+[warrant_lint.implicit_panics]
+"implicit_both_config::ops" = ["overflow"]

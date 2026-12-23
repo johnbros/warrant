@@ -1,0 +1,6 @@
+# warrant claims v9: crate `implicit_requires_fail` (bin). Written by warrant-lint; do not edit.
+narrow::area = deterministic, pure
+narrow::first = deterministic, pure
+wide::area = deterministic, pure
+wide::at = deterministic, pure  # by(flux, requires)
+wide::square = deterministic, pure  # by(flux, requires)

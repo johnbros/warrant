@@ -56,6 +56,17 @@
 //! # or: implicit_panics = ["calls", "bounds", "division", "overflow"]
 //! ```
 //!
+//! Or per crate or module (#113), keyed as `[warrant_lint.default]` is,
+//! the longest module path deciding and `default` everywhere else. Each
+//! function is charged by its own module's value, with a claims table
+//! layered for that value ([`Config::table_for`]):
+//!
+//! ```toml
+//! [warrant_lint.implicit_panics]
+//! default = "charge"
+//! "app::ops" = ["calls", "bounds", "division", "overflow"]
+//! ```
+//!
 //! And it names the verifier whose proofs the lint reads (M3c,
 //! `warrant_core::proofs`): with it set, the lint reads each crate's
 //! proofs file from the snapshot directory, and a fresh proof discharges
@@ -85,10 +96,10 @@
 //! argument after `self`, with its bounds out of order (or also past the
 //! end), which a range with one bound (or none) never has ([`RangePanic`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use warrant_core::implicit::{self, ImplicitPanics, PanicKind};
+use warrant_core::implicit::{self, ImplicitPanics, PanicKind, Scoped};
 use warrant_core::proofs::Verifier;
 use warrant_core::widths::{self, PointerWidths};
 use warrant_core::{Defaults, Table};
@@ -293,6 +304,35 @@ impl fmt::Display for Origin {
     }
 }
 
+/// A value of `implicit_panics` (or of an entry of its table), read as
+/// `warrant_core::implicit` reads it; on a bad one, what is wrong.
+fn parse_implicit(value: &toml::Value) -> Result<ImplicitPanics, String> {
+    let items: Vec<Result<&str, &str>>;
+    let read = match value {
+        toml::Value::String(text) => implicit::Value::Str(text),
+        toml::Value::Array(array) => {
+            items = array
+                .iter()
+                .map(|item| item.as_str().ok_or(item.type_str()))
+                .collect();
+            implicit::Value::List(&items)
+        }
+        other => implicit::Value::Other(other.type_str()),
+    };
+    ImplicitPanics::parse(read)
+}
+
+/// Which entries of [`IMPLICIT_PANICS`] a value layers, as a key for
+/// [`Config::tables`]: all of them with `calls`, otherwise those of the
+/// operators of the kinds it selects ([`ImplicitPanics::layers`]).
+pub fn layer_key(implicit: &ImplicitPanics) -> u8 {
+    if implicit.charges(PanicKind::Calls) {
+        ImplicitPanics::list(&[PanicKind::Calls]).bits()
+    } else {
+        implicit.bits()
+    }
+}
+
 /// The merged table, plus every problem found reading it. Problems are
 /// reported as errors; the entries that could be read still apply.
 #[derive(Debug, Default)]
@@ -304,9 +344,18 @@ pub struct Config {
     /// Where to write the claims snapshot, relative to the workspace root.
     /// `None` (the default) writes nothing.
     pub snapshot: Option<String>,
-    /// The implicit panics `dylint.toml` selects; [`IMPLICIT_PANICS`], or
-    /// the part of it they select, was added to `table`.
+    /// The implicit panics `dylint.toml` selects where no entry of
+    /// `[warrant_lint.implicit_panics]` does: the plain form's value or the
+    /// table's `default`. [`IMPLICIT_PANICS`], or the part of it they
+    /// select, was added to `table`.
     pub implicit_panics: ImplicitPanics,
+    /// `implicit_panics` as written, with the table's entries for modules
+    /// (#113); its default is `implicit_panics`.
+    pub implicit: Scoped,
+    /// For the table form, the claims table layered for each other value
+    /// a function's module can be charged by, by [`layer_key`]: `table`
+    /// is the default's (#113).
+    pub tables: BTreeMap<u8, Table<Origin>>,
     /// The pointer widths `deterministic` covers, if `dylint.toml` lists
     /// them; unset, the width of the target being checked (#72).
     pub pointer_widths: Option<PointerWidths>,
@@ -394,6 +443,12 @@ impl Config {
         if let Some(snapshot) = section.get(SNAPSHOT) {
             self.set_snapshot(snapshot, origin);
         }
+        // The table before this section's entries, for the tables layered
+        // per module (#113).
+        let before = section
+            .get(IMPLICIT)
+            .filter(|implicit| implicit.is_table() && origin == Origin::DylintToml)
+            .map(|_| self.table.clone());
         if let Some(implicit) = section.get(IMPLICIT) {
             self.set_implicit_panics(implicit, origin);
         }
@@ -421,9 +476,75 @@ impl Config {
                 self.ranges = self.marks(RANGE, ranges, origin);
             }
         }
-        let Some(claims) = section.get(CLAIMS) else {
-            return;
-        };
+        if let Some(claims) = section.get(CLAIMS) {
+            self.add_claims(claims, origin);
+        }
+        if let Some(before) = before {
+            self.layer_modules(before, section.get(CLAIMS));
+        }
+    }
+
+    /// The claims table for a function charged with `implicit`: the one
+    /// layered for it, or `table` (#113).
+    pub fn table_for(&self, implicit: &ImplicitPanics) -> &Table<Origin> {
+        let key = layer_key(implicit);
+        if key == layer_key(&self.implicit_panics) {
+            return &self.table;
+        }
+        self.tables.get(&key).unwrap_or(&self.table)
+    }
+
+    /// Builds the claims tables of the table form's values (#113), and of
+    /// the kinds two of them share (a callee's, where only its caller's
+    /// kinds count, [`ImplicitPanics::within`]), other than the default's:
+    /// `before`, the table before the section, with the entries of
+    /// [`IMPLICIT_PANICS`] the value layers, then the section's `claims`.
+    fn layer_modules(&mut self, before: Table<Origin>, claims: Option<&toml::Value>) {
+        let mut masks: BTreeSet<u8> = self.implicit.values().map(ImplicitPanics::bits).collect();
+        masks.insert(self.implicit_panics.bits());
+        loop {
+            let more: BTreeSet<u8> = masks
+                .iter()
+                .flat_map(|a| masks.iter().map(move |b| a & b))
+                .filter(|bits| !masks.contains(bits))
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            masks.extend(more);
+        }
+        let all = ImplicitPanics::list(&PanicKind::ALL);
+        let default = layer_key(&self.implicit_panics);
+        for mask in masks {
+            let implicit = all.within(mask);
+            let key = layer_key(&implicit);
+            if key == default || self.tables.contains_key(&key) {
+                continue;
+            }
+            let mut layer = Config {
+                table: before.clone(),
+                ..Config::default()
+            };
+            if !implicit.is_ignore() {
+                layer.add_implicit_panics(&implicit);
+            }
+            if let Some(claims) = claims {
+                layer.add_claims(claims, Origin::DylintToml);
+            }
+            if self.divisors.is_empty() {
+                self.divisors = std::mem::take(&mut layer.divisors);
+            }
+            for error in layer.errors {
+                if !self.errors.contains(&error) {
+                    self.errors.push(error);
+                }
+            }
+            self.tables.insert(key, layer.table);
+        }
+    }
+
+    /// Adds the entries of a `[warrant_lint.claims]` table.
+    fn add_claims(&mut self, claims: &toml::Value, origin: Origin) {
         let Some(claims) = claims.as_table() else {
             self.errors.push(format!(
                 "in {origin}, `{SECTION}.{CLAIMS}` must be a table of \"path\" = \"claims\""
@@ -490,30 +611,22 @@ impl Config {
     }
 
     /// Reads `implicit_panics`: `"charge"`, `"ignore"` or a list of kinds
-    /// (`warrant_core::implicit`), and if it selects `calls` adds
-    /// [`IMPLICIT_PANICS`] (once).
+    /// (`warrant_core::implicit`), or a table of them by module (#113),
+    /// and if the value (the table's `default`) selects a kind adds
+    /// [`IMPLICIT_PANICS`], or the part of it the kinds select (once).
     fn set_implicit_panics(&mut self, value: &toml::Value, origin: Origin) {
         let problem = if origin != Origin::DylintToml {
             "can only be set in `dylint.toml`".to_owned()
+        } else if let toml::Value::Table(entries) = value {
+            return self.set_implicit_table(entries);
         } else {
-            let items: Vec<Result<&str, &str>>;
-            let read = match value {
-                toml::Value::String(text) => implicit::Value::Str(text),
-                toml::Value::Array(array) => {
-                    items = array
-                        .iter()
-                        .map(|item| item.as_str().ok_or(item.type_str()))
-                        .collect();
-                    implicit::Value::List(&items)
-                }
-                other => implicit::Value::Other(other.type_str()),
-            };
-            match ImplicitPanics::parse(read) {
+            match parse_implicit(value) {
                 Ok(implicit) => {
                     if self.implicit_panics.is_ignore() && !implicit.is_ignore() {
                         self.add_implicit_panics(&implicit);
                     }
-                    self.implicit_panics = implicit;
+                    self.implicit_panics = implicit.clone();
+                    self.implicit = Scoped::plain(implicit);
                     return;
                 }
                 Err(problem) => problem,
@@ -523,6 +636,46 @@ impl Config {
             "in {origin}, `{SECTION}.{IMPLICIT}` {problem}, e.g. `{IMPLICIT} = \"charge\"`; \
              found `{value}`"
         ));
+    }
+
+    /// Reads `[warrant_lint.implicit_panics]` (#113): `default` and
+    /// `"module" = value` entries, each value as the plain form takes.
+    fn set_implicit_table(&mut self, entries: &toml::Table) {
+        let origin = Origin::DylintToml;
+        let mut scoped = Scoped {
+            table: true,
+            ..Scoped::default()
+        };
+        for (key, value) in entries {
+            let name = if key == "default" {
+                key.clone()
+            } else {
+                format!("\"{key}\"")
+            };
+            let implicit = match parse_implicit(value) {
+                Ok(implicit) => implicit,
+                Err(problem) => {
+                    self.errors.push(format!(
+                        "in {origin}, `[{SECTION}.{IMPLICIT}]` entry `{name}` {problem}, e.g. \
+                         `{name} = \"charge\"`; found `{value}`"
+                    ));
+                    continue;
+                }
+            };
+            if key == "default" {
+                scoped.default = Some(implicit);
+            } else if let Err(problem) = scoped.modules.insert(key, implicit) {
+                self.errors.push(format!(
+                    "in {origin}, `[{SECTION}.{IMPLICIT}]` has an invalid key `{name}`: {problem}"
+                ));
+            }
+        }
+        let default = scoped.default.clone().unwrap_or_default();
+        if self.implicit_panics.is_ignore() && !default.is_ignore() {
+            self.add_implicit_panics(&default);
+        }
+        self.implicit_panics = default;
+        self.implicit = scoped;
     }
 
     /// Reads `pointer_widths`: a list of the pointer widths, from 16, 32 and
@@ -1601,6 +1754,107 @@ mod tests {
             read("[\"division\", \"bounds\", \"calls\"]").implicit_panics,
             ImplicitPanics::charge()
         );
+    }
+
+    /// `[warrant_lint.implicit_panics]` (#113): a claims table layered for
+    /// each value, and for the kinds two values share; the section's own
+    /// entries over each.
+    #[test]
+    fn implicit_panics_by_module() {
+        let mut config = Config::default();
+        config.add_builtin();
+        config.add_section(
+            &section(
+                r#"
+                [warrant_lint.implicit_panics]
+                default = "charge"
+                "app::ops" = ["bounds", "overflow"]
+                "app::quiet" = "ignore"
+
+                [warrant_lint.claims]
+                "std::vec::Vec::index" = "pure, deterministic"
+                "#,
+            ),
+            Origin::DylintToml,
+        );
+        assert!(config.errors.is_empty(), "{:?}", config.errors);
+        assert_eq!(config.implicit_panics, ImplicitPanics::charge());
+        assert!(config.implicit.table);
+        let source = |table: &Table<Origin>, key: &str| table.lookup(key).map(|entry| entry.source);
+        let ops = ImplicitPanics::list(&[PanicKind::Bounds, PanicKind::Overflow]);
+        let bounds = ImplicitPanics::list(&[PanicKind::Bounds]);
+        // The default's table is `table`, with `calls` layered.
+        assert!(std::ptr::eq(
+            config.table_for(&ImplicitPanics::charge()),
+            &config.table
+        ));
+        assert_eq!(
+            source(&config.table, "i32::pow"),
+            Some(Origin::ImplicitPanics)
+        );
+        let table = config.table_for(&ops);
+        assert_eq!(source(table, "i32::pow"), Some(Origin::Builtin));
+        assert_eq!(source(table, "i32::add"), Some(Origin::ImplicitPanics));
+        assert_eq!(source(table, "slice::index"), Some(Origin::ImplicitPanics));
+        assert_eq!(
+            source(table, "std::vec::Vec::index"),
+            Some(Origin::DylintToml)
+        );
+        let table = config.table_for(&ImplicitPanics::ignore());
+        assert_ne!(source(table, "slice::index"), Some(Origin::ImplicitPanics));
+        assert_eq!(
+            source(table, "std::vec::Vec::index"),
+            Some(Origin::DylintToml)
+        );
+        // What `"app::ops"` and the default share, for a `requires` callee
+        // in one called from the other.
+        assert!(config.tables.contains_key(&layer_key(&bounds)));
+        let table = config.table_for(&bounds);
+        assert_eq!(source(table, "i32::add"), Some(Origin::Builtin));
+        assert_eq!(source(table, "slice::index"), Some(Origin::ImplicitPanics));
+        assert_eq!(config.tables.len(), 3);
+        assert!(!config.divisors.is_empty());
+    }
+
+    #[test]
+    fn bad_implicit_panics_tables_are_errors() {
+        let mut config = Config::default();
+        config.add_section(
+            &section(
+                r#"
+                [warrant_lint.implicit_panics]
+                default = true
+                "app::*" = "charge"
+                "app ops" = "charge"
+                "app::x" = ["index"]
+                "app::y" = ["overflow"]
+                "#,
+            ),
+            Origin::DylintToml,
+        );
+        assert_eq!(
+            config.errors,
+            [
+                "in `dylint.toml`, `[warrant_lint.implicit_panics]` has an invalid key \
+                 `\"app ops\"`: a key names a crate or a module: its path, the crate's name \
+                 first, as in `\"app::ops\"`, or `default` for everywhere else",
+                "in `dylint.toml`, `[warrant_lint.implicit_panics]` has an invalid key \
+                 `\"app::*\"`: an entry covers the module it names and everything in it, so \
+                 write the module's path without `::*`, e.g. `\"app\"`",
+                "in `dylint.toml`, `[warrant_lint.implicit_panics]` entry `\"app::x\"` lists an \
+                 unknown kind `\"index\"`; the kinds are `\"calls\"`, `\"bounds\"`, \
+                 `\"division\"` and `\"overflow\"`, e.g. `\"app::x\" = \"charge\"`; found \
+                 `[\"index\"]`",
+                "in `dylint.toml`, `[warrant_lint.implicit_panics]` entry `default` must be \
+                 `\"charge\"`, `\"ignore\"` (the default) or a list of the kinds to charge, \
+                 from `\"calls\"`, `\"bounds\"`, `\"division\"` and `\"overflow\"`, e.g. \
+                 `default = \"charge\"`; found `true`",
+            ]
+        );
+        assert!(config.implicit_panics.is_ignore());
+        let (key, value) = config.implicit.for_module("app::y::z");
+        assert_eq!(key, Some("app::y"));
+        assert!(value.charges(PanicKind::Overflow));
     }
 
     #[test]

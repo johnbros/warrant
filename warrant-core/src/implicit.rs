@@ -26,8 +26,22 @@
 //! `"charge"` selects the panics that happen in every build and take a
 //! server down; `overflow`, a wrong result rather than a panic in a release
 //! build, and where the noise is, is opt-in. An empty list is `"ignore"`.
+//!
+//! Or as a table, per crate or module (#113, provisional), keyed as
+//! `[warrant_lint.default]` is: the longest module path that is a
+//! function's module or contains it decides, and `default` is the value
+//! everywhere else ([`Scoped`]):
+//!
+//! ```toml
+//! [warrant_lint.implicit_panics]
+//! default = "charge"
+//! "app::ops" = ["calls", "bounds", "division", "overflow"]
+//! ```
+//!
+//! TOML holds one value for a key, so the plain form and the table can't
+//! both be given: a `dylint.toml` with both is not valid TOML.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// One kind of implicit panic `implicit_panics` can select.
@@ -269,6 +283,189 @@ impl ImplicitPanics {
     pub fn written(&self) -> &str {
         &self.written
     }
+
+    /// The kinds it selects as a set of bits, one per kind in
+    /// [`PanicKind::ALL`]'s order: a small key for caches.
+    pub fn bits(&self) -> u8 {
+        self.kinds
+            .iter()
+            .fold(0, |bits, &kind| bits | kind_bit(kind))
+    }
+
+    /// The kinds of both: what is charged where `self` is the setting and
+    /// only the kinds in `mask` count (#113). Written as `self` if that is
+    /// all of `self`, otherwise as a list.
+    pub fn within(&self, mask: u8) -> ImplicitPanics {
+        if self.bits() & mask == self.bits() {
+            return self.clone();
+        }
+        let kinds: Vec<PanicKind> = self
+            .kinds()
+            .filter(|&kind| mask & kind_bit(kind) != 0)
+            .collect();
+        ImplicitPanics::list(&kinds)
+    }
+}
+
+/// The bit [`ImplicitPanics::bits`] gives `kind`.
+const fn kind_bit(kind: PanicKind) -> u8 {
+    1 << kind as u8
+}
+
+/// The bits of every kind: a mask that keeps all.
+pub const ALL_BITS: u8 = 0b1111;
+
+/// `[warrant_lint.implicit_panics]`'s entries for crates and modules
+/// (#113), each a value as the plain form takes, by module path.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Modules {
+    entries: BTreeMap<String, ImplicitPanics>,
+}
+
+impl Modules {
+    /// No entries.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds the entry for module `key`, replacing one for the same module.
+    /// On a key that is not a module's path, says what is wrong,
+    /// completing "`[warrant_lint.implicit_panics]` has an invalid key
+    /// `\"key\"`: ...".
+    pub fn insert(&mut self, key: &str, value: ImplicitPanics) -> Result<(), String> {
+        let ident = |segment: &str| {
+            !segment.is_empty()
+                && !segment.starts_with(|c: char| c.is_ascii_digit())
+                && segment.chars().all(|c| c == '_' || c.is_alphanumeric())
+        };
+        if key.ends_with("::*") {
+            return Err(format!(
+                "an entry covers the module it names and everything in it, so write the \
+                 module's path without `::*`, e.g. `\"{}\"`",
+                key.strip_suffix("::*").unwrap_or_default()
+            ));
+        }
+        if !key.split("::").all(ident) {
+            return Err(
+                "a key names a crate or a module: its path, the crate's name first, as in \
+                 `\"app::ops\"`, or `default` for everywhere else"
+                    .to_owned(),
+            );
+        }
+        self.entries.insert(key.to_owned(), value);
+        Ok(())
+    }
+
+    /// The entry for a function defined in `module` (`app::ops`, the
+    /// crate's name first), if any: the one for the longest module path
+    /// that is `module` or contains it, with its key.
+    pub fn lookup(&self, module: &str) -> Option<(&str, &ImplicitPanics)> {
+        let mut end = module.len();
+        loop {
+            if let Some((key, value)) = self.entries.get_key_value(&module[..end]) {
+                return Some((key, value));
+            }
+            end = module[..end].rfind("::")?;
+        }
+    }
+
+    /// Every entry, ordered by module path.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &ImplicitPanics)> {
+        self.entries
+            .iter()
+            .map(|(key, value)| (key.as_str(), value))
+    }
+
+    /// Whether there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// `implicit_panics` whichever way it is written (#113): the plain form's
+/// value, or the table's `default`, and the table's entries for modules.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scoped {
+    /// The plain form's value or the table's `default`; `None` if unset,
+    /// which is `"ignore"`.
+    pub default: Option<ImplicitPanics>,
+    /// The table's entries other than `default`; empty for the plain form.
+    pub modules: Modules,
+    /// Whether it is written as the table, `[warrant_lint.implicit_panics]`.
+    pub table: bool,
+}
+
+impl Scoped {
+    /// The plain form, `implicit_panics = ...`.
+    pub fn plain(value: ImplicitPanics) -> Scoped {
+        Scoped {
+            default: Some(value),
+            ..Scoped::default()
+        }
+    }
+
+    /// What is charged in `module` (the crate's name first), with the key
+    /// of the entry that decides it, `None` for the default.
+    pub fn for_module(&self, module: &str) -> (Option<&str>, ImplicitPanics) {
+        match self.modules.lookup(module) {
+            Some((key, value)) => (Some(key), value.clone()),
+            None => (None, self.default.clone().unwrap_or_default()),
+        }
+    }
+
+    /// The value of entry `key` (`None` for the default) if it is set.
+    pub fn value(&self, key: Option<&str>) -> Option<&ImplicitPanics> {
+        match key {
+            None => self.default.as_ref(),
+            Some(key) => self.modules.entries.get(key),
+        }
+    }
+
+    /// Every value given: the default's, then each entry's.
+    pub fn values(&self) -> impl Iterator<Item = &ImplicitPanics> {
+        self.default.iter().chain(self.modules.entries.values())
+    }
+
+    /// The kinds charged anywhere: the default's and each entry's.
+    pub fn union(&self) -> ImplicitPanics {
+        let kinds: Vec<PanicKind> = PanicKind::ALL
+            .into_iter()
+            .filter(|&kind| self.values().any(|value| value.charges(kind)))
+            .collect();
+        match (&self.default, self.modules.is_empty()) {
+            (Some(value), true) => value.clone(),
+            _ => ImplicitPanics::list(&kinds),
+        }
+    }
+
+    /// Whether nothing is charged anywhere.
+    pub fn is_ignore(&self) -> bool {
+        self.values().all(ImplicitPanics::is_ignore)
+    }
+
+    /// Entry `key` (`None` for the default) as `dylint.toml` gives it, in
+    /// code quotes: `` `implicit_panics = "charge"` ``, or ``"`\"app::ops\"
+    /// = [\"overflow\"]` in `[warrant_lint.implicit_panics]`"``, or
+    /// `` `implicit_panics` unset ``.
+    pub fn quote(&self, key: Option<&str>) -> String {
+        let value = self.value(key);
+        match (key, value, self.table) {
+            (None, None, false) => "`implicit_panics` unset".to_owned(),
+            (None, Some(value), false) => format!("`implicit_panics = {value}`"),
+            (None, None, true) => {
+                "no `default` in `[warrant_lint.implicit_panics]`, so `\"ignore\"`".to_owned()
+            }
+            (None, Some(value), true) => {
+                format!("`default = {value}` in `[warrant_lint.implicit_panics]`")
+            }
+            (Some(key), Some(value), _) => {
+                format!("`\"{key}\" = {value}` in `[warrant_lint.implicit_panics]`")
+            }
+            (Some(key), None, _) => {
+                format!("no `\"{key}\"` in `[warrant_lint.implicit_panics]`")
+            }
+        }
+    }
 }
 
 impl fmt::Display for ImplicitPanics {
@@ -290,6 +487,79 @@ fn article(word: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_longest_module_decides() {
+        let mut modules = Modules::new();
+        modules
+            .insert("app", ImplicitPanics::list(&[PanicKind::Bounds]))
+            .unwrap();
+        modules
+            .insert(
+                "app::ops",
+                ImplicitPanics::list(&[PanicKind::Bounds, PanicKind::Overflow]),
+            )
+            .unwrap();
+        let scoped = Scoped {
+            default: Some(ImplicitPanics::charge()),
+            modules,
+            table: true,
+        };
+        let key = |module: &str| scoped.for_module(module).0.map(str::to_owned);
+        assert_eq!(key("app"), Some("app".to_owned()));
+        assert_eq!(key("app::ops"), Some("app::ops".to_owned()));
+        assert_eq!(key("app::ops::wide"), Some("app::ops".to_owned()));
+        assert_eq!(key("app::opsx"), Some("app".to_owned()));
+        assert_eq!(key("application"), None);
+        assert_eq!(scoped.for_module("store").1, ImplicitPanics::charge());
+        assert!(scoped.for_module("app::ops").1.charges(PanicKind::Overflow));
+        assert_eq!(scoped.union(), ImplicitPanics::list(&PanicKind::ALL));
+        assert_eq!(
+            scoped.quote(Some("app")),
+            "`\"app\" = [\"bounds\"]` in `[warrant_lint.implicit_panics]`"
+        );
+        assert_eq!(
+            scoped.quote(None),
+            "`default = \"charge\"` in `[warrant_lint.implicit_panics]`"
+        );
+        let plain = Scoped::plain(ImplicitPanics::charge());
+        assert_eq!(plain.quote(None), "`implicit_panics = \"charge\"`");
+        assert_eq!(plain.union().written(), "\"charge\"");
+        assert_eq!(Scoped::default().quote(None), "`implicit_panics` unset");
+        assert!(Scoped::default().is_ignore());
+    }
+
+    #[test]
+    fn keys_name_modules() {
+        let mut modules = Modules::new();
+        assert!(modules.insert("app::ops", ImplicitPanics::charge()).is_ok());
+        assert_eq!(
+            modules.insert("app::*", ImplicitPanics::charge()),
+            Err(
+                "an entry covers the module it names and everything in it, so write the \
+                 module's path without `::*`, e.g. `\"app\"`"
+                    .to_owned()
+            )
+        );
+        for bad in ["", "app::", "app::ops::fn()", "<a as b>::c", "1app"] {
+            assert!(
+                modules.insert(bad, ImplicitPanics::charge()).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn within_a_mask() {
+        let all = ImplicitPanics::list(&PanicKind::ALL);
+        assert_eq!(all.bits(), ALL_BITS);
+        let charge = ImplicitPanics::charge();
+        assert_eq!(all.within(charge.bits()), charge);
+        assert_eq!(charge.within(ALL_BITS).written(), "\"charge\"");
+        let bounds = ImplicitPanics::list(&[PanicKind::Bounds]);
+        assert_eq!(charge.within(bounds.bits()), bounds);
+        assert!(charge.within(0).is_ignore());
+    }
 
     fn list(items: &[Result<&str, &str>]) -> Result<ImplicitPanics, String> {
         ImplicitPanics::parse(Value::List(items))

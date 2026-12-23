@@ -1248,3 +1248,62 @@ fx (lib)
         assert!(map.contains(line), "no {line:?} in\n{map}");
     }
 }
+
+/// `[warrant_lint.implicit_panics]`, the table form (#113), read from each
+/// side's `dylint.toml`: the plain form turned into the table's `default`
+/// is no change; an entry that narrows a module voids its lines alone;
+/// both forms at once is not valid TOML, an error.
+#[test]
+fn implicit_panics_by_module() {
+    let repo = Repo::new("implicit_panics_by_module");
+    repo.write(
+        "ws/dylint.toml",
+        "[warrant_lint]\nsnapshot = \"warrant\"\nimplicit_panics = \"charge\"\n",
+    );
+    repo.write(
+        "ws/warrant/store.lib.claims",
+        &(header(7, "store", "lib") + STORE),
+    );
+    repo.commit("charged");
+    let table = |entries: &str| {
+        format!(
+            "[warrant_lint]\nsnapshot = \"warrant\"\n\n[warrant_lint.implicit_panics]\n\
+             default = \"charge\"\n{entries}"
+        )
+    };
+    repo.write("ws/dylint.toml", &table(""));
+    let unchanged = ("no claims changed\n".to_owned(), String::new(), 0);
+    assert_eq!(repo.warrant("ws", &["diff", "HEAD"]), unchanged);
+
+    repo.write(
+        "ws/dylint.toml",
+        &table("\"store::pricing\" = [\"calls\"]\n"),
+    );
+    assert_eq!(
+        repo.warrant("ws", &["diff", "HEAD"]),
+        (
+            "\
+dylint.toml
+  voided:
+    [warrant_lint.implicit_panics] \"store::pricing\" = unset (as implicit_panics: \"charge\") \
+-> [\"calls\"]  (1 function)
+      implicit panics no longer charged in `store::pricing`: `bounds`, `division`; a line \
+without `may_panic` no longer rules out indexing an array or slice out of bounds; or integer \
+division or remainder by zero and `MIN / -1`
+      lines without `may_panic`: store (lib) 1
+"
+            .to_owned(),
+            String::new(),
+            1
+        )
+    );
+
+    repo.write(
+        "ws/dylint.toml",
+        "[warrant_lint]\nsnapshot = \"warrant\"\nimplicit_panics = \"charge\"\n\n\
+         [warrant_lint.implicit_panics]\n\"store\" = \"ignore\"\n",
+    );
+    let (out, err, code) = repo.warrant("ws", &["diff", "HEAD"]);
+    assert_eq!((out.as_str(), code), ("", 2));
+    assert!(err.contains("duplicate key"), "{err}");
+}

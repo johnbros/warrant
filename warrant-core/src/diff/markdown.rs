@@ -374,6 +374,7 @@ fn what_markdown(what: &What) -> String {
             code(path)
         ),
         What::Setting {
+            section,
             key,
             old,
             new,
@@ -387,7 +388,7 @@ fn what_markdown(what: &What) -> String {
             };
             format!(
                 "{}: {} → {} ({})",
-                code(&format!("[warrant_lint] {key}")),
+                code(&format!("{section} {key}")),
                 value(old),
                 value(new),
                 text(count)

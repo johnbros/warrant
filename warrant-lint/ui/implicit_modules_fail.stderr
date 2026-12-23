@@ -1,0 +1,73 @@
+error: `narrow::first` is declared `pure` but indexes `xs` with an index not known to be in bounds, which has effect `may_panic`
+  --> $DIR/implicit_modules_fail.rs:28:9
+   |
+LL |         xs[0]
+   |         ^^^^^
+   |
+   = note: rustc checks the index against the length when this runs, and panics if it is out of bounds; an index known to be in bounds (a constant below an array's length, or `i % N` or `i & M` that is) leaves no check to charge
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `bounds` in `implicit_modules_fail::narrow`: `default = ["bounds", "division"]` in `[warrant_lint.implicit_panics]`
+   = help: if the index can be out of bounds, look it up with `get` (or `get_mut`), which returns `None` instead of panicking
+   = note: `#[deny(warrant_effects)]` on by default
+
+error: `narrow::slot` is declared `deterministic` but casts `hash as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/implicit_modules_fail.rs:34:9
+   |
+LL |         hash as usize % len
+   |         ^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to them can depend on the target
+   = help: reduce the value before the cast with a remainder that can't panic, so that every width listed holds it, as in `hash.checked_rem(len as u64).unwrap_or(0) as usize`; or convert it with `usize::try_from(hash)`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `narrow::slot` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+   = note: `#[deny(warrant_deterministic)]` on by default
+
+error: `narrow::slot` is declared `pure` but takes a remainder by a value not known to be non-zero, which has effect `may_panic`
+  --> $DIR/implicit_modules_fail.rs:34:9
+   |
+LL |         hash as usize % len
+   |         ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: rustc checks the divisor when this runs, and panics if it is zero, in every build
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division` in `implicit_modules_fail::narrow`: `default = ["bounds", "division"]` in `[warrant_lint.implicit_panics]`
+   = help: use `checked_rem`, which returns `None` for a zero divisor instead of panicking, or make the divisor a `NonZero<usize>`: `usize % NonZero<usize>` can't panic
+
+error: `wide::add` is declared `pure` but may overflow `u32` in `+`, which has effect `may_panic`
+  --> $DIR/implicit_modules_fail.rs:44:9
+   |
+LL |         a + b
+   |         ^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow` in `implicit_modules_fail::wide`: `"implicit_modules_fail::wide" = ["calls", "bounds", "division", "overflow"]` in `[warrant_lint.implicit_panics]`
+   = help: say what overflow does here: `checked_add` returns `None`, `wrapping_add` wraps, `saturating_add` stops at the bound
+
+error: `wide::square` is declared `pure` but calls `i32::pow`, which has effect `may_panic`
+  --> $DIR/implicit_modules_fail.rs:50:9
+   |
+LL |         x.pow(2)
+   |         ^^^^^^^^
+   |
+   = note: the claims on `i32::pow` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i32::pow" = "deterministic, effects(may_panic)"`
+   = help: use `checked_pow`, which returns `None` instead of panicking, or say what overflow does: `wrapping_pow` wraps, `saturating_pow` stops at the bound
+
+error: `wide::inner::mul` is declared `pure` but may overflow `u32` in `*`, which has effect `may_panic`
+  --> $DIR/implicit_modules_fail.rs:59:13
+   |
+LL |             a * b
+   |             ^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow` in `implicit_modules_fail::wide::inner`: `"implicit_modules_fail::wide" = ["calls", "bounds", "division", "overflow"]` in `[warrant_lint.implicit_panics]`
+   = help: say what overflow does here: `checked_mul` returns `None`, `wrapping_mul` wraps, `saturating_mul` stops at the bound
+
+error: `wide::lax::slot` is declared `deterministic` but casts `hash as usize`, which keeps the low 32 bits of a `u64` on a 32-bit target and all 64 on a 64-bit one
+  --> $DIR/implicit_modules_fail.rs:75:13
+   |
+LL |             hash as usize % len
+   |             ^^^^^^^^^^^^^
+   |
+   = note: `pointer_widths = [32, 64]` in `dylint.toml` says `deterministic` code gives the same results on 32- and 64-bit targets, and `usize` and `isize` are as wide as a pointer, so a cast to them can depend on the target
+   = help: reduce the value before the cast, so that every width listed holds it, as in `(hash % len as u64) as usize`; or convert it with `usize::try_from(hash)`, which returns an error where it does not fit instead of a value that depends on the width; or keep it in a fixed-width type
+   = help: if `wide::lax::slot` really is deterministic, write `assert(deterministic)` instead of `deterministic`; nothing will check it
+
+error: aborting due to 7 previous errors
+

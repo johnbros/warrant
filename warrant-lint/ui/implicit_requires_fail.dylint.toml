@@ -1,0 +1,12 @@
+# Passed to the `implicit_requires_fail` UI test as the workspace's
+# `dylint.toml`.
+
+[warrant_lint]
+# The proofs file is read from `ui/proofs`, as the `proofs_*` fixtures'.
+snapshot = "ui/proofs"
+verifier = "flux"
+
+# `implicit_panics` per module (#113): `overflow` is charged in `wide` only.
+[warrant_lint.implicit_panics]
+default = ["bounds", "division"]
+"implicit_requires_fail::wide" = ["bounds", "division", "overflow"]

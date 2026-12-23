@@ -516,12 +516,13 @@ struct Warrant {
     /// For each impl method checked quietly against a table entry, what its
     /// body does beyond the entry; empty if it keeps to it. Only looked up,
     /// never iterated, so its order can't reach the output.
-    quiet: RefCell<HashMap<DefId, Rc<Quiet>>>,
+    /// By the method and the mask it was checked under ([`Warrant::mask`]).
+    quiet: RefCell<HashMap<(DefId, u8), Rc<Quiet>>>,
     /// For each local function with no claims of its own that a quiet check
     /// followed a call into, by the claims it was walked against (written
     /// out), what its body does beyond them (see [`Warrant::follow`]). Only
     /// looked up, never iterated.
-    followed: RefCell<HashMap<(DefId, String), Rc<Quiet>>>,
+    followed: RefCell<HashMap<(DefId, String, u8), Rc<Quiet>>>,
     /// The quiet checks under way, innermost last (see
     /// [`Warrant::quietly`]).
     in_progress: RefCell<Vec<Frame>>,
@@ -590,7 +591,17 @@ struct Warrant {
     /// Whether a local function whose proof holds under its `requires`
     /// has panics the proof discharges, so that its callers answer for
     /// them (see [`Warrant::requires`]). Only looked up.
-    requires_probed: RefCell<HashMap<DefId, bool>>,
+    /// By the function and the kinds its caller selects (#113): only the
+    /// panics of those kinds in its body are its callers' to answer for.
+    requires_probed: RefCell<HashMap<(DefId, u8), bool>>,
+    /// The function whose body is being checked, whose module's
+    /// `implicit_panics` decides what is charged there and which claims
+    /// table its calls are looked up in (#113); `None` outside a body.
+    scope: Cell<Option<DefId>>,
+    /// The kinds that count where a body is checked for a caller's sake,
+    /// a `requires` probe ([`Warrant::panics_under_proof`]): the caller's,
+    /// as [`ImplicitPanics::bits`]; all of them otherwise (#113).
+    mask: Cell<u8>,
     /// The claims snapshots of other workspace crates, read when a call
     /// into one needs its marks (see [`Warrant::requires`]). Only looked
     /// up.
@@ -634,8 +645,20 @@ struct Quiet {
 /// is walked with (written out).
 #[derive(Clone, PartialEq, Eq)]
 enum QuietKey {
-    Impl(DefId),
-    Helper(DefId, String),
+    Impl(DefId, u8),
+    Helper(DefId, String, u8),
+}
+
+/// Restores [`Warrant::scope`] when dropped.
+struct ScopeGuard<'a> {
+    cell: &'a Cell<Option<DefId>>,
+    before: Option<DefId>,
+}
+
+impl Drop for ScopeGuard<'_> {
+    fn drop(&mut self) {
+        self.cell.set(self.before);
+    }
 }
 
 /// A quiet check under way.
@@ -723,6 +746,8 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
             fingerprints: HashMap::new(),
             proofs: HashMap::new(),
             requires_probed: RefCell::default(),
+            scope: Cell::new(None),
+            mask: Cell::new(warrant_core::implicit::ALL_BITS),
             foreign_snapshots: RefCell::default(),
         })
     }));
@@ -1300,7 +1325,7 @@ impl Warrant {
             let state = self.proofs.get(&def_id)?;
             if state.verdict != warrant_core::proofs::Verdict::Requires
                 || state.stale.is_some()
-                || !self.panics_under_proof(cx, def_id)
+                || !self.panics_under_proof(cx, def_id, self.scope_kinds(tcx).bits())
             {
                 return None;
             }
@@ -1327,13 +1352,18 @@ impl Warrant {
 
     /// Whether the body of local function `def_id`, checked against its
     /// claims without a proof, has a `may_panic` charge: one its fresh
-    /// proof discharges. Worked out once, by a quiet walk; a function under
-    /// way is taken to have none, so recursion ends.
-    fn panics_under_proof(&self, cx: &LateContext<'_>, def_id: DefId) -> bool {
-        if let Some(&found) = self.requires_probed.borrow().get(&def_id) {
+    /// proof discharges. Only the implicit panics of the kinds in `mask`,
+    /// the caller's, count (#113): a caller is charged for what its own
+    /// module selects. Worked out once for each mask, by a quiet walk; a
+    /// function under way is taken to have none, so recursion ends.
+    fn panics_under_proof(&self, cx: &LateContext<'_>, def_id: DefId, mask: u8) -> bool {
+        if let Some(&found) = self.requires_probed.borrow().get(&(def_id, mask)) {
             return found;
         }
-        self.requires_probed.borrow_mut().insert(def_id, false);
+        self.requires_probed
+            .borrow_mut()
+            .insert((def_id, mask), false);
+        let outer = self.mask.replace(mask);
         let found = match self.governing(cx, def_id) {
             Some(governing) => {
                 let governing = Governing {
@@ -1355,8 +1385,53 @@ impl Warrant {
             }
             None => false,
         };
-        self.requires_probed.borrow_mut().insert(def_id, found);
+        self.mask.set(outer);
+        self.requires_probed
+            .borrow_mut()
+            .insert((def_id, mask), found);
         found
+    }
+
+    /// Makes `def_id` the function whose body is checked (see
+    /// [`Self::scope`]) until the guard is dropped.
+    fn enter(&self, def_id: DefId) -> ScopeGuard<'_> {
+        ScopeGuard {
+            cell: &self.scope,
+            before: self.scope.replace(Some(def_id)),
+        }
+    }
+
+    /// What `implicit_panics` charges in the body of `def_id` (#113): its
+    /// module's value, within the kinds of [`Self::mask`], with the key of
+    /// the table's entry that gives it (`None` for the default).
+    fn implicit_of(&self, tcx: TyCtxt<'_>, def_id: DefId) -> (Option<String>, ImplicitPanics) {
+        let implicit = &self.config.implicit;
+        let (key, value) = if implicit.modules.is_empty() {
+            (None, self.config.implicit_panics.clone())
+        } else {
+            let module = module_path(tcx, def_id);
+            let (key, value) = implicit.for_module(&module);
+            (key.map(str::to_owned), value)
+        };
+        (key, value.within(self.mask.get()))
+    }
+
+    /// What is charged in the body being checked ([`Self::scope`]); the
+    /// default outside one.
+    fn scope_kinds(&self, tcx: TyCtxt<'_>) -> ImplicitPanics {
+        match self.scope.get() {
+            Some(def_id) => self.implicit_of(tcx, def_id).1,
+            None => self.config.implicit_panics.within(self.mask.get()),
+        }
+    }
+
+    /// The claims table calls in the body being checked are looked up in:
+    /// the one layered for what its module charges (#113).
+    fn table(&self, tcx: TyCtxt<'_>) -> &warrant_core::Table<Origin> {
+        if self.config.tables.is_empty() {
+            return &self.config.table;
+        }
+        self.config.table_for(&self.scope_kinds(tcx))
     }
 
     /// Whether `path`'s line in the claims snapshot of `krate`, another
@@ -1456,6 +1531,7 @@ impl Warrant {
         governing: Option<&Governing<'_>>,
         sink: &Sink,
     ) {
+        let _scope = self.enter(caller);
         let call = call_of(cx, expr, caller);
         let coercion = unsize_coercion(cx, expr);
         let derefs = overloaded_derefs(cx, expr);
@@ -1510,7 +1586,14 @@ impl Warrant {
             self.check_derefs(cx, &site, expr, &derefs);
         }
         if let Some((inner, widths)) = cast {
-            check_cast(cx, &site, expr, inner, widths, &self.config.implicit_panics);
+            check_cast(
+                cx,
+                &site,
+                expr,
+                inner,
+                widths,
+                &self.implicit_of(cx.tcx, caller).1,
+            );
         }
     }
 
@@ -1973,7 +2056,7 @@ impl Warrant {
             default: None,
             proof: Proof::None,
         };
-        let quiet = self.quietly(QuietKey::Impl(impl_fn), || {
+        let quiet = self.quietly(QuietKey::Impl(impl_fn, self.mask.get()), || {
             let quiet = self.walk_quietly(cx, impl_fn, &governing);
             // What the check took the table's word for is recorded each
             // time it runs; the facts file drops repeats.
@@ -2002,11 +2085,11 @@ impl Warrant {
     /// is under way, and are worked out again, complete, when next asked.
     fn quietly(&self, key: QuietKey, walk: impl FnOnce() -> Quiet) -> Rc<Quiet> {
         let done = match &key {
-            QuietKey::Impl(impl_fn) => self.quiet.borrow().get(impl_fn).cloned(),
-            QuietKey::Helper(def_id, claims) => self
+            QuietKey::Impl(impl_fn, mask) => self.quiet.borrow().get(&(*impl_fn, *mask)).cloned(),
+            QuietKey::Helper(def_id, claims, mask) => self
                 .followed
                 .borrow()
-                .get(&(*def_id, claims.clone()))
+                .get(&(*def_id, claims.clone(), *mask))
                 .cloned(),
         };
         if let Some(done) = done {
@@ -2057,13 +2140,15 @@ impl Warrant {
             self.relies_on(frame.low);
         } else {
             match key {
-                QuietKey::Impl(impl_fn) => {
-                    self.quiet.borrow_mut().insert(impl_fn, Rc::clone(&quiet));
+                QuietKey::Impl(impl_fn, mask) => {
+                    self.quiet
+                        .borrow_mut()
+                        .insert((impl_fn, mask), Rc::clone(&quiet));
                 }
-                QuietKey::Helper(def_id, claims) => {
+                QuietKey::Helper(def_id, claims, mask) => {
                     self.followed
                         .borrow_mut()
-                        .insert((def_id, claims), Rc::clone(&quiet));
+                        .insert((def_id, claims, mask), Rc::clone(&quiet));
                 }
             }
         }
@@ -2242,7 +2327,7 @@ impl Warrant {
         if fresh {
             claims.push_str(", by a proof");
         }
-        let key = QuietKey::Helper(target, claims);
+        let key = QuietKey::Helper(target, claims, self.mask.get());
         let quiet = self.quietly(key, || {
             let quiet = self.walk_quietly(cx, target, &governing);
             let mut findings: Vec<Finding> = Vec::new();
@@ -2716,7 +2801,7 @@ impl Warrant {
         // from another crate generated, which can't carry a `#[warrant]`.
         if def_id.is_local() && !generated_elsewhere(tcx, def_id) {
             let hand_written_entry =
-                paths::function_path(tcx, def_id).and_then(|path| self.config.table.lookup(&path));
+                paths::function_path(tcx, def_id).and_then(|path| self.table(tcx).lookup(&path));
             return Callee {
                 def_id,
                 name: fn_name(tcx, def_id),
@@ -2786,7 +2871,7 @@ impl Warrant {
         // whose entry decides alone.
         let impl_key = args.and_then(|args| impl_key_of_call(cx, def_id, args));
         if let Some(key) = &impl_key
-            && let Some(entry) = self.config.table.lookup(key)
+            && let Some(entry) = self.table(tcx).lookup(key)
         {
             let withheld = (entry.source != Origin::DylintToml)
                 .then(|| self.config.withheld(key))
@@ -2809,7 +2894,7 @@ impl Warrant {
         if let Some((key, reason)) = [&impl_key, &typed]
             .into_iter()
             .flatten()
-            .find_map(|key| self.left_out(key).map(|reason| (key, reason)))
+            .find_map(|key| self.left_out(tcx, key).map(|reason| (key, reason)))
         {
             return Callee {
                 def_id,
@@ -2825,8 +2910,7 @@ impl Warrant {
         }
 
         if let Some(found) = self
-            .config
-            .table
+            .table(tcx)
             .lookup_method(typed.as_deref(), path.as_deref())
         {
             // The I/O traits' entries describe each method apart from the
@@ -2916,11 +3000,11 @@ impl Warrant {
     /// vouch for it, as dropping a value with such a `::drop` key is (#64).
     /// `None` if one of the project's own entries matches the key: the
     /// decision is then the project's.
-    fn left_out(&self, key: &str) -> Option<&str> {
+    fn left_out(&self, tcx: TyCtxt<'_>, key: &str) -> Option<&str> {
         let Some((reason, true)) = self.config.withheld(key) else {
             return None;
         };
-        match self.config.table.lookup(key) {
+        match self.table(tcx).lookup(key) {
             Some(entry) if entry.source == Origin::DylintToml || !entry.pattern.is_prefix() => None,
             _ => Some(reason),
         }
@@ -3282,11 +3366,11 @@ impl Warrant {
                     let impl_key = paths::impl_key(tcx, trait_ref, method.as_str());
                     let exact = impl_key
                         .as_ref()
-                        .and_then(|key| Some((key, self.config.table.lookup(key)?)));
+                        .and_then(|key| Some((key, self.table(tcx).lookup(key)?)));
                     let withheld = [impl_key.as_ref(), Some(&typed_key)]
                         .into_iter()
                         .flatten()
-                        .find_map(|key| self.left_out(key).map(|reason| (key, reason)))
+                        .find_map(|key| self.left_out(tcx, key).map(|reason| (key, reason)))
                         .filter(|_| exact.is_none());
                     let (key, found) = match exact {
                         Some((key, entry)) => (
@@ -3299,8 +3383,7 @@ impl Warrant {
                         ),
                         None => (
                             typed_key.clone(),
-                            self.config
-                                .table
+                            self.table(tcx)
                                 .lookup_method(Some(&typed_key), Some(&bound.name)),
                         ),
                     };
@@ -3783,6 +3866,7 @@ impl Warrant {
         governing: &Governing<'_>,
         sink: &Sink,
     ) {
+        let _scope = self.enter(caller);
         let tcx = cx.tcx;
         let Some(local) = caller.as_local() else {
             return;
@@ -4068,8 +4152,7 @@ impl Warrant {
                     let key = path.as_ref().map(|path| format!("{path}::drop"));
                     if let Some(key) = &key
                         && let Some(exact) = self
-                            .config
-                            .table
+                            .table(tcx)
                             .lookup(key)
                             .filter(|exact| !exact.pattern.is_prefix())
                     {
@@ -4324,14 +4407,16 @@ impl Warrant {
         governing: &Governing<'_>,
         sink: &Sink,
     ) {
-        let implicit = &self.config.implicit_panics;
+        let tcx = cx.tcx;
+        let (key, implicit) = self.implicit_of(tcx, caller);
+        let implicit = &implicit;
         if ![PanicKind::Bounds, PanicKind::Division, PanicKind::Overflow]
             .into_iter()
             .any(|kind| implicit.charges(kind))
         {
             return;
         }
-        let tcx = cx.tcx;
+        let _scope = self.enter(caller);
         let Some(local) = caller.as_local() else {
             return;
         };
@@ -4360,6 +4445,12 @@ impl Warrant {
             }
         }
         let bases = index_bases(tcx, local);
+        let quote = self.config.implicit.quote(key.as_deref());
+        let charged_by = if self.config.implicit.table {
+            format!(" in `{}`: {quote}", module_path(tcx, caller))
+        } else {
+            format!(": {quote}")
+        };
         let caller_name = fn_name(tcx, caller);
         for (assert, checks) in operators {
             let site = Site {
@@ -4379,7 +4470,7 @@ impl Warrant {
                 help: None,
                 secondary: false,
             };
-            report_assert(cx, &site, &assert, &checks, &bases, implicit);
+            report_assert(cx, &site, &assert, &checks, &bases, &charged_by);
         }
     }
 }
@@ -4433,7 +4524,7 @@ fn report_assert(
     assert: &asserts::Assert<'_>,
     checks: &[asserts::Check<'_>],
     bases: &[(Span, Span)],
-    implicit: &ImplicitPanics,
+    charged_by: &str,
 ) {
     use asserts::Check;
     let span = assert.span;
@@ -4566,7 +4657,7 @@ fn report_assert(
     }
     context.notes.push(format!(
         "it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects \
-         `{kind}`: `implicit_panics = {implicit}`"
+         `{kind}`{charged_by}"
     ));
     if strict == Some(Property::Deterministic) {
         context.notes.push(DETERMINISTIC_ALLOWS_NO_EFFECTS.into());
@@ -9996,6 +10087,15 @@ mod tests {
             .dylint_toml(include_str!("../ui/implicit_wrap_pass.dylint.toml"))
             .rustc_flags(["-C", "overflow-checks=off"])
             .run();
+        // `implicit_panics` per module (#113): each function charged by
+        // its own module's value, the longest key deciding.
+        Test::example(NAME, "implicit_modules_fail")
+            .dylint_toml(include_str!("../ui/implicit_modules_fail.dylint.toml"))
+            .run();
+        // Both forms at once: not valid TOML, so nothing is read.
+        Test::example(NAME, "implicit_both_config")
+            .dylint_toml(include_str!("../ui/implicit_both_config.dylint.toml"))
+            .run();
         // Casts whose result depends on the pointer width (#72).
         Test::example(NAME, "det_width_pass")
             .dylint_toml(include_str!("../ui/det_width_pass.dylint.toml"))
@@ -10035,6 +10135,11 @@ mod tests {
         Test::example(NAME, "proofs_fail")
             .dylint_toml(include_str!("../ui/proofs_fail.dylint.toml"))
             .run();
+        // A `requires` callee charges a caller only where the caller's own
+        // module selects the kind of a panic its proof discharges (#113).
+        Test::example(NAME, "implicit_requires_fail")
+            .dylint_toml(include_str!("../ui/implicit_requires_fail.dylint.toml"))
+            .run();
         // A file whose header is not what `cargo warrant prove` writes now
         // (#102) honours nothing.
         Test::example(NAME, "proofs_header_fail")
@@ -10049,12 +10154,17 @@ mod tests {
 
     /// The claims snapshots of the proofs fixtures, as they are on disk.
     fn proofs_snapshots() -> Vec<String> {
-        ["proofs_pass", "proofs_fail", "proofs_header_fail"]
-            .iter()
-            .map(|name| {
-                let path = format!("{}/ui/proofs/{name}.bin.claims", env!("CARGO_MANIFEST_DIR"));
-                std::fs::read_to_string(&path).unwrap_or_default()
-            })
-            .collect()
+        [
+            "proofs_pass",
+            "proofs_fail",
+            "proofs_header_fail",
+            "implicit_requires_fail",
+        ]
+        .iter()
+        .map(|name| {
+            let path = format!("{}/ui/proofs/{name}.bin.claims", env!("CARGO_MANIFEST_DIR"));
+            std::fs::read_to_string(&path).unwrap_or_default()
+        })
+        .collect()
     }
 }

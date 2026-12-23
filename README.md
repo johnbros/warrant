@@ -83,6 +83,17 @@ implicit_panics = "charge"   # the default is "ignore"
 # implicit_panics = ["calls", "bounds", "division", "overflow"]
 ```
 
+Or per crate or module (#113, provisional), keyed as `[warrant_lint.default]` is: the longest module path that is a function's module or contains it decides, and `default` is the value everywhere else. A function is charged by its own module's value, and a call to it by its caller's, so a hot path can charge `overflow` while the rest of the crate does not:
+
+```toml
+[warrant_lint.implicit_panics]
+default = "charge"
+"app::sim" = ["calls", "bounds", "division", "overflow"]
+"app::sim::debug" = "ignore"
+```
+
+Give one form or the other: TOML holds one value for a key, so a `dylint.toml` with both is not valid TOML, and nothing in it is read. A function proven not to panic only under its `requires` (below) charges a caller only where the caller's own module selects the kind of a panic its proof discharges; one in another crate of the workspace charges every caller, since its snapshot line does not say the kind.
+
 The kinds:
 
 - `calls`: the standard library's functions that panic implicitly, which the built-in table otherwise leaves without `may_panic`. They are listed in [`warrant-lint/implicit_panics.toml`](warrant-lint/implicit_panics.toml): integer methods and operator impls that overflow (with overflow checks on), divide by zero or shift too far (`pow`, `abs`, `div_euclid`, `wrapping_div`, `saturating_div`, `strict_*`, `x.shl(n)`, `iter.sum::<u8>()`, ...), `v[i]`, `&s[a..b]` and `map[&k]` on std's containers, `Wrapping`/`Saturating` division, `Duration` and `Instant` arithmetic, and `(start..)` stepping past its type's maximum. A call whose only panic is its divisor (`div_euclid`, `rem_euclid`, `div_ceil`, the `wrapping_`/`overflowing_`/`strict_` divisions, `saturating_div`, `&a / b`, `Wrapping(a) / Wrapping(3)`) is not charged when the divisor is a constant that can't make it panic, as for built-in `/` below (#74): not zero, and not `-1` where `MIN / -1` overflows (`div_euclid`, not `wrapping_div`). A literal, a `const` item or a local assigned once from them counts. `next_multiple_of` is not one of them: it overflows whatever the divisor.
@@ -460,7 +471,7 @@ store (lib)
 
 A line marked `table` is compared like any other, so widening an entry in `dylint.toml` (`"store::legacy::*" = "effects(db_read, network)"`) voids the lines it gives claims to.
 
-Changes to `dylint.toml` itself come first, under a `dylint.toml` heading (#71): `[warrant_lint] implicit_panics` (above), `[warrant_lint] pointer_widths` (#72: a width dropped, or the key removed after listing more than one, voids the lines that check `deterministic`, counted by crate file; a width added strengthens them), and the `[warrant_lint.claims]` and `[warrant_lint.default]` entries that no line shows (entries for std and other crates' functions, defaults for crates with no snapshot file; an entry that gives a `table` line, or a default for a crate of the workspace, shows through its lines). Nothing checks an entry, so one added, or changed to claim more, is **warrant weakened**, and one removed, or claiming less, **strengthened**. An entry that claims more than the built-in table's entry for its key (the most specific built-in entry that matches it, with the implicit panics layered on when `implicit_panics = "charge"`) is **voided**: it overrides something Warrant decided, which is silencing, not asserting.
+Changes to `dylint.toml` itself come first, under a `dylint.toml` heading (#71): `[warrant_lint] implicit_panics` (above; with the table, each entry on its own, #113: an entry narrowed, or one added that charges its modules less than they were, voids the lines it is the longest key for, counted by crate file, and one widened strengthens them; a snapshot line's module is read from its path, an impl's method's from its type's), `[warrant_lint] pointer_widths` (#72: a width dropped, or the key removed after listing more than one, voids the lines that check `deterministic`, counted by crate file; a width added strengthens them), and the `[warrant_lint.claims]` and `[warrant_lint.default]` entries that no line shows (entries for std and other crates' functions, defaults for crates with no snapshot file; an entry that gives a `table` line, or a default for a crate of the workspace, shows through its lines). Nothing checks an entry, so one added, or changed to claim more, is **warrant weakened**, and one removed, or claiming less, **strengthened**. An entry that claims more than the built-in table's entry for its key (the most specific built-in entry that matches it, with the implicit panics layered on when `implicit_panics = "charge"`) is **voided**: it overrides something Warrant decided, which is silencing, not asserting.
 
 ```text
 dylint.toml
@@ -633,6 +644,8 @@ conditional: proven apart from what callers pass, or, under `by(flux, requires)`
       deterministic: apart from `f`
       pure: apart from `f`
 ```
+
+With `[warrant_lint.implicit_panics]` (#113), the header's line on implicit panics is the `default`'s ("implicit panics where no entry below decides charged as `may_panic`: ..."), followed by one line for each entry, by module path ("implicit panics in `app::sim` charged as `may_panic`: ...").
 
 The full report is `cargo-warrant/tests/shop_risk.txt`. Sections go from the weakest reason to the strongest, a section with nothing in it is left out (its count stays in the header), and within one, crate files by name and lines as the file has them, each with its items that are not proven and their causes. A line whose items have different levels is listed in each section, with the items of that one.
 

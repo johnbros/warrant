@@ -1,0 +1,7 @@
+error: could not read configuration file: toml error: TOML parse error at line 9, column 15
+         |
+       9 | [warrant_lint.implicit_panics]
+         |               ^^^^^^^^^^^^^^^
+       duplicate key
+       
+

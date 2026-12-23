@@ -141,7 +141,10 @@ Don't start later milestones without being asked.
   `[warrant_lint.default]` (`default_*`; the fixture's crate is named after
   the file, e.g. `default_fail`), std's implicit panics charged under
   `implicit_panics = "charge"` (`implicit_*`, #57; operators whose operands'
-  ranges rule the panic out in `implicit_range_*`, #82), anonymous constants
+  ranges rule the panic out in `implicit_range_*`, #82; per module, from
+  `[warrant_lint.implicit_panics]`, in `implicit_modules_fail`,
+  `implicit_requires_fail`, with a proofs file and its snapshot in
+  `ui/proofs/`, and `implicit_both_config`, both forms at once, #113), anonymous constants
   (array lengths, repeat counts, const generic arguments, discriminants) and inline
   `const { }` blocks in bodies and derived impls (`consts_pass`, #24), and
   proofs by Flux read from hand-written proofs files in `ui/proofs/`, whose
