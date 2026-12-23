@@ -2846,8 +2846,8 @@ fn mark_changes(old: &Marks, new: &Marks, charged: &dyn Fn(Side, Panics) -> Pani
 /// The marks give the kinds of panic discharged (#120), and `charged` which
 /// of some were charged for the line on a side ([`Selected::charged`]). A
 /// kind not charged at base was not ruled out by the line there, so a proof
-/// under its `requires` for such kinds alone takes nothing from callers:
-/// coverage. That is what turning a kind on for a module and proving its
+/// for such kinds alone replaces no check, and under its `requires` takes
+/// nothing from callers: coverage. That is what turning a kind on for a module and proving its
 /// functions in one change does. Kinds a mark does not give (an older
 /// format's on both sides) are taken to have been charged.
 fn proof_changes(
@@ -2883,13 +2883,27 @@ fn proof_changes(
             return changes;
         }
         (None, Some(proof)) => {
-            changes.push(Change::new(
-                Some(Class::Weakened),
-                format!(
-                    "panics discharged by {0}: may_panic: checked -> proven by {0}",
-                    proof.verifier
+            let verifier = proof.verifier;
+            let known = proof
+                .kinds
+                .filter(|&kinds| charged(Side::Base, kinds).is_empty());
+            changes.push(match known {
+                Some(kinds) => Change::new(
+                    Some(Class::Coverage),
+                    format!(
+                        "panics discharged by {verifier}, of kinds not charged here at base, so \
+                         never ruled out: {}",
+                        code_list(kinds)
+                    ),
                 ),
-            ));
+                None => Change::new(
+                    Some(Class::Weakened),
+                    format!(
+                        "panics discharged by {verifier}: may_panic: checked -> proven by \
+                         {verifier}"
+                    ),
+                ),
+            });
             return changes;
         }
         (Some(proof), None) if proof.requires => {
@@ -2939,17 +2953,29 @@ fn proof_changes(
         return changes;
     };
     let added = is.without(was);
+    let ruled_out = charged(Side::Base, added);
+    let new = added.without(ruled_out);
     if !added.is_empty() && !after.requires {
-        changes.push(Change::new(
-            Some(Class::Weakened),
-            format!(
-                "more panics discharged by {verifier}: {}: checked -> proven by {verifier}",
-                code_list(added)
-            ),
-        ));
+        if !ruled_out.is_empty() {
+            changes.push(Change::new(
+                Some(Class::Weakened),
+                format!(
+                    "more panics discharged by {verifier}: {}: checked -> proven by {verifier}",
+                    code_list(ruled_out)
+                ),
+            ));
+        }
+        if !new.is_empty() {
+            changes.push(Change::new(
+                Some(Class::Coverage),
+                format!(
+                    "more panics discharged by {verifier}, of kinds not charged here at base, so \
+                     never ruled out: {}",
+                    code_list(new)
+                ),
+            ));
+        }
     } else if !added.is_empty() {
-        let ruled_out = charged(Side::Base, added);
-        let new = added.without(ruled_out);
         if !ruled_out.is_empty() {
             changes.push(Change::affecting(
                 Class::Voided,
@@ -4078,17 +4104,43 @@ for their module
             "{off}"
         );
         // Without a `requires`, the claim comes to rest on the verifier for
-        // more, as when the mark appears.
+        // what the lint checked at base, and gains what was not charged.
+        let weakened = "      panics discharged by flux: may_panic: checked -> proven by flux\n";
         assert_eq!(
-            run(
-                "by(flux[bounds])",
-                "by(flux[bounds, overflow])",
-                &narrow,
-                &wide
-            ),
+            run("", "by(flux[overflow])", &wide, &wide),
+            format!(
+                "  warrant weakened:\n    ops::mul = pure  # (none) -> by(flux[overflow])\n\
+                 {weakened}"
+            )
+        );
+        assert_eq!(
+            run("", "by(flux[may_panic, overflow])", &narrow, &wide),
+            format!(
+                "  warrant weakened:\n    ops::mul = pure  # (none) -> by(flux[may_panic, \
+                 overflow])\n{weakened}"
+            )
+        );
+        assert_eq!(
+            run("", "by(flux[overflow])", &narrow, &wide),
+            "  coverage:
+    ops::mul = pure  # (none) -> by(flux[overflow])
+      panics discharged by flux, of kinds not charged here at base, so never ruled out: `overflow`
+"
+        );
+        let (one, two) = ("by(flux[bounds])", "by(flux[bounds, overflow])");
+        assert_eq!(
+            run(one, two, &wide, &wide),
             "  warrant weakened:
     ops::mul = pure  # by(flux[bounds]) -> by(flux[bounds, overflow])
       more panics discharged by flux: `overflow`: checked -> proven by flux
+"
+        );
+        assert_eq!(
+            run(one, two, &narrow, &wide),
+            "  coverage:
+    ops::mul = pure  # by(flux[bounds]) -> by(flux[bounds, overflow])
+      more panics discharged by flux, of kinds not charged here at base, so never ruled out: \
+`overflow`
 "
         );
     }
