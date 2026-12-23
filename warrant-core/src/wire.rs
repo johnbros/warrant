@@ -33,7 +33,8 @@
 //! path in it (`codec::<Dir as std::clone::Clone>::clone`). A block may end
 //! with `# kept from fp <hex>`: the fingerprint changed under the same
 //! version and a person said the bytes did not (`cargo warrant wire
-//! --keep`), naming the fingerprint the version was first recorded with.
+//! --keep`), or a further version constant was added with nothing raised
+//! (#115), naming the fingerprint the version was first recorded with.
 //! Blocks are sorted by constant and separated by a blank line.
 //!
 //! A group may have further version constants (#106), each named by an
@@ -154,8 +155,9 @@ pub struct Block {
     pub packages: Vec<String>,
     /// The open ends, `<name>: <why>[, in <members>]`, sorted.
     pub open: Vec<String>,
-    /// The fingerprint the version was first recorded with, when a person
-    /// kept a changed one under it.
+    /// The fingerprint the version was first recorded with, when a changed
+    /// one was kept under it: by a person (`--keep`), or by `wire` when an
+    /// `also` constant was added with nothing raised (#115).
     pub kept_from: Option<Digest>,
 }
 
@@ -2434,7 +2436,8 @@ fn check_evidence(
 /// golden lines, which only the file can say ([`WireFile::level`], M4c).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
-    /// Kept: a person said the bytes did not change.
+    /// Kept: the fingerprint changed with nothing raised, on a person's
+    /// word (`--keep`) or as an `also` constant was added (#115).
     Asserted,
     /// Kept, and a test compares the encodings of chosen values with a
     /// committed golden file (M4c): tested, for those values.

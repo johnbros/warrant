@@ -538,8 +538,9 @@ wire codec.lib.wire
     );
     assert!(
         risk.contains(
-            "\nwire, asserted: a person kept a changed fingerprint under the same version \
-             (`cargo warrant wire --keep`), and nothing checked that the bytes did not change\n  \
+            "\nwire, asserted: a changed fingerprint was recorded with no version raised (`cargo \
+             warrant wire --keep`, or an `also` constant added), and nothing checked that the \
+             bytes did not change\n  \
              codec (lib)\n    codec::SAVE_VERSION = 1\n      kept from fp b60c73a6fd6484c7\n\n"
         ),
         "{risk}"
@@ -1018,8 +1019,9 @@ wire codec.lib.wire
     );
     assert!(
         risk.contains(
-            "\nwire, asserted: a person kept a changed fingerprint under the same version \
-             (`cargo warrant wire --keep`), and nothing checked that the bytes did not change\n  \
+            "\nwire, asserted: a changed fingerprint was recorded with no version raised (`cargo \
+             warrant wire --keep`, or an `also` constant added), and nothing checked that the \
+             bytes did not change\n  \
              codec (lib)\n    codec::PROTOCOL_VERSION = 3\n      kept from fp \
              464e17c9a92c3291\n      golden bytes `codec/golden/frames.hex`: 3 values, by \
              `frames::golden_frames`\n      golden bytes do not reach: fn codec::decode_frame, fn \
@@ -1240,8 +1242,9 @@ wire codec.lib.wire
     let (risk, _) = run_plain(&wire, &["risk"]);
     assert!(
         risk.contains(
-            "\nwire, asserted: a person kept a changed fingerprint under the same version \
-             (`cargo warrant wire --keep`), and nothing checked that the bytes did not change\n  \
+            "\nwire, asserted: a changed fingerprint was recorded with no version raised (`cargo \
+             warrant wire --keep`, or an `also` constant added), and nothing checked that the \
+             bytes did not change\n  \
              codec (lib)\n    codec::PROTOCOL_VERSION = 3\n      kept from fp \
              464e17c9a92c3291\n\n"
         ),

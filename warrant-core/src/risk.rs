@@ -1310,8 +1310,9 @@ const WIRE_SECTIONS: [(WireLevel, &str, &str); 2] = [
     (
         WireLevel::Asserted,
         "wire, asserted",
-        "a person kept a changed fingerprint under the same version (`cargo warrant wire \
-         --keep`), and nothing checked that the bytes did not change",
+        "a changed fingerprint was recorded with no version raised (`cargo warrant wire \
+         --keep`, or an `also` constant added), and nothing checked that the bytes did not \
+         change",
     ),
     (
         WireLevel::Conditional,
@@ -1840,8 +1841,9 @@ asserted by configuration: dylint.toml entries no line carries, which nothing ch
         let sections = rest.split_once("\nwire, asserted").unwrap().1;
         assert_eq!(
             sections,
-            ": a person kept a changed fingerprint under the same version (`cargo warrant wire \
-             --keep`), and nothing checked that the bytes did not change\n  codec (lib)\n    \
+            ": a changed fingerprint was recorded with no version raised (`cargo warrant wire \
+             --keep`, or an `also` constant added), and nothing checked that the bytes did not \
+             change\n  codec (lib)\n    \
              codec::STATE_VERSION = 2 (also codec::RULES = 5)\n      kept from fp \
              fedcba9876543210\n\n\
              wire, conditional: the encoding changes only with its version, apart from open \
