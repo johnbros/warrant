@@ -1200,6 +1200,9 @@ pub struct Group {
     /// What each root reaches on its own (M4c), as [`member_lines`] names
     /// it: by the root's hash.
     pub reach: BTreeMap<DefHash, BTreeSet<String>>,
+    /// The members whose text holds a `cfg` (#124), as [`member_lines`]
+    /// names them.
+    pub cfg: BTreeSet<String>,
 }
 
 /// The wire groups of a run's units, by constant: every root naming one
@@ -1339,6 +1342,14 @@ pub fn groups(units: &[Facts], origins: &Origins) -> Vec<Group> {
                     &closure,
                 ),
                 reach,
+                cfg: closure
+                    .members
+                    .iter()
+                    .filter(|member| member.cfg)
+                    .map(|member| {
+                        format!("{} {}", member.kind, name(&member.crate_name, &member.path))
+                    })
+                    .collect(),
             }
         })
         .collect();
@@ -1630,7 +1641,8 @@ fn lowered_error(
 }
 
 /// The error for a fingerprint changed with no version raised: what moved,
-/// the help to bump or keep, and, when every member that changed belongs
+/// that the text a `cfg` leaves out counts, if a member that changed holds
+/// one ([`cfg_note`]), the help to bump or keep, and, when every member that changed belongs
 /// to another group whose root this one reaches (#106), a help saying so
 /// ([`envelope_help`]).
 fn changed_error(
@@ -1644,6 +1656,8 @@ fn changed_error(
     let constant = &new.constant;
     let mut helps = bump_helps(constant, place, base);
     helps.extend(envelope_help(old, new, groups, blocks));
+    let mut notes = moved(old, new);
+    notes.extend(cfg_note(old, new, groups));
     let since = base.map_or(String::new(), |base| format!(" since `{}`", base.rev));
     Diagnostic {
         message: format!(
@@ -1651,9 +1665,34 @@ fn changed_error(
             old.version_text()
         ),
         at: None,
-        notes: moved(old, new),
+        notes,
         helps,
     }
+}
+
+/// When a member that changed or was added holds a `cfg` (#124), that its
+/// text counts whole: the change may be in code this build leaves out.
+fn cfg_note(old: &Block, new: &Block, groups: &[Group]) -> Option<String> {
+    let group = groups
+        .iter()
+        .find(|group| group.block.constant == new.constant)?;
+    let (changed, added, _) = changed_members(old, new);
+    let holding: Vec<String> = changed
+        .iter()
+        .chain(&added)
+        .filter(|member| group.cfg.contains(*member))
+        .map(|member| format!("`{member}`"))
+        .collect();
+    let holds = match holding.len() {
+        0 => return None,
+        1 => "holds",
+        _ => "hold",
+    };
+    Some(format!(
+        "{} {holds} a `cfg`: the code it leaves out of this build counts too, since a build \
+         with it may write other bytes under the same version",
+        holding.join(", ")
+    ))
 }
 
 /// When every member of a group that moved from `old` to `new` (changed,
@@ -2619,6 +2658,7 @@ mod tests {
             path: path.to_owned(),
             kind,
             digest: item_digest(text),
+            cfg: crate::fingerprint::read_item(text).1,
         }
     }
 
@@ -3357,6 +3397,25 @@ mod tests {
              branch already raised `codec::PROTOCOL_VERSION` and is not merged yet, run `cargo \
              warrant wire --base <rev>` instead, with the revision it will merge into (such as \
              `origin/main`): it compares with the record committed there\n"
+        );
+
+        // A changed member that holds a `cfg` (#124) says that what it
+        // leaves out counts; one that did not change says nothing.
+        let mut configured = changed.clone();
+        configured[0].items[0].cfg = true;
+        let error = |units: &[Facts]| match outcome(&run(units, &[]), "codec::PROTOCOL_VERSION") {
+            Outcome::Refused(diagnostic) => diagnostic,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(error(&configured), diagnostic);
+        configured[0].items[1].cfg = true;
+        assert_eq!(
+            error(&configured).notes,
+            [
+                "changed: fn types::bytes::put_u32",
+                "`fn types::bytes::put_u32` holds a `cfg`: the code it leaves out of this build \
+                 counts too, since a build with it may write other bytes under the same version"
+            ]
         );
 
         // A bump writes that group; the other is still refused.

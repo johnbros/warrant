@@ -82,7 +82,9 @@ use rustc_middle::ty::fast_reject::DeepRejectCtxt;
 use rustc_middle::ty::print::with_no_visible_paths;
 use rustc_middle::ty::{self, GenericArgsRef, Ty, TyCtxt, TypeVisitableExt, Upcast};
 use rustc_span::{ExpnKind, MacroKind, Span};
-use warrant_core::fingerprint::{End, EndKind, Item, Kind, Lexed, NO_CRATE, item_digest};
+use warrant_core::fingerprint::{
+    End, EndKind, Item, Kind, Lexed, NO_CRATE, item_digest, read_item,
+};
 
 use crate::{CallKind, call_of, is_trait_method, overloaded_derefs, snapshot, unsize_coercion};
 
@@ -1666,7 +1668,7 @@ pub fn records<'tcx>(
         let lexed = Lexed::new(src);
         for &index in indices {
             let (lo, hi) = spans[index];
-            digests[index] = Some(item_digest(lexed.item_text(lo, hi)));
+            digests[index] = Some(read_item(lexed.item_text(lo, hi)));
         }
     }
 
@@ -1774,7 +1776,8 @@ pub fn records<'tcx>(
             .unwrap_or_else(|| snapshot::snapshot_path(tcx, from));
         // A file rustc did not keep the text of: the item's path stands in
         // for its text, so the digest is at least the same every time.
-        let digest = digest.unwrap_or_else(|| item_digest(&format!("(no source) {path}")));
+        let (digest, cfg) =
+            digest.unwrap_or_else(|| (item_digest(&format!("(no source) {path}")), false));
         items.push((
             from,
             Item {
@@ -1782,6 +1785,7 @@ pub fn records<'tcx>(
                 path,
                 kind,
                 digest,
+                cfg,
             },
         ));
         let mut targets: Vec<Target> = refs

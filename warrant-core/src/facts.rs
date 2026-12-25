@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v18: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v19: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -88,7 +88,9 @@
 //!   associated types (`type`), constants (`const`), statics, and
 //!   `macro_rules!` macros; its path as the claims snapshot prints a
 //!   function's, and its own digest, of its source tokens
-//!   ([`crate::fingerprint::item_digest`]).
+//!   ([`crate::fingerprint::item_digest`]). A last field, `cfg` (v19,
+//!   #124), when those tokens hold a `cfg`
+//!   ([`crate::fingerprint::holds_cfg`]).
 //! - `uses <from> <to>` (v8) for each item of the unit or of another
 //!   workspace member that an item of the unit refers to, other than by a
 //!   `call` edge: a type, constant, static or macro it names or whose code
@@ -241,7 +243,7 @@ use crate::{Claims, Marks};
 /// the root's key to `wire` and `also`, and `golden` records in test units
 /// (M4c). `18` adds `gap` and `rests`, what Flux's verdict on a function
 /// does not cover (#118).
-pub const FACTS_VERSION: u32 = 18;
+pub const FACTS_VERSION: u32 = 19;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -1029,8 +1031,12 @@ impl Facts {
             .iter()
             .map(|item| {
                 format!(
-                    "item\t{}\t{}\t{}\t{}",
-                    item.hash, item.path, item.kind, item.digest
+                    "item\t{}\t{}\t{}\t{}{}",
+                    item.hash,
+                    item.path,
+                    item.kind,
+                    item.digest,
+                    if item.cfg { "\tcfg" } else { "" }
                 )
             })
             .collect();
@@ -1332,12 +1338,15 @@ impl Facts {
                         lints: lints.iter().map(|lint| (*lint).to_owned()).collect(),
                     })
                 }
-                ["item", hash_field, path, kind, digest] if !path.is_empty() => {
+                ["item", hash_field, path, kind, digest, ref cfg @ ..]
+                    if !path.is_empty() && matches!(cfg, [] | ["cfg"]) =>
+                {
                     facts.items.push(Item {
                         hash: hash(hash_field)?,
                         path: path.to_owned(),
                         kind: Kind::parse(kind).ok_or_else(bad)?,
                         digest: Digest::parse(digest).ok_or_else(bad)?,
+                        cfg: !cfg.is_empty(),
                     })
                 }
                 ["uses", from, to] => facts.uses.push((hash(from)?, hash(to)?)),
@@ -1512,7 +1521,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v18: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v19: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -1667,12 +1676,14 @@ mod tests {
                     path: "pricing::sales_tax".to_owned(),
                     kind: Kind::Fn,
                     digest: Digest(0x0123_4567_89ab_cdef),
+                    cfg: true,
                 },
                 Item {
                     hash: h(9),
                     path: "units::Qty".to_owned(),
                     kind: Kind::Type,
                     digest: Digest(0xfedc_ba98_7654_3210),
+                    cfg: false,
                 },
             ],
             uses: vec![(h(2), h(9)), (h(2), h(9))],
@@ -1837,7 +1848,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v18: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v19: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -1853,7 +1864,7 @@ mod tests {
              vouched\t00000000000000000000000000000002\tquiet std::clone::Clone::clone\tdeterministic\t00000000000000000000000000000005\t(none)\t(unknown)\tcalls `<T as std::iter::Iterator>::next`\n\
              follows\t00000000000000000000000000000001\t00000000000000000000000000000002\n\
              follows\t00000000000000000000000000000003\t00000000000000000000000000000002\twarrant_effects\twarrant_unverified\n\
-             item\t00000000000000000000000000000002\tpricing::sales_tax\tfn\t0123456789abcdef\n\
+             item\t00000000000000000000000000000002\tpricing::sales_tax\tfn\t0123456789abcdef\tcfg\n\
              item\t00000000000000000000000000000009\tunits::Qty\ttype\tfedcba9876543210\n\
              uses\t00000000000000000000000000000002\t00000000000000000000000000000009\n\
              end\t00000000000000000000000000000002\tcore\tcore::num::<impl u32>::to_le_bytes\twritten\n\
@@ -1954,7 +1965,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v18: crate `frames` (test), warrant-lint 0.0.0\n\
+            "# warrant facts v19: crate `frames` (test), warrant-lint 0.0.0\n\
              tested\tcanonical_frames\tcanonical\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n\
              tested\troundtrip_frames\troundtrip\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n\
              golden\tgolden_frames\tcodec\tcodec::encode_frame\tcodec/golden/frames.hex\n"
@@ -1972,7 +1983,7 @@ mod tests {
             "codec\t00000000000000000000000000000002\troundtrip\t::e\t0000000000000000000000000000000c\tids\t::d",
         ] {
             let text =
-                format!("# warrant facts v18: crate `a` (test), warrant-lint 0.0.0\n{bad}\n");
+                format!("# warrant facts v19: crate `a` (test), warrant-lint 0.0.0\n{bad}\n");
             assert_eq!(Facts::parse(&text), Err(FactsError::Record(2)), "{bad}");
         }
     }
@@ -2053,7 +2064,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v18: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v19: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -2099,7 +2110,7 @@ mod tests {
             Facts::parse("# warrant facts v9: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(9))
         );
-        let header = "# warrant facts v18: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v19: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -2138,6 +2149,7 @@ mod tests {
             "follows\t00000000000000000000000000000001\tx",
             "follows\t00000000000000000000000000000001\t00000000000000000000000000000002\t",
             "item\t00000000000000000000000000000001\tf\tfn",
+            "item\t00000000000000000000000000000001\tf\tfn\t0123456789abcdef\tCfg",
             "item\t00000000000000000000000000000001\t\tfn\t0123456789abcdef",
             "item\t00000000000000000000000000000001\tf\ttrait\t0123456789abcdef",
             "item\t00000000000000000000000000000001\tf\tfn\t0123456789abcde",
@@ -2165,7 +2177,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v18"
+            "line 1: the facts are format v1, and this reader reads v19"
         );
     }
 }

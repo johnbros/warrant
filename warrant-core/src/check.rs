@@ -1163,6 +1163,7 @@ error: `warrant/store.lib.claims` is not what warrant-lint computed for `store (
                 path: path.to_owned(),
                 kind: Kind::Fn,
                 digest: Digest(0),
+                cfg: false,
             });
         }
         fx.fingerprints = vec![(DefHash(1), Digest(0x11)), (DefHash(2), Digest(0x22))];

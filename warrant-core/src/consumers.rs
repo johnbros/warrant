@@ -337,6 +337,9 @@ impl Graph {
                     line.push_str(&format!(" (the lint's: {lints})"));
                 }
             }
+            if item.cfg {
+                line.push_str(", holds a cfg");
+            }
             lines.push(line);
         }
         for (from, to) in &unit.uses {

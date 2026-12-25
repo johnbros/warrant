@@ -25,6 +25,7 @@
 //! `relay::Mode`, which no group reaches now that the private generic
 //! helper `codec::same` is resolved with the one type it is called with
 //! (#108), and the open end it leaves once exported, its note naming it;
+//! a statement under a feature that is off, whose text counts (#124);
 //! and the function pointer the save's encoder hands to std's `map`, an
 //! open end as a call through it is (#104).
 //!
@@ -414,6 +415,30 @@ fn bumps_on_a_copy() {
         )
     );
     edit(&codec, |text| text.replace(exported.1, exported.0));
+
+    // A statement in the encoder under a feature that is off (#124): the
+    // build leaves it out, and its text counts, which `check` says.
+    let extra = (
+        "    put_u32(out, frame.len);\n}",
+        "    put_u32(out, frame.len);\n    #[cfg(feature = \"extra\")]\n    out.push(0);\n}",
+    );
+    edit(&codec, |text| text.replace(extra.0, extra.1));
+    assert_eq!(
+        run(&["check"]),
+        (
+            format!(
+                "error: the code that encodes under `codec::PROTOCOL_VERSION` changed and it is still 3\n  \
+                 = note: changed: fn codec::encode_frame\n  \
+                 = note: `fn codec::encode_frame` holds a `cfg`: the code it leaves out of this \
+                 build counts too, since a build with it may write other bytes under the same \
+                 version\n{}\n\
+                 check failed: 1 error\n",
+                bump_help("codec::PROTOCOL_VERSION")
+            ),
+            Some(1)
+        )
+    );
+    edit(&codec, |text| text.replace(extra.1, extra.0));
 
     // The save's body is passed through `scramble`, a function pointer,
     // handed to std's `map`: an open end, as a call through it is (#104).

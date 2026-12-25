@@ -276,6 +276,42 @@ const VARIANTS: &[Variant] = &[
         encode: Moves,
         decode: Moves,
     },
+    // What `cfg` leaves out inside an item counts; an item it leaves out
+    // whole is not there (#124).
+    Variant {
+        name: "a statement a `cfg` leaves out",
+        edits: &[(
+            "            buf.push(TAG_JOIN);\n",
+            "            buf.push(TAG_JOIN);\n            #[cfg(any())]\n            buf.push(0);\n",
+        )],
+        encode: Moves,
+        decode: Same,
+    },
+    Variant {
+        name: "a field a `cfg` leaves out",
+        edits: &[(
+            "    pub name_len: u8,\n}",
+            "    pub name_len: u8,\n    #[cfg(any())]\n    pub team: u8,\n}",
+        )],
+        encode: Moves,
+        decode: Moves,
+    },
+    Variant {
+        name: "an item a `cfg` leaves out",
+        edits: &[(
+            "pub trait Sink",
+            "#[cfg(any())]\npub fn encode_frame() {}\npub trait Sink",
+        )],
+        encode: Same,
+        decode: Same,
+    },
+];
+
+/// The items of [`VARIANTS`]'s edits whose `item` record says they hold a
+/// `cfg` (#124); no other variant has one.
+const HOLD_CFG: &[(&str, &str)] = &[
+    ("a statement a `cfg` leaves out", "item fn encode_frame "),
+    ("a field a `cfg` leaves out", "item type Join "),
 ];
 
 /// Items of [`BASE`] whose digests the spike computed (F1), which the lint's
@@ -341,6 +377,24 @@ fn fingerprints_follow_f1() {
         }
         std::fs::write(dir.join("src/lib.rs"), &text).unwrap();
         let dump = facts(&dir);
+        let hold: Vec<(&str, &str)> = dump
+            .lines()
+            .filter(|line| line.ends_with(", holds a cfg"))
+            .map(|line| (variant.name, line.trim()))
+            .collect();
+        let expected: Vec<&str> = HOLD_CFG
+            .iter()
+            .filter(|(name, _)| *name == variant.name)
+            .map(|(_, item)| *item)
+            .collect();
+        assert!(
+            hold.len() == expected.len()
+                && hold
+                    .iter()
+                    .zip(&expected)
+                    .all(|((_, line), item)| line.starts_with(item)),
+            "{hold:?}, expected {expected:?}"
+        );
         for (function, before, expected) in [
             ("encode_frame", &encode, variant.encode),
             ("decode_frame", &decode, variant.decode),
@@ -568,7 +622,7 @@ fn fp(dump: &str, function: &str) -> String {
     let (_, fp) = line
         .split_once(", fp ")
         .unwrap_or_else(|| panic!("no fingerprint in {line:?}"));
-    fp.to_owned()
+    fp.split(", ").next().unwrap_or(fp).to_owned()
 }
 
 /// `cargo-warrant`, built once from the root workspace.

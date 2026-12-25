@@ -583,13 +583,37 @@ pub fn normalise<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
 /// The digest of an item's source text: its tokens ([`tokens`]),
 /// normalised ([`normalise`]), one per line.
 pub fn item_digest(text: &str) -> Digest {
+    read_item(text).0
+}
+
+/// [`item_digest`], and whether the tokens it is of hold a `cfg`
+/// ([`holds_cfg`], #124).
+pub fn read_item(text: &str) -> (Digest, bool) {
     let all: Vec<&str> = tokens(text).into_iter().map(|range| &text[range]).collect();
+    let kept = normalise(&all);
     let mut lines = String::with_capacity(text.len());
-    for token in normalise(&all) {
+    for token in &kept {
         lines.push_str(token);
         lines.push('\n');
     }
-    Digest::of(&lines)
+    (Digest::of(&lines), holds_cfg(&kept))
+}
+
+/// Whether an item's tokens hold a `cfg`, which may leave some of them out
+/// of a build, though the digest is of them all (#124): a `#[cfg(...)]` or
+/// `#[cfg_attr(...)]` attribute, outer or inner, or a call of the macro
+/// `cfg!` or `cfg_select!`. A variable of that name (`cfg.port`,
+/// `cfg != old`) is none, nor is one in a comment or a string, which the
+/// lexer tells apart.
+pub fn holds_cfg(tokens: &[&str]) -> bool {
+    (0..tokens.len()).any(|i| {
+        matches!(
+            &tokens[i..],
+            ["#", "[", "cfg" | "cfg_attr", "(", ..]
+                | ["#", "!", "[", "cfg" | "cfg_attr", "(", ..]
+                | ["cfg" | "cfg_select", "!", "(" | "[" | "{", ..]
+        )
+    })
 }
 
 /// A source file and its tokens, lexed once, to take many items' texts
@@ -819,6 +843,8 @@ pub struct Item {
     pub kind: Kind,
     /// Its own digest ([`item_digest`] of its text).
     pub digest: Digest,
+    /// Whether its text holds a `cfg` ([`holds_cfg`], #124).
+    pub cfg: bool,
 }
 
 /// How an item reaches an end, as its `end` record says.
@@ -1090,6 +1116,8 @@ pub struct Member {
     pub kind: Kind,
     /// Its own digest.
     pub digest: Digest,
+    /// Whether its text holds a `cfg` (#124). Not hashed.
+    pub cfg: bool,
 }
 
 /// The fingerprint of a set of roots in the workspace scope (M4a), and what
@@ -1309,6 +1337,7 @@ impl<'a> Joined<'a> {
                 path: item.path.clone(),
                 kind: item.kind,
                 digest: item.digest,
+                cfg: item.cfg,
             });
             for end in self.ends.get(hash).into_iter().flatten() {
                 let end_crate = end.crate_name.as_str();
@@ -1405,6 +1434,34 @@ mod tests {
 
     fn texts(src: &str) -> Vec<&str> {
         tokens(src).into_iter().map(|range| &src[range]).collect()
+    }
+
+    /// What counts as a `cfg` in an item's text (#124): the tokens decide,
+    /// not the letters.
+    #[test]
+    fn cfg_in_an_item() {
+        for text in [
+            "fn f() { #[cfg(feature = \"extra\")] out.push(1); }",
+            "#[cfg(unix)] fn f() {}",
+            "struct S { #[cfg(unix)] a: u8 }",
+            "#[cfg_attr(flux, flux::trusted)] fn f() {}",
+            "fn f() { #![cfg_attr(a, b)] }",
+            "fn f() -> bool { cfg!(windows) }",
+            "fn f() -> bool { core::cfg ! { windows } }",
+            "fn f() -> u8 { cfg_select! { unix => 1, _ => 2 } }",
+        ] {
+            assert!(read_item(text).1, "{text}");
+        }
+        for text in [
+            "fn f() { out.push(1); }",
+            "// #[cfg(unix)]\nfn f() { /* cfg!(windows) */ }",
+            "fn f() -> &'static str { \"#[cfg(unix)] cfg!(windows)\" }",
+            "/// `#[cfg(unix)]`\nfn f(cfg: Config) -> bool { cfg != OLD && !cfg.on }",
+            // Dropped from the digest, so it moves nothing.
+            "#[cfg_attr(lint, allow(dead_code))] fn f() {}",
+        ] {
+            assert!(!read_item(text).1, "{text}");
+        }
     }
 
     #[test]
@@ -1650,6 +1707,7 @@ mod tests {
             path: path.to_owned(),
             kind,
             digest: item_digest(text),
+            cfg: read_item(text).1,
         }
     }
 
