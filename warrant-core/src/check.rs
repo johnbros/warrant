@@ -683,6 +683,25 @@ pub fn stale_proofs(
     found
 }
 
+/// A proofs file (`path`) of a unit whose package (`package`) does not
+/// enable Flux (#125): left from when it did, so nothing proves its entries
+/// again, and `check` reports it before they go stale.
+pub fn proofs_not_enabled(path: &str, package: &str) -> Diagnostic {
+    Diagnostic {
+        message: format!("`{path}` is left from when `{package}` enabled Flux"),
+        at: None,
+        notes: vec![format!(
+            "`cargo warrant prove` proves only packages with `[package.metadata.flux] enabled = \
+             true` in their `Cargo.toml`, and `{package}` does not have it, so nothing renews \
+             these proofs"
+        )],
+        helps: vec![format!(
+            "run `cargo warrant prove`, which removes the file, or delete it, and commit that; to \
+             keep the proofs, enable Flux for `{package}` again"
+        )],
+    }
+}
+
 /// Where two texts first differ, by line, as a note.
 fn first_difference(file: &str, computed: &str) -> String {
     let mut file_lines = file.lines();

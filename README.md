@@ -690,7 +690,7 @@ The header pins the Flux commit, its settings and the pointer widths every entry
 
 ### Running Flux: `cargo warrant prove`
 
-`cargo warrant prove` (M3c-3, provisional) runs Flux on the workspace members that enable it (`[package.metadata.flux] enabled = true` in their `Cargo.toml`), or on those named with `-p`, and writes each unit's proofs file. `--lib` and `--bin <name>` (#110) prove only those targets, as cargo's flags choose them. It needs `cargo-dylint`, as `check` does, and Flux, built from the commit `dylint.toml` pins.
+`cargo warrant prove` (M3c-3, provisional) runs Flux on the workspace members that enable it (`[package.metadata.flux] enabled = true` in their `Cargo.toml`), or on those named with `-p`, and writes each unit's proofs file. `--lib` and `--bin <name>` (#110) prove only those targets, as cargo's flags choose them. When a package stops enabling Flux, `prove` removes the proofs files of its units among those selected, and until then `check` and `prove --check` report them (#125). It needs `cargo-dylint`, as `check` does, and Flux, built from the commit `dylint.toml` pins.
 
 Install Flux at the pinned commit from source (Flux's daily releases are deleted after 30 days, so a release is no pin; the build needs `rustup`, which installs the nightly Flux's own `rust-toolchain` file names, and takes a few minutes):
 

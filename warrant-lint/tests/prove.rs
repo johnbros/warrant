@@ -320,6 +320,204 @@ fn a_unit_not_checked() {
     );
 }
 
+/// A package that no longer enables Flux (#125): `check` and `prove
+/// --check` report its proofs files, `prove` removes those of the units it
+/// is asked for and no others, with no Flux when that is all there is to
+/// do, and the lint then charges what they discharged. A member that still
+/// enables Flux keeps its files, and so does a unit Flux could not check.
+#[test]
+fn a_package_not_enabled_any_more() {
+    let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prove-fx-not-enabled");
+    copy_fixture(&copy);
+    let lib = copy.join("warrant/fx.lib.proofs");
+    let bin = copy.join("warrant/fx.bin.proofs");
+    let (lib_text, bin_text) = (
+        std::fs::read_to_string(&lib).unwrap(),
+        std::fs::read_to_string(&bin).unwrap(),
+    );
+    edit(&copy.join("Cargo.toml"), |text| {
+        text.replace("[package.metadata.flux]\nenabled = true\n", "")
+    });
+    // No recording to replay: these need no Flux.
+    let run = |args: &[&str]| {
+        let mut command = warrant_command(&copy, args);
+        command.env("WARRANT_PROVE_REPLAY", copy.join("no-recording"));
+        let output = command.output().expect("failed to run cargo-warrant");
+        (
+            output.status.code(),
+            stdout(&output),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+
+    // The proofs are still fresh, so the lint passes, and `check` says they
+    // are left behind before they go stale.
+    let (code, report, stderr) = run(&["check"]);
+    assert_eq!(code, Some(1), "{report}{stderr}");
+    let left = |unit: &str| {
+        format!(
+            "error: `warrant/fx.{unit}.proofs` is left from when `fx` enabled Flux\n  \
+             = note: `cargo warrant prove` proves only packages with `[package.metadata.flux] \
+             enabled = true` in their `Cargo.toml`, and `fx` does not have it, so nothing renews \
+             these proofs\n  \
+             = help: run `cargo warrant prove`, which removes the file, or delete it, and commit \
+             that; to keep the proofs, enable Flux for `fx` again\n"
+        )
+    };
+    assert_eq!(
+        report,
+        format!("{}\n{}\ncheck failed: 2 errors\n", left("bin"), left("lib")),
+        "{stderr}"
+    );
+    // Stale too, they are reported once, as left behind.
+    let source = std::fs::read_to_string(copy.join("src/lib.rs")).unwrap();
+    edit(&copy.join("src/lib.rs"), |text| {
+        text.replace("(a * b) >> 24", "(a * b) >> 23")
+    });
+    let (code, report, stderr) = run(&["check"]);
+    assert_eq!(code, Some(1), "{report}{stderr}");
+    assert!(
+        report.contains(&left("lib")) && !report.contains("stale proofs"),
+        "{report}"
+    );
+    std::fs::write(copy.join("src/lib.rs"), &source).unwrap();
+
+    let gone = |unit: &str, what: &str| {
+        format!(
+            "fx ({unit}): `fx` does not enable Flux any more (`[package.metadata.flux] enabled = \
+             true`), {what}\n"
+        )
+    };
+    let (code, report, stderr) = run(&["prove", "--check"]);
+    assert_eq!(
+        (code, report),
+        (
+            Some(1),
+            format!(
+                "{}{}prove --check failed: 2 proofs files are left from a package that does not \
+                 enable Flux; run `cargo warrant prove`, which removes them, or delete them, and \
+                 commit that\n",
+                gone("bin", "so `warrant/fx.bin.proofs` should go"),
+                gone("lib", "so `warrant/fx.lib.proofs` should go"),
+            )
+        ),
+        "{stderr}"
+    );
+    assert!(lib.exists() && bin.exists());
+
+    // A filter keeps the other unit's file, and a filter that names nothing
+    // left has nothing to prove.
+    let next = "next: `cargo warrant check` checks the workspace without these proofs, taking \
+                the `by(flux)` marks they made out of the claims snapshots; commit both\n";
+    let (code, report, stderr) = run(&["prove", "-p", "fx", "--bin", "fx"]);
+    assert_eq!(
+        (code, report),
+        (
+            Some(0),
+            format!(
+                "{}{next}",
+                gone("bin", "so removed `warrant/fx.bin.proofs`")
+            )
+        ),
+        "{stderr}"
+    );
+    assert!(!bin.exists());
+    assert_eq!(std::fs::read_to_string(&lib).unwrap(), lib_text);
+    let (code, report, stderr) = run(&["prove", "--bin", "fx"]);
+    assert_eq!((code, report.as_str()), (Some(2), ""), "{stderr}");
+    assert!(
+        stderr.contains("no selected member enables Flux"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&lib).unwrap(), lib_text);
+    let (code, report, stderr) = run(&["prove"]);
+    assert_eq!(
+        (code, report),
+        (
+            Some(0),
+            format!(
+                "{}{next}",
+                gone("lib", "so removed `warrant/fx.lib.proofs`")
+            )
+        ),
+        "{stderr}"
+    );
+    assert!(!lib.exists());
+    // With the proofs gone, the lint charges what they discharged.
+    let (code, report, stderr) = run(&["check"]);
+    assert_eq!(code, Some(1), "{report}{stderr}");
+    assert!(
+        stderr.contains("error: `mul24` is declared `pure` but may overflow `i64` in `*`"),
+        "{stderr}"
+    );
+    assert!(!report.contains("proofs"), "{report}");
+
+    // Beside a member that enables Flux, with one whose library is left: a
+    // run for the other member alone, or in which Flux could not check a
+    // unit, removes no file of a unit it did not judge.
+    let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prove-fx-beside");
+    copy_fixture(&copy);
+    edit(&copy.join("Cargo.toml"), |text| {
+        text.replace(
+            "[workspace]\n",
+            "[workspace]\nmembers = [\"plain\"]\ndefault-members = [\".\", \"plain\"]\n",
+        )
+    });
+    std::fs::create_dir_all(copy.join("plain/src")).unwrap();
+    std::fs::write(
+        copy.join("plain/Cargo.toml"),
+        "[package]\nname = \"plain\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n",
+    )
+    .unwrap();
+    std::fs::write(copy.join("plain/src/lib.rs"), "pub fn one() -> u32 { 1 }\n").unwrap();
+    edit(&copy.join("Cargo.lock"), |text| {
+        text.replacen(
+            "[[package]]\nname = \"fx\"\n",
+            "[[package]]\nname = \"plain\"\nversion = \"0.0.0\"\n\n[[package]]\nname = \"fx\"\n",
+            1,
+        )
+    });
+    let plain = copy.join("warrant/plain.lib.proofs");
+    std::fs::write(&plain, lib_text.replace("`fx` (lib)", "`plain` (lib)")).unwrap();
+    let recording = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prove-fx-beside-flux");
+    if recording.exists() {
+        std::fs::remove_dir_all(&recording).unwrap();
+    }
+    copy_dir(&recorded(), &recording);
+    for width in ["32", "64"] {
+        std::fs::remove_dir_all(recording.join(width).join("fx.bin")).unwrap();
+        std::fs::remove_file(recording.join(width).join("left-out.txt")).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let mut command = warrant_command(&copy, args);
+        command.env("WARRANT_PROVE_REPLAY", &recording);
+        let output = command.output().expect("failed to run cargo-warrant");
+        (output.status.code(), stdout(&output))
+    };
+    let (code, report) = run(&["prove", "-p", "fx"]);
+    assert_eq!(code, Some(2), "{report}");
+    assert!(!report.contains("plain"), "{report}");
+    assert!(plain.exists());
+    let (code, report) = run(&["prove"]);
+    assert_eq!(code, Some(2), "{report}");
+    assert!(
+        report.contains(
+            "plain (lib): `plain` does not enable Flux any more (`[package.metadata.flux] enabled \
+             = true`), so removed `warrant/plain.lib.proofs`\n"
+        ) && report.ends_with("prove failed: 1 unit not checked\n"),
+        "{report}"
+    );
+    assert!(!plain.exists());
+    assert_eq!(
+        std::fs::read_to_string(copy.join("warrant/fx.bin.proofs")).unwrap(),
+        bin_text
+    );
+    assert_eq!(
+        std::fs::read_to_string(copy.join("warrant/fx.lib.proofs")).unwrap(),
+        lib_text
+    );
+}
+
 /// `prove --check` with the real Flux: the fixture's proofs file is what
 /// it proves. Needs `cargo-flux` on `PATH`, built from the commit
 /// `fixtures/fx/dylint.toml` pins.

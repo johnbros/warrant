@@ -1335,6 +1335,12 @@ fn check_proofs_on_a_copy_of_the_shop() {
     edit(&shop.join("store/src/lib.rs"), |text| {
         text.replace("pub mod pricing;\n", "pub mod pricing;\npub mod proved;\n")
     });
+    // Flux checks both packages, as the proofs files say (#125).
+    for package in ["store", "app"] {
+        edit(&shop.join(package).join("Cargo.toml"), |text| {
+            format!("{text}\n[package.metadata.flux]\nenabled = true\n")
+        });
+    }
     std::fs::write(shop.join("app/src/halving.rs"), HALVING).unwrap();
     edit(&shop.join("app/src/main.rs"), |text| {
         text.replace("mod history;\n", "mod halving;\nmod history;\n")
@@ -1454,9 +1460,6 @@ fn check_proofs_on_a_copy_of_the_shop() {
         ),
     )
     .unwrap();
-    edit(&shop.join("store/Cargo.toml"), |text| {
-        format!("{text}\n[package.metadata.flux]\nenabled = true\n")
-    });
     std::fs::write(shop.join("app/src/halving.rs"), HALVING).unwrap();
     let output = warrant(&shop, &["check"], &[]);
     let stderr = String::from_utf8_lossy(&output.stderr);

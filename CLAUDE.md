@@ -229,7 +229,9 @@ Don't start later milestones without being asked.
   must make it stale; `what_flux_does_not_check` reads the lint's `gap`
   and `rests` records for a temporary workspace (#118);
   `a_unit_not_checked` replays the recording without the bin's further run
-  (exit 2, and 1 with `--lib`). Its `prove_with_flux` is `#[ignore]`d and
+  (exit 2, and 1 with `--lib`); `a_package_not_enabled_any_more` takes
+  Flux's metadata away, and `prove` must remove the proofs files of the
+  units it is asked for alone (#125). Its `prove_with_flux` is `#[ignore]`d and
   runs the real Flux. When the fixture or the Flux pin changes, rerun `cargo warrant
   prove` in a copy with Flux at the pin and `WARRANT_PROVE_RECORD` set to
   `cargo-warrant/tests/flux`, and review and commit the recording and the

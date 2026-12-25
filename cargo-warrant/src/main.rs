@@ -199,6 +199,9 @@ still checks the units they depend on). When cargo stops at a unit's Flux
 errors before a unit that depends on it, `prove` runs Flux again for it,
 with that unit's functions that have no proofs entry left out, so that a
 call to one fails the caller; a unit it still can't reach is not checked.
+The proofs file of a unit whose package does not enable Flux any more is
+removed when the unit is one of those selected; `check` and `prove --check`
+report it.
 
 `check`, `facts` and `diff --consumers` read facts the lint writes, so they
 note on stderr when the workspace has Dylint build warrant-lint from a git
@@ -942,6 +945,27 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
                 } else {
                     prove::committed(&root, &collected.units, dir, &proofs, &expected)?
                 };
+                // Those left by a package that no longer enables Flux
+                // (#125), of the targets checked, are reported as that.
+                let left: Vec<(String, String)> = if proofs.is_empty() {
+                    Vec::new()
+                } else {
+                    prove::not_enabled(&root, &proofs)?
+                        .into_iter()
+                        .filter(|(name, _)| {
+                            !unchecked
+                                .iter()
+                                .any(|unit| *name == format!("{unit}.{PROOFS_EXTENSION}"))
+                        })
+                        .collect()
+                };
+                found.extend(left.iter().map(|(name, package)| {
+                    warrant_core::check::proofs_not_enabled(&format!("{dir}/{name}"), package)
+                }));
+                let proofs: Vec<(String, String)> = proofs
+                    .into_iter()
+                    .filter(|(name, _)| !left.iter().any(|(left, _)| left == name))
+                    .collect();
                 found.extend(warrant_core::check::stale_proofs(
                     &collected.units,
                     dir,

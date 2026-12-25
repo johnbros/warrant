@@ -4,6 +4,11 @@
 //! unit's proofs file, `<snapshot dir>/<crate>.<lib|bin>.proofs`, or with
 //! `--check` compares them with the committed ones.
 //!
+//! A proofs file left by a unit whose package does not enable Flux any more
+//! is removed when the unit is among those asked for ([`Left`], #125), with
+//! no need of Flux when that is all there is to do. No other file is: one of
+//! a unit Flux could not check is left as it is.
+//!
 //! In order:
 //!
 //! 1. `dylint.toml` must pin the Flux commit, `[warrant_lint] verifier = {
@@ -132,6 +137,47 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
     let widths = proof_widths(&dylint_toml)?;
     let replay = std::env::var_os(REPLAY).map(PathBuf::from);
 
+    // The units to prove: those `--lib` and `--bin` choose (all, if
+    // neither is given) of the selected members that enable Flux.
+    let workspace = Workspace::read(root)?;
+    for name in &command.packages {
+        if !workspace
+            .members
+            .values()
+            .any(|member| member.name == *name)
+        {
+            return Err(format!("`-p {name}` names no member of the workspace"));
+        }
+    }
+    let selected: Vec<&collect::Member> = workspace
+        .members
+        .values()
+        .filter(|member| command.packages.is_empty() || command.packages.contains(&member.name))
+        .collect();
+    let proved: Vec<&collect::Member> = selected.iter().copied().filter(|m| m.flux).collect();
+    let units: BTreeSet<Unit> = proved
+        .iter()
+        .flat_map(|member| member.targets.iter().cloned())
+        .collect();
+    // The proofs files of the other selected members' chosen units, left
+    // from when they enabled Flux (#125).
+    let flux_units = flux_units(&workspace);
+    let left = left_files(root, &dir, &selected, &flux_units, command);
+    if proved.is_empty() && left.is_empty() {
+        return Err(
+            "no selected member enables Flux (`[package.metadata.flux] enabled = true` in its \
+             `Cargo.toml`), so there is nothing to prove"
+                .to_owned(),
+        );
+    }
+    let packages: Vec<String> = proved.iter().map(|member| member.name.clone()).collect();
+    let left_units: BTreeSet<&Unit> = left.iter().map(|left| &left.unit).collect();
+    let chosen = choose(&units, &left_units, command.lib, &command.bins)?;
+    if chosen.is_empty() {
+        // Nothing for Flux to check, so it need not be installed.
+        return left_alone(&left, command.check);
+    }
+
     // 1. The Flux installed is the one pinned.
     let version_text = match &replay {
         Some(dir) => read(&dir.join("version.txt"))?,
@@ -156,41 +202,10 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
         ));
     }
 
-    // The units to prove: those `--lib` and `--bin` choose (all, if
-    // neither is given) of the selected members that enable Flux.
-    let workspace = Workspace::read(root)?;
-    for name in &command.packages {
-        if !workspace
-            .members
-            .values()
-            .any(|member| member.name == *name)
-        {
-            return Err(format!("`-p {name}` names no member of the workspace"));
-        }
-    }
-    let selected: Vec<&collect::Member> = workspace
-        .members
-        .values()
-        .filter(|member| command.packages.is_empty() || command.packages.contains(&member.name))
-        .collect();
-    let proved: Vec<&collect::Member> = selected.iter().copied().filter(|m| m.flux).collect();
-    if proved.is_empty() {
-        return Err(
-            "no selected member enables Flux (`[package.metadata.flux] enabled = true` in its \
-             `Cargo.toml`), so there is nothing to prove"
-                .to_owned(),
-        );
-    }
-    let packages: Vec<String> = proved.iter().map(|member| member.name.clone()).collect();
-    let units: BTreeSet<Unit> = proved
-        .iter()
-        .flat_map(|member| member.targets.iter().cloned())
-        .collect();
-    let chosen = choose(&units, command.lib, &command.bins)?;
     let dependencies = unit_dependencies(&workspace);
     let mut notes: Vec<String> = selected
         .iter()
-        .filter(|member| !member.flux)
+        .filter(|member| !member.flux && !left.iter().any(|left| left.package == member.name))
         .map(|member| {
             format!(
                 "`{}` does not enable Flux (`[package.metadata.flux] enabled = true`), so it has \
@@ -252,7 +267,6 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
     // What a proof in one unit finds of the functions of the others it
     // rests on (#118): which units Flux checks at all, and what a proofs
     // file this run does not write must say to be honoured.
-    let flux_units = flux_units(&workspace);
     let honoured = expected(&dylint_toml)?;
 
     // 3. Flux, once per pointer width, and again while a unit chosen waits
@@ -447,6 +461,7 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
             ));
         }
     }
+    report.push_str(&settle(&left, command.check)?);
     if let Some(record) = std::env::var_os(RECORD) {
         let record = PathBuf::from(record);
         write_recording(&record, &version_text, &runs, root, &recorded)?;
@@ -472,6 +487,7 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
                 if differing.len() == 1 { "it" } else { "them" }
             ));
         }
+        why.extend(left_differs(&left));
         if !problems.is_empty() {
             why.push(format!("{not_checked} not checked"));
         }
@@ -483,7 +499,7 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
         if !problems.is_empty() {
             2
         } else {
-            u8::from(!differing.is_empty())
+            u8::from(!differing.is_empty() || !left.is_empty())
         }
     } else {
         if changed {
@@ -491,6 +507,8 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
                 "next: `cargo warrant check` checks the workspace with these proofs, writing the \
                  `by(flux)` marks they make into the claims snapshots; commit both\n",
             );
+        } else if !left.is_empty() {
+            report.push_str(NEXT_WITHOUT);
         }
         if !problems.is_empty() {
             report.push_str(&format!("prove failed: {not_checked} not checked\n"));
@@ -509,6 +527,139 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
         report,
         code: ExitCode::from(code),
     })
+}
+
+/// A proofs file of a unit whose package does not enable Flux: left from
+/// when it did (#125). Nothing proves its entries again, so `prove` removes
+/// it once the unit is among those it is asked for.
+struct Left {
+    unit: Unit,
+    /// The unit's package.
+    package: String,
+    /// The file, from the workspace root, and where it is.
+    file: String,
+    path: PathBuf,
+}
+
+/// The files left ([`Left`]) for the units `--lib` and `--bin` choose of
+/// the `selected` members. Not for a unit of `flux_units`: another package
+/// may build a binary of the same name, and the file is that one's.
+fn left_files(
+    root: &Path,
+    dir: &str,
+    selected: &[&collect::Member],
+    flux_units: &BTreeSet<Unit>,
+    command: &Prove,
+) -> Vec<Left> {
+    let every = !command.lib && command.bins.is_empty();
+    let mut left: Vec<Left> = selected
+        .iter()
+        .filter(|member| !member.flux)
+        .flat_map(|member| member.targets.iter().map(|unit| (&member.name, unit)))
+        .filter(|(_, unit)| {
+            let named = match unit.1.as_str() {
+                "lib" => command.lib,
+                _ => command
+                    .bins
+                    .iter()
+                    .any(|bin| bin.replace('-', "_") == unit.0),
+            };
+            (every || named) && !flux_units.contains(*unit)
+        })
+        .map(|(package, unit)| {
+            let file = format!("{dir}/{}", proofs_file_name(&unit.0, &unit.1));
+            Left {
+                unit: unit.clone(),
+                package: package.clone(),
+                path: root.join(&file),
+                file,
+            }
+        })
+        .filter(|left| left.path.is_file())
+        .collect();
+    left.sort_by(|a, b| a.file.cmp(&b.file));
+    left.dedup_by(|a, b| a.file == b.file);
+    left
+}
+
+/// Removes the files left, or, with `--check`, says that `prove` would: a
+/// line for each.
+fn settle(left: &[Left], check: bool) -> Result<String, String> {
+    let mut text = String::new();
+    for Left {
+        unit,
+        package,
+        file,
+        path,
+    } in left
+    {
+        let what = if check {
+            format!("so `{file}` should go")
+        } else {
+            std::fs::remove_file(path)
+                .map_err(|error| format!("could not remove `{file}`: {error}"))?;
+            format!("so removed `{file}`")
+        };
+        text.push_str(&format!(
+            "{}: `{package}` does not enable Flux any more (`[package.metadata.flux] enabled = \
+             true`), {what}\n",
+            heading(unit)
+        ));
+    }
+    Ok(text)
+}
+
+/// Why `prove --check` fails for the files left, if there are any.
+fn left_differs(left: &[Left]) -> Option<String> {
+    let (files, them) = match left.len() {
+        0 => return None,
+        1 => ("1 proofs file is".to_owned(), "it"),
+        count => (format!("{count} proofs files are"), "them"),
+    };
+    Some(format!(
+        "{files} left from a package that does not enable Flux; run `cargo warrant prove`, which \
+         removes {them}, or delete {them}, and commit that"
+    ))
+}
+
+/// What to do after files left were removed and none written.
+const NEXT_WITHOUT: &str = "next: `cargo warrant check` checks the workspace without these \
+    proofs, taking the `by(flux)` marks they made out of the claims snapshots; commit both\n";
+
+/// What `prove` ends with when the files left are all there is to do.
+fn left_alone(left: &[Left], check: bool) -> Result<Outcome, String> {
+    let mut report = settle(left, check)?;
+    if let (true, Some(why)) = (check, left_differs(left)) {
+        report.push_str(&format!("prove --check failed: {why}\n"));
+    } else {
+        report.push_str(NEXT_WITHOUT);
+    }
+    Ok(Outcome {
+        report,
+        code: ExitCode::from(u8::from(check)),
+    })
+}
+
+/// The proofs files among `files`, `(name, text)` in the snapshot
+/// directory, of the workspace's units whose package does not enable Flux
+/// (#125): each name, with the package's.
+pub fn not_enabled(
+    root: &Path,
+    files: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    let workspace = Workspace::read(root)?;
+    let flux_units = flux_units(&workspace);
+    let packages: BTreeMap<String, &String> = workspace
+        .members
+        .values()
+        .flat_map(|member| member.targets.iter().map(|unit| (&member.name, unit)))
+        .filter(|(_, unit)| !flux_units.contains(*unit))
+        .map(|(package, unit)| (proofs_file_name(&unit.0, &unit.1), package))
+        .collect();
+    Ok(files
+        .iter()
+        .filter_map(|(name, _)| Some((name.clone(), (*packages.get(name)?).clone())))
+        .collect())
 }
 
 /// The units of the members that enable Flux.
@@ -661,21 +812,30 @@ fn and_list(items: &[String]) -> String {
 }
 
 /// The units `--lib` and `--bin` choose of `units`: all of them when
-/// neither is given.
-fn choose(units: &BTreeSet<Unit>, lib: bool, bins: &[String]) -> Result<BTreeSet<Unit>, String> {
+/// neither is given. One of `left`, whose package does not enable Flux and
+/// whose proofs file goes (#125), may be named, and is not proved.
+fn choose(
+    units: &BTreeSet<Unit>,
+    left: &BTreeSet<&Unit>,
+    lib: bool,
+    bins: &[String],
+) -> Result<BTreeSet<Unit>, String> {
     if !lib && bins.is_empty() {
         return Ok(units.clone());
     }
     let mut chosen = BTreeSet::new();
     if lib {
         let libs: Vec<&Unit> = units.iter().filter(|unit| unit.1 == "lib").collect();
-        if libs.is_empty() {
+        if libs.is_empty() && !left.iter().any(|unit| unit.1 == "lib") {
             return Err("`--lib`: no selected member that enables Flux has a library".to_owned());
         }
         chosen.extend(libs.into_iter().cloned());
     }
     for bin in bins {
         let unit = (bin.replace('-', "_"), "bin".to_owned());
+        if left.contains(&unit) {
+            continue;
+        }
         if !units.contains(&unit) {
             return Err(format!(
                 "`--bin {bin}` names no binary of a selected member that enables Flux"
@@ -1732,9 +1892,10 @@ fx (lib): 11 verified (2 under their `requires`), 1 trusted, 5 failed, 10 not re
         );
 
         let units: BTreeSet<Unit> = dependencies.keys().cloned().collect();
-        assert_eq!(choose(&units, false, &[]), Ok(units.clone()));
+        let none = BTreeSet::new();
+        assert_eq!(choose(&units, &none, false, &[]), Ok(units.clone()));
         assert_eq!(
-            choose(&units, true, &strings(&["app-cli"])),
+            choose(&units, &none, true, &strings(&["app-cli"])),
             Ok(BTreeSet::from([
                 unit("app", "lib"),
                 unit("app_cli", "bin"),
@@ -1743,13 +1904,25 @@ fx (lib): 11 verified (2 under their `requires`), 1 trusted, 5 failed, 10 not re
             ]))
         );
         assert_eq!(
-            choose(&units, false, &strings(&["kern"])),
+            choose(&units, &none, false, &strings(&["kern"])),
             Err("`--bin kern` names no binary of a selected member that enables Flux".to_owned())
         );
         let binaries: BTreeSet<Unit> = BTreeSet::from([unit("app", "bin")]);
         assert_eq!(
-            choose(&binaries, true, &[]),
+            choose(&binaries, &none, true, &[]),
             Err("`--lib`: no selected member that enables Flux has a library".to_owned())
+        );
+        // A unit whose proofs file is left behind may be named, and is not
+        // proved (#125).
+        let old = [unit("old", "lib"), unit("old_cli", "bin")];
+        assert_eq!(
+            choose(
+                &binaries,
+                &old.iter().collect(),
+                true,
+                &strings(&["old-cli", "app"])
+            ),
+            Ok(binaries.clone())
         );
 
         assert_eq!(
