@@ -59,8 +59,12 @@
 //! check, prints and exits: 0 when nothing is voided (or found), 1 when
 //! something is, 2 when the diff or check could not be made.
 
+// They panic on a closed stream: `finish` and `say!` don't (#121, #127).
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 mod collect;
 mod prove;
+mod say;
 mod since;
 mod version;
 
@@ -68,6 +72,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use say::say;
 use warrant_core::check::Diagnostic;
 use warrant_core::consumers::Graph;
 use warrant_core::diff::{Builtin, Class, Settings};
@@ -270,7 +275,7 @@ fn main() -> ExitCode {
         Ok(Some(command)) => command,
         Ok(None) => return finish(USAGE, ExitCode::SUCCESS),
         Err(error) => {
-            eprintln!("error: {error}\n\n{USAGE}");
+            say!("error: {error}\n\n{USAGE}");
             return ExitCode::from(2);
         }
     };
@@ -298,7 +303,7 @@ fn main() -> ExitCode {
     match result {
         Ok((text, code)) => finish(&text, code),
         Err(error) => {
-            eprintln!("error: {error}");
+            say!("error: {error}");
             ExitCode::from(2)
         }
     }
@@ -309,6 +314,7 @@ fn main() -> ExitCode {
 /// #121), which ends the output quietly. Every subcommand prints through
 /// here, once it has finished: `print!` panics on a closed stdout. Text
 /// that can't be written for another reason (a full disk) is an error.
+/// What goes to stderr goes through [`say`].
 fn finish(text: &str, code: ExitCode) -> ExitCode {
     let mut stdout = std::io::stdout().lock();
     match stdout
@@ -316,7 +322,7 @@ fn finish(text: &str, code: ExitCode) -> ExitCode {
         .and_then(|()| stdout.flush())
     {
         Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
-            eprintln!("error: could not write to stdout: {error}");
+            say!("error: could not write to stdout: {error}");
             ExitCode::from(2)
         }
         _ => code,
@@ -900,7 +906,7 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
                 }
                 Evidence::Failed(errors) => {
                     for error in &errors {
-                        eprint!("{error}");
+                        say::stderr(error.as_bytes());
                     }
                     found.push(Diagnostic {
                         message: TEST_PASS_FAILED.to_owned(),
@@ -981,7 +987,7 @@ fn check(dylint: &[String], since: Option<&str>) -> Result<(Vec<String>, Vec<Dia
                 ));
             }
         }
-        None => eprintln!(
+        None => say!(
             "warning: `dylint.toml` sets no `[warrant_lint] snapshot` directory, so there is no \
              claims snapshot to check"
         ),
@@ -1143,7 +1149,7 @@ fn wire(keep: &[String], base: Option<&str>, dylint: &[String]) -> Result<(Strin
         Evidence::NotCompared(note) => return Err(note),
         Evidence::Failed(errors) => {
             for error in &errors {
-                eprint!("{error}");
+                say::stderr(error.as_bytes());
             }
             return Err(format!(
                 "{TEST_PASS_FAILED}; the wire files are written from a run that passes: fix \

@@ -94,6 +94,19 @@ fn only_deterministic(a: usize, b: usize) -> usize {
     a % b
 }
 
+// A shift by a value, on `usize`: the mask the help offers is right at every
+// pointer width, in the amount's type (#127). In a `const fn` it needs no
+// other form.
+#[warrant(pure, deterministic)]
+fn shifts(x: usize, n: u32, k: usize) -> usize {
+    x << n ^ x >> k
+}
+
+#[warrant(pure, deterministic)]
+const fn shifts_const(x: u128, n: u8) -> u128 {
+    x >> n
+}
+
 fn main() {
     let _ = table(Kind::A);
     let _ = table(Kind::B);
@@ -106,4 +119,6 @@ fn main() {
     let _ = through_helpers(&[1, 2, 3]);
     let _ = closure(&[4], 2);
     let _ = only_deterministic(4, 3);
+    let _ = shifts(1, 2, 3);
+    let _ = shifts_const(1, 2);
 }

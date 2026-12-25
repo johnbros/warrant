@@ -1450,6 +1450,7 @@ mod tests {
     fn shift(bits: u64, code: &str) -> GapKind {
         GapKind::Shift {
             bits,
+            mask: (bits - 1).to_string(),
             code: code.to_owned(),
         }
     }

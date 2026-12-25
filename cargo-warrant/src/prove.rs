@@ -46,7 +46,6 @@
 mod flux;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
@@ -61,6 +60,7 @@ use warrant_core::prove::{
 use warrant_core::widths::width_phrase;
 
 use crate::collect::{self, Workspace};
+use crate::say;
 
 /// The flags for the dumps the reading needs: the functions checked, the
 /// call graph, the signatures, and the note naming each error's item.
@@ -224,6 +224,8 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
              reports what remains once they are written",
             plural(collected.errors, "error")
         ));
+    }
+    if !collected.succeeded {
         // Its denied findings in a unit stop cargo before the units that
         // depend on it, which then have no facts: run it again with its
         // findings capped at warnings, for theirs (#110).
@@ -234,7 +236,7 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
                 .any(|facts| facts.crate_name == unit.0 && facts.kind == unit.1)
         };
         if chosen.iter().any(|unit| !reached(&collected, unit)) {
-            collected = collect::collect_capped(root, &dylint)?;
+            collected = collect::collect_capped(root, &dylint, collected)?;
         }
     }
     let lint_units: BTreeMap<Unit, LintUnit> = collected
@@ -283,7 +285,7 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
     let mut runs: Vec<WidthRun> = Vec::new();
     match &replay {
         Some(dir) => {
-            eprintln!(
+            say!(
                 "warrant: replaying Flux's output recorded in `{}`",
                 dir.display()
             );
@@ -411,7 +413,7 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
             Err(error) => {
                 if error.is_unfinished() && !printed_stderr {
                     for run in &runs {
-                        let _ = std::io::stderr().write_all(&run.stderr);
+                        say::stderr(&run.stderr);
                     }
                     printed_stderr = true;
                 }
@@ -465,7 +467,7 @@ pub fn prove(root: &Path, command: &Prove) -> Result<Outcome, String> {
     if let Some(record) = std::env::var_os(RECORD) {
         let record = PathBuf::from(record);
         write_recording(&record, &version_text, &runs, root, &recorded)?;
-        eprintln!("warrant: recorded Flux's output in `{}`", record.display());
+        say!("warrant: recorded Flux's output in `{}`", record.display());
     }
     for note in &notes {
         report.push_str(&format!("note: {note}\n"));
@@ -1330,7 +1332,7 @@ fn clean(root: &Path, packages: &[String]) -> Result<(), String> {
         .output()
         .map_err(|error| format!("could not run `cargo flux clean`: {error}"))?;
     if !clean.status.success() {
-        let _ = std::io::stderr().write_all(&clean.stderr);
+        say::stderr(&clean.stderr);
         return Err("`cargo flux clean` failed; see above".to_owned());
     }
     Ok(())
@@ -1351,7 +1353,7 @@ fn run_flux(
 ) -> Result<(String, Vec<u8>), String> {
     let wrapper = std::env::current_exe()
         .map_err(|error| format!("could not find this binary, to wrap rustc with: {error}"))?;
-    eprintln!(
+    say!(
         "warrant: running Flux on {} for {pointer_width}-bit targets{}",
         packages.join(", "),
         if include.is_some() {
@@ -1382,7 +1384,7 @@ fn run_flux(
     let messages = String::from_utf8(output.stdout)
         .map_err(|_| "`cargo flux check` printed non-UTF-8".to_owned())?;
     if messages.trim().is_empty() {
-        let _ = std::io::stderr().write_all(&output.stderr);
+        say::stderr(&output.stderr);
         return Err("`cargo flux check` printed no messages; see above".to_owned());
     }
     Ok((messages, output.stderr))
@@ -1397,7 +1399,7 @@ fn run_flux(
 /// is.
 pub fn wrap(log: &Path, args: &[String]) -> ExitCode {
     let Some((rustc, args)) = args.split_first() else {
-        eprintln!("warrant: run as a rustc wrapper with no rustc to run");
+        say!("warrant: run as a rustc wrapper with no rustc to run");
         return ExitCode::from(2);
     };
     let mut args = args.to_vec();
@@ -1417,7 +1419,7 @@ pub fn wrap(log: &Path, args: &[String]) -> ExitCode {
         let dir = log.join(format!("{crate_name}.{kind}"));
         let _ = std::fs::remove_dir_all(&dir);
         if let Err(error) = std::fs::create_dir_all(&dir) {
-            eprintln!("warrant: could not create `{}`: {error}", dir.display());
+            say!("warrant: could not create `{}`: {error}", dir.display());
             return ExitCode::from(2);
         }
         args.push(format!("-Flog-dir={}", dir.display()));
@@ -1429,7 +1431,7 @@ pub fn wrap(log: &Path, args: &[String]) -> ExitCode {
             let text = match std::fs::read_to_string(&include) {
                 Ok(text) => text,
                 Err(error) => {
-                    eprintln!(
+                    say!(
                         "warrant: could not read `{}`: {error}",
                         PathBuf::from(include).display()
                     );
@@ -1449,7 +1451,7 @@ pub fn wrap(log: &Path, args: &[String]) -> ExitCode {
     match Command::new(rustc).args(&args).status() {
         Ok(status) => ExitCode::from(status.code().map_or(101, |code| code as u8)),
         Err(error) => {
-            eprintln!("warrant: could not run `{rustc}`: {error}");
+            say!("warrant: could not run `{rustc}`: {error}");
             ExitCode::from(2)
         }
     }

@@ -60,7 +60,7 @@ use rustc_middle::ty::{self, GenericArgsRef, Ty, TyCtxt, Upcast};
 use rustc_span::Span;
 use warrant_core::facts::{GapKind, RestKind};
 
-use crate::asserts::{Shifts, with_mir};
+use crate::asserts::{Shifts, Unbounded, with_mir};
 use crate::paths;
 
 /// What one function's body holds.
@@ -81,9 +81,9 @@ impl Found {
 }
 
 /// Reads the body of `def`, a function, and of the closures in it.
-/// `narrowest` is the narrowest pointer width the project builds for, and
-/// `ours` whether an item is the workspace's.
-pub fn of(tcx: TyCtxt<'_>, def: LocalDefId, narrowest: u64, ours: &dyn Fn(DefId) -> bool) -> Found {
+/// `widths` are the pointer widths the project builds for, narrowest first,
+/// and `ours` whether an item is the workspace's.
+pub fn of(tcx: TyCtxt<'_>, def: LocalDefId, widths: &[u64], ours: &dyn Fn(DefId) -> bool) -> Found {
     let mut found = Found::default();
     if tcx.hir_maybe_body_owned_by(def).is_none() {
         return found;
@@ -97,7 +97,7 @@ pub fn of(tcx: TyCtxt<'_>, def: LocalDefId, narrowest: u64, ours: &dyn Fn(DefId)
                 ours,
                 found: &mut found,
             }
-            .read(&Shifts::new(tcx, body, mir, narrowest));
+            .read(&Shifts::new(tcx, body, mir, widths));
         });
         if read.is_none() && tcx.def_kind(body).is_fn_like() {
             found.gaps.push((tcx.def_span(body), GapKind::Unread));
@@ -129,10 +129,11 @@ impl<'tcx> Reader<'_, 'tcx> {
                 match &assign.1 {
                     Rvalue::BinaryOp(BinOp::Shl | BinOp::Shr, operands) => {
                         let (value, amount) = &**operands;
-                        if let Some(bits) = shifts.unbounded(value, amount) {
+                        if let Some(Unbounded { bits, mask }) = shifts.unbounded(value, amount) {
                             let span = statement.source_info.span;
                             let code = self.code(span);
-                            self.found.gaps.push((span, GapKind::Shift { bits, code }));
+                            let shift = GapKind::Shift { bits, mask, code };
+                            self.found.gaps.push((span, shift));
                         }
                     }
                     Rvalue::Cast(

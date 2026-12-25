@@ -116,6 +116,12 @@ fn prove_from_recorded_flux_output() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    // The lint's errors before the proofs are only counted, so cargo's word
+    // that `fx` failed for them is not printed either (#127): it opened the
+    // output, with nothing wrong.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("error"), "{stderr}");
+    assert!(stderr.contains("Checking fx v0.0.0"), "{stderr}");
     assert_eq!(std::fs::read_to_string(&proofs).unwrap(), committed);
     assert_eq!(std::fs::read_to_string(&bin_proofs).unwrap(), bin_committed);
 
@@ -249,13 +255,16 @@ fn prove_from_recorded_flux_output() {
     // The file is left as it was.
     assert_eq!(std::fs::read_to_string(&proofs).unwrap(), committed);
 
-    // With a stdout nobody reads, the exit status is the same (#121).
+    // With a stdout nobody reads, the exit status is the same (#121), and
+    // with a stderr nobody reads too (#127).
     for args in [&["prove", "--check"][..], &["prove"]] {
-        assert_eq!(
-            status_with_stdout_closed(warrant_command(&copy, args)),
-            Some(1),
-            "{args:?}"
-        );
+        for stderr in [false, true] {
+            assert_eq!(
+                status_with_closed(warrant_command(&copy, args), stderr),
+                Some(1),
+                "{args:?}, stderr closed: {stderr}"
+            );
+        }
     }
 }
 
@@ -318,6 +327,31 @@ fn a_unit_not_checked() {
             ),
         "{report}"
     );
+}
+
+/// An error of rustc's own is not one the proofs will settle: `prove`
+/// prints it with cargo's word that the crate failed, beside the count of
+/// the lint's (#127).
+#[test]
+fn a_crate_that_does_not_compile() {
+    let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prove-fx-broken");
+    copy_fixture(&copy);
+    edit(&copy.join("src/main.rs"), |text| {
+        format!("{text}\nfn broken() -> u32 {{\n    \"x\"\n}}\n")
+    });
+    std::fs::remove_file(copy.join("warrant/fx.lib.proofs")).unwrap();
+    // With the lint's findings on the library denied, cargo stops before
+    // the binary, and the run that caps them reaches it.
+    let output = warrant(&copy, &["prove"]);
+    let (report, stderr) = (stdout(&output), String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(2), "{report}{stderr}");
+    for text in [
+        "error[E0308]: mismatched types",
+        "error: could not compile `fx` (bin \"fx\") due to 1 previous error",
+    ] {
+        assert_eq!(stderr.matches(text).count(), 1, "{text}:\n{stderr}");
+    }
+    assert!(!stderr.contains("could not compile `fx` (lib)"), "{stderr}");
 }
 
 /// A package that no longer enables Flux (#125): `check` and `prove
@@ -584,20 +618,28 @@ fn warrant_command(dir: &Path, args: &[&str]) -> Command {
     command
 }
 
-/// Runs `command` with a stdout nobody reads, as after `| head -1` (#121):
-/// its exit status, after checking it did not panic.
-fn status_with_stdout_closed(mut command: Command) -> Option<i32> {
-    let mut reader = Command::new("git")
-        .arg("--version")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .expect("failed to run `git`");
-    let pipe = reader.stdin.take().expect("stdin is piped");
-    reader.wait().unwrap();
+/// Runs `command` with a stdout nobody reads, as after `| head -1` (#121),
+/// and with `stderr`, a stderr nobody reads either, as after `2>&1 | head
+/// -1` (#127): its exit status, which is 101 if it panicked.
+fn status_with_closed(mut command: Command, stderr: bool) -> Option<i32> {
+    // The write end of a pipe whose reader has exited.
+    let closed_pipe = || {
+        let mut reader = Command::new("git")
+            .arg("--version")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("failed to run `git`");
+        let pipe = reader.stdin.take().expect("stdin is piped");
+        reader.wait().unwrap();
+        Stdio::from(pipe)
+    };
+    command.stdout(closed_pipe()).stderr(if stderr {
+        closed_pipe()
+    } else {
+        Stdio::piped()
+    });
     let output = command
-        .stdout(pipe)
-        .stderr(Stdio::piped())
         .spawn()
         .and_then(|child| child.wait_with_output())
         .expect("failed to run cargo-warrant");
@@ -689,6 +731,10 @@ pub mod bounded {
     pub fn assign(mut x: u64, n: u32) -> u64 { x >>= n & 63; x }
     pub fn closure(x: i64, n: u32) -> i64 { let f = |v: i64| v >> (n & 63); f(x) }
     pub const fn by(x: i64, n: u32) -> i64 { x >> (n & 63) }
+    pub fn bits(x: usize, n: u32) -> usize { x >> (n & (usize::BITS - 1)) }
+    pub fn bits_cast(x: isize, n: usize) -> isize { x << (n & (isize::BITS as usize - 1)) }
+    pub fn bits_remainder(x: usize, n: u32) -> usize { x >> (n % usize::BITS) }
+    pub fn bits_constant(x: usize) -> usize { let top = usize::BITS - 1; x >> top }
 }
 pub mod unbounded {
     pub fn right(x: i64, n: u32) -> i64 { x >> n }
@@ -705,6 +751,11 @@ pub mod unbounded {
     pub fn guarded(x: i64, n: u32) -> i64 { if n < 64 { x >> n } else { 0 } }
     pub const fn by(x: i64, n: u32) -> i64 { x >> n }
     pub const ONCE: i64 = by(8, 2);
+    pub fn bits(x: usize, n: u32) -> usize { x >> (n & usize::BITS) }
+    pub fn bits_of_another(x: u32, n: u32) -> u32 { x >> (n & (usize::BITS - 1)) }
+    pub fn bits_at_32(x: usize, n: u32) -> usize { x >> (n & (usize::BITS * usize::BITS / 32 - 1)) }
+    const MASK: u32 = usize::BITS - 1;
+    pub fn bits_const(x: usize, n: u32) -> usize { x >> (n & MASK) }
 }
 pub trait Turn {
     fn turn(&self, x: i64) -> i64;
@@ -740,22 +791,26 @@ pub fn rings(n: u32) { drop(kern::Bell(n)) }
 /// dump prints them.
 const GAPS: &str = "\
 kern (lib)
-  gap <Bell as std::ops::Drop>::drop: the shift `self.0 = 1 << self.0` (kern/src/lib.rs:42:43) panics if its amount is not in 0..=31, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 31` does
-  gap <By as Turn>::turn: the shift `x >> self.0` (kern/src/lib.rs:38:52) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
-  gap boxed: it may drop a `dyn Turn` (kern/src/lib.rs:49:33), whose destructor is none the workspace defines, and Flux does not check that it can't panic
-  gap pointer: `f(x)` (kern/src/lib.rs:48:52) calls through a function pointer, and Flux does not check that the function it calls can't panic
-  gap unbounded::by: the shift `x >> n` (kern/src/lib.rs:30:46) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
-  gap unbounded::by_macro: the shift `shift!(x, n)` (kern/src/lib.rs:28:46) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
-  gap unbounded::closure: the shift `v >> n` (kern/src/lib.rs:26:62) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
-  gap unbounded::const_generic: the shift `x >> N` (kern/src/lib.rs:25:57) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
-  gap unbounded::guarded: the shift `x >> n` (kern/src/lib.rs:29:57) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
-  gap unbounded::left_assign: the shift `x <<= n` (kern/src/lib.rs:19:53) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
-  gap unbounded::literal_usize: the shift `x >> 40` (kern/src/lib.rs:21:47) panics if its amount is not in 0..=31, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 31` does
-  gap unbounded::mask_too_wide: the shift `x >> (n & 63)` (kern/src/lib.rs:23:49) panics if its amount is not in 0..=7, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 7` does
-  gap unbounded::mask_usize: the shift `x >> (n & 63)` (kern/src/lib.rs:22:52) panics if its amount is not in 0..=31, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 31` does
-  gap unbounded::refs: the shift `*x >> *n` (kern/src/lib.rs:20:44) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
-  gap unbounded::remainder_signed: the shift `x >> (n % 64)` (kern/src/lib.rs:24:54) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
-  gap unbounded::right: the shift `x >> n` (kern/src/lib.rs:18:43) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
+  gap <Bell as std::ops::Drop>::drop: the shift `self.0 = 1 << self.0` (kern/src/lib.rs:51:43) panics if its amount is not in 0..=31, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 31` does
+  gap <By as Turn>::turn: the shift `x >> self.0` (kern/src/lib.rs:47:52) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
+  gap boxed: it may drop a `dyn Turn` (kern/src/lib.rs:58:33), whose destructor is none the workspace defines, and Flux does not check that it can't panic
+  gap pointer: `f(x)` (kern/src/lib.rs:57:52) calls through a function pointer, and Flux does not check that the function it calls can't panic
+  gap unbounded::bits: the shift `x >> (n & usize::BITS)` (kern/src/lib.rs:36:46) panics if its amount is not in 0..=31, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & (usize::BITS - 1)` does
+  gap unbounded::bits_at_32: the shift `x >> (n & (usize::BITS * usize::BITS / 32 - 1))` (kern/src/lib.rs:38:52) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & (usize::BITS - 1)` does
+  gap unbounded::bits_const: the shift `x >> (n & MASK)` (kern/src/lib.rs:40:52) panics if its amount is not in 0..=31, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & (usize::BITS - 1)` does
+  gap unbounded::bits_of_another: the shift `x >> (n & (usize::BITS - 1))` (kern/src/lib.rs:37:53) panics if its amount is not in 0..=31, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 31` does
+  gap unbounded::by: the shift `x >> n` (kern/src/lib.rs:34:46) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
+  gap unbounded::by_macro: the shift `shift!(x, n)` (kern/src/lib.rs:32:46) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
+  gap unbounded::closure: the shift `v >> n` (kern/src/lib.rs:30:62) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
+  gap unbounded::const_generic: the shift `x >> N` (kern/src/lib.rs:29:57) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
+  gap unbounded::guarded: the shift `x >> n` (kern/src/lib.rs:33:57) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
+  gap unbounded::left_assign: the shift `x <<= n` (kern/src/lib.rs:23:53) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
+  gap unbounded::literal_usize: the shift `x >> 40` (kern/src/lib.rs:25:47) panics if its amount is not in 0..=31, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & (usize::BITS as i32 - 1)` does
+  gap unbounded::mask_too_wide: the shift `x >> (n & 63)` (kern/src/lib.rs:27:49) panics if its amount is not in 0..=7, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 7` does
+  gap unbounded::mask_usize: the shift `x >> (n & 63)` (kern/src/lib.rs:26:52) panics if its amount is not in 0..=31, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & (usize::BITS - 1)` does
+  gap unbounded::refs: the shift `*x >> *n` (kern/src/lib.rs:24:44) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
+  gap unbounded::remainder_signed: the shift `x >> (n % 64)` (kern/src/lib.rs:28:54) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
+  gap unbounded::right: the shift `x >> n` (kern/src/lib.rs:22:43) panics if its amount is not in 0..=63, which Flux does not check and warrant-lint can't rule out; bound the amount in the shift itself, as `n & 63` does
   rests Turn::twice -> <By as Turn>::turn, calls
   rests clears -> <Bell as std::ops::Drop>::drop, drops
   rests holds -> <Bell as std::ops::Drop>::drop, drops

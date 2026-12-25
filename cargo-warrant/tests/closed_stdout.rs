@@ -1,5 +1,5 @@
 //! Runs `cargo warrant` with a stdout nobody reads, as after `| head -1`
-//! (#121): each command must end quietly, with the exit status it has when
+//! (#121), and with a stderr nobody reads (#127): each command must end quietly, with the exit status it has when
 //! its output is read, never a panic's 101. `check`, `wire`, `facts` and
 //! `prove`, which need warrant-lint, are run the same way in
 //! `warrant-lint/tests/wire.rs` and `prove.rs`. No network and no build:
@@ -91,7 +91,7 @@ fn voided() -> PathBuf {
 }
 
 #[test]
-fn exit_status_with_stdout_closed() {
+fn exit_status_with_a_stream_closed() {
     let root = voided();
     for (args, status) in [
         (&["diff", "HEAD"][..], 1),
@@ -102,6 +102,7 @@ fn exit_status_with_stdout_closed() {
         (&["--help"], 0),
         (&["--version"], 0),
         (&["diff", "no-such-revision"], 2),
+        (&["no-such-command"], 2),
     ] {
         let read = warrant(&root, args).output().unwrap();
         assert_eq!(read.status.code(), Some(status), "{args:?}: {read:?}");
@@ -115,5 +116,22 @@ fn exit_status_with_stdout_closed() {
             .unwrap();
         assert_eq!(closed.status.code(), Some(status), "{args:?}: {closed:?}");
         assert_eq!(closed.stderr, read.stderr, "{args:?}: {closed:?}");
+
+        // Stderr alone, then both (`2>&1 | head -1`).
+        for both in [false, true] {
+            let mut command = warrant(&root, args);
+            command.stdout(Stdio::piped()).stderr(closed_pipe());
+            if both {
+                command.stdout(closed_pipe());
+            }
+            let closed = command
+                .spawn()
+                .and_then(|child| child.wait_with_output())
+                .unwrap();
+            assert_eq!(closed.status.code(), Some(status), "{args:?}: {closed:?}");
+            if !both {
+                assert_eq!(closed.stdout, read.stdout, "{args:?}: {closed:?}");
+            }
+        }
     }
 }

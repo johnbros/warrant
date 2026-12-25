@@ -1206,16 +1206,21 @@ impl Warrant {
     ) {
         let tcx = cx.tcx;
         let target = u32::from(tcx.sess.target.pointer_width);
-        let narrowest = self
+        // The target's, with those listed that are narrower.
+        let mut widths: Vec<u64> = self
             .config
             .pointer_widths
-            .as_ref()
-            .and_then(|widths| widths.widths().min())
-            .map_or(target, |width| width.min(target));
+            .iter()
+            .flat_map(|widths| widths.widths())
+            .filter(|&width| width < target)
+            .chain([target])
+            .map(u64::from)
+            .collect();
+        widths.sort_unstable();
         let (mut gaps, mut rests) = (Vec::new(), Vec::new());
         for &function in functions {
             let from = facts::hash(tcx, function.to_def_id());
-            let found = gaps::of(tcx, function, u64::from(narrowest), &|def_id| {
+            let found = gaps::of(tcx, function, &widths, &|def_id| {
                 self.in_workspace(cx, def_id)
             });
             gaps.extend(found.gaps.into_iter().map(|(span, kind)| {
@@ -4594,11 +4599,11 @@ fn index_bases(tcx: TyCtxt<'_>, def: rustc_hir::def_id::LocalDefId) -> Vec<(Span
 /// the words of a call that has effect `may_panic`, saying what may panic
 /// and why, that `implicit_panics` charges it, and the rewrite that can't
 /// panic.
-fn report_assert(
-    cx: &LateContext<'_>,
+fn report_assert<'tcx>(
+    cx: &LateContext<'tcx>,
     site: &Site<'_>,
-    assert: &asserts::Assert<'_>,
-    checks: &[asserts::Check<'_>],
+    assert: &asserts::Assert<'tcx>,
+    checks: &[asserts::Check<'tcx>],
     bases: &[(Span, Span)],
     charged_by: &str,
 ) {
@@ -4688,7 +4693,7 @@ fn report_assert(
                 help,
             )
         }
-        Check::NoOverflow { op, ty } => {
+        Check::NoOverflow { op, ty, rhs } => {
             let (symbol, name, saturates) = match op {
                 mir::BinOp::Add => ("+", "add", true),
                 mir::BinOp::Sub => ("-", "sub", true),
@@ -4706,20 +4711,23 @@ fn report_assert(
                 };
                 format!("may shift {article} `{ty}` by its width or more in `{symbol}`")
             };
-            let help = overflow_help(name, saturates);
+            let help = if saturates {
+                overflow_help(name)
+            } else {
+                let (bits, _) = ty.int_size_and_signed(cx.tcx);
+                let mask = asserts::shift_mask(ty, Some(rhs), bits.bits());
+                format!(
+                    "say what too far a shift does here: `x {symbol} (n & {mask})` masks the \
+                     amount, as `wrapping_{name}` does, and `checked_{name}` returns `None`"
+                )
+            };
             let help = in_const_fn(cx.tcx, site, help, &format!("checked_{name}"), false);
             (phrase, overflow_checked(), help)
         }
         Check::NoNegOverflow { ty } => (
             format!("may negate `{ty}::MIN` (an overflow)"),
             overflow_checked(),
-            in_const_fn(
-                cx.tcx,
-                site,
-                overflow_help("neg", true),
-                "checked_neg",
-                true,
-            ),
+            in_const_fn(cx.tcx, site, overflow_help("neg"), "checked_neg", true),
         ),
     };
     let effects = list_effects(&undeclared);
@@ -4890,18 +4898,11 @@ fn overflow_checked() -> String {
 
 /// The help on an overflow check of the operator whose methods are named
 /// after `name` (`add`): the methods that say what overflow does.
-fn overflow_help(name: &str, saturates: bool) -> String {
-    if saturates {
-        format!(
-            "say what overflow does here: `checked_{name}` returns `None`, `wrapping_{name}` \
-             wraps, `saturating_{name}` stops at the bound"
-        )
-    } else {
-        format!(
-            "say what too far a shift does here: `checked_{name}` returns `None`, \
-             `wrapping_{name}` masks the amount"
-        )
-    }
+fn overflow_help(name: &str) -> String {
+    format!(
+        "say what overflow does here: `checked_{name}` returns `None`, `wrapping_{name}` wraps, \
+         `saturating_{name}` stops at the bound"
+    )
 }
 
 /// `help`, a rewrite that names `checked`, a `checked_*` method, with the
@@ -4919,7 +4920,10 @@ fn in_const_fn(
     if !tcx.is_const_fn(site.caller) {
         return help;
     }
-    let call = if unary {
+    let call = if checked.starts_with("checked_sh") {
+        // As the help on a shift names them.
+        format!("x.{checked}(n)")
+    } else if unary {
         format!("a.{checked}()")
     } else {
         format!("a.{checked}(b)")
@@ -5044,6 +5048,21 @@ fn implicit_rewrite(
                  or `saturating_{step}` in `fold`"
             ));
         }
+        if root == "shl" || root == "shr" {
+            let symbol = if root == "shl" { "<<" } else { ">>" };
+            // `usize`'s and `isize`'s is the target's, by its name.
+            let mask = match owner[1..].parse::<u32>() {
+                Ok(bits) => (bits - 1).to_string(),
+                Err(_) => format!("({owner}::BITS - 1)"),
+            };
+            let checked = format!("checked_{root}");
+            let help = format!(
+                "mask the amount: `x {symbol} (n & {mask})` can't panic, and is what \
+                 `wrapping_{root}` does; or use `{checked}`, which returns `None` instead of \
+                 panicking"
+            );
+            return Some(checked_help(checked, help, false));
+        }
         let unary = ["abs", "neg", "next_power_of_two"].contains(&root);
         let and_then = match root {
             "add" | "sub" | "mul" | "pow" | "abs" => {
@@ -5055,7 +5074,6 @@ fn implicit_rewrite(
             "neg" if signed => ", or say what overflow does: `wrapping_neg` wraps, \
                                 `saturating_neg` stops at the bound"
                 .to_owned(),
-            "shl" | "shr" => format!(", or `wrapping_{root}`, which masks the amount"),
             "next_multiple_of" | "next_power_of_two" | "add_signed" | "add_unsigned"
             | "sub_unsigned" | "neg" => String::new(),
             _ => {

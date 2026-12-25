@@ -19,10 +19,16 @@
 //! and then the block no longer names it, so the output does not depend on
 //! a random path (determinism).
 //!
-//! Everything before the block is forwarded line by line as it comes, so a
+//! In a run whose findings are not printed (`cargo warrant prove`'s, #127),
+//! cargo's summaries of the crates that failed (`error: could not compile
+//! ...`) are held back too ([`Summaries`]), and printed only for a crate
+//! that failed for something other than those findings.
+//!
+//! Everything else is forwarded line by line as it comes, so a
 //! long build shows cargo's `Checking` lines as it goes. Only cargo's
 //! progress bar is lost, since cargo draws it only on a terminal.
 
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -34,14 +40,71 @@ pub(super) struct ErrorBlock {
     lines: Vec<Vec<u8>>,
 }
 
+/// Cargo's lines about crates that failed, as printed:
+///
+/// ```text
+/// error: could not compile `fx` (lib) due to 2 previous errors
+/// warning: build failed, waiting for other jobs to finish...
+/// ```
+///
+/// The first, without `due to`, comes with its cause (rustc was killed, or
+/// crashed) in the lines after it, and is not among them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Summaries {
+    lines: Vec<Vec<u8>>,
+}
+
+impl Summaries {
+    /// Whether a line shown as `shown` is one.
+    fn is_one(shown: &str) -> bool {
+        shown == "warning: build failed, waiting for other jobs to finish..."
+            || (failed_package(shown).is_some() && shown.contains(") due to "))
+    }
+
+    /// The lines to print when the packages `explained` failed only for
+    /// findings that are reported another way: those about any other
+    /// package, with cargo's `build failed` if there are any.
+    pub(super) fn printed(&self, explained: &BTreeSet<String>) -> Vec<u8> {
+        let package = |line: &Vec<u8>| failed_package(&shown(line)).map(str::to_owned);
+        let kept = |line: &Vec<u8>| package(line).is_none_or(|name| !explained.contains(&name));
+        if !self
+            .lines
+            .iter()
+            .any(|line| package(line).is_some() && kept(line))
+        {
+            return Vec::new();
+        }
+        let kept: Vec<&[u8]> = self
+            .lines
+            .iter()
+            .filter(|line| kept(line))
+            .map(Vec::as_slice)
+            .collect();
+        kept.concat()
+    }
+}
+
+/// The package a line of cargo's says it could not compile.
+fn failed_package(shown: &str) -> Option<&str> {
+    let (package, _) = shown
+        .strip_prefix("error: could not compile `")?
+        .split_once('`')?;
+    Some(package)
+}
+
 /// Copies `stderr` to `out` line by line, flushing each, but for an error
 /// block at its end ([`Expect`]), which is returned instead. Lines held as
 /// the start of a block are printed after all, in order, as soon as a line
-/// does not fit one.
+/// does not fit one. With `summaries`, cargo's lines about the crates that
+/// failed are left out and put there.
 ///
 /// It reads to the end even if `out` can't be written to, so that the
 /// child never blocks on a full pipe; a read error ends it.
-pub(super) fn forward(stderr: impl Read, mut out: impl Write) -> Option<ErrorBlock> {
+pub(super) fn forward(
+    stderr: impl Read,
+    mut out: impl Write,
+    mut summaries: Option<&mut Summaries>,
+) -> Option<ErrorBlock> {
     let mut stderr = BufReader::new(stderr);
     let mut held: Vec<Vec<u8>> = Vec::new();
     let mut expect = Expect::Start;
@@ -67,7 +130,12 @@ pub(super) fn forward(stderr: impl Read, mut out: impl Write) -> Option<ErrorBlo
             }
             None => {
                 expect = Expect::Start;
-                let _ = out.write_all(&line);
+                match &mut summaries {
+                    Some(summaries) if Summaries::is_one(&shown) => summaries.lines.push(line),
+                    _ => {
+                        let _ = out.write_all(&line);
+                    }
+                }
             }
         }
         let _ = out.flush();
@@ -248,7 +316,7 @@ mod tests {
 
     fn forwarded(stderr: &str) -> (String, Option<ErrorBlock>) {
         let mut out = Vec::new();
-        let block = forward(stderr.as_bytes(), &mut out);
+        let block = forward(stderr.as_bytes(), &mut out, None);
         (String::from_utf8(out).unwrap(), block)
     }
 
@@ -269,6 +337,38 @@ mod tests {
         assert_eq!(String::from_utf8(held.printed(false)).unwrap(), BLOCK);
         assert!(held.compilation_failed());
         assert_eq!(held.command_file(), Some(PathBuf::from("/tmp/.tmppDakij")));
+    }
+
+    #[test]
+    fn summaries_are_printed_for_what_is_not_explained() {
+        let fx =
+            "error: could not compile `fx` (lib) due to 2 previous errors; 1 warning emitted\n";
+        let failed = "warning: build failed, waiting for other jobs to finish...\n";
+        let other = "\u{1b}[31merror\u{1b}[0m: could not compile `other` (bin \"o\") due to 1 \
+                     previous error\n";
+        // Not held: its cause is in the lines after it.
+        let killed = "error: could not compile `k` (lib)\n\nCaused by:\n  process didn't exit \
+                      successfully\n";
+        let text = format!("    Checking fx v0.1.0\n{fx}{failed}{other}{killed}{BLOCK}");
+        let run = |hold: bool| {
+            let (mut out, mut summaries) = (Vec::new(), Summaries::default());
+            let block = forward(text.as_bytes(), &mut out, hold.then_some(&mut summaries));
+            assert_eq!(block, Some(self::block(BLOCK)));
+            (String::from_utf8(out).unwrap(), summaries)
+        };
+        let (out, none) = run(false);
+        assert_eq!(out, text.strip_suffix(BLOCK).unwrap());
+        assert_eq!(none, Summaries::default());
+
+        let (out, summaries) = run(true);
+        assert_eq!(out, format!("    Checking fx v0.1.0\n{killed}"));
+        let printed = |explained: &[&str]| {
+            let explained = explained.iter().map(|&name| name.to_owned()).collect();
+            String::from_utf8(summaries.printed(&explained)).unwrap()
+        };
+        assert_eq!(printed(&[]), format!("{fx}{failed}{other}"));
+        assert_eq!(printed(&["fx"]), format!("{failed}{other}"));
+        assert_eq!(printed(&["fx", "other"]), "");
     }
 
     #[test]

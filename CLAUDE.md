@@ -59,7 +59,9 @@ Don't start later milestones without being asked.
   shop's map against `cargo-warrant/tests/shop_risk.txt`, which it rewrites
   in place on a difference, to review and commit); every subcommand's text
   goes to stdout through `main.rs`'s `finish`, never `print!`, which panics
-  on a closed stdout (#121); `--version` (#84)
+  on a closed stdout (#121), and to stderr through `say!`
+  (`cargo-warrant/src/say.rs`), never `eprintln!` (#127; clippy denies
+  both); `--version` (#84)
   prints the commit `cargo-warrant/build.rs` asks `git` for
   (`cargo-warrant/src/version.rs`, with the note that the workspace pins
   the lint at another rev). Proofs files from Flux (M3c-2) are read:
@@ -234,7 +236,9 @@ Don't start later milestones without being asked.
   `a_unit_not_checked` replays the recording without the bin's further run
   (exit 2, and 1 with `--lib`); `a_package_not_enabled_any_more` takes
   Flux's metadata away, and `prove` must remove the proofs files of the
-  units it is asked for alone (#125). Its `prove_with_flux` is `#[ignore]`d and
+  units it is asked for alone (#125); `a_crate_that_does_not_compile`
+  checks that `prove` prints rustc's errors, though not the lint's (#127).
+  Its `prove_with_flux` is `#[ignore]`d and
   runs the real Flux. When the fixture or the Flux pin changes, rerun `cargo warrant
   prove` in a copy with Flux at the pin and `WARRANT_PROVE_RECORD` set to
   `cargo-warrant/tests/flux`, and review and commit the recording and the

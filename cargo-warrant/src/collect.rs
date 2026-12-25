@@ -45,6 +45,9 @@ use serde_json::Value;
 use warrant_core::facts::{FACTS_EXTENSION, Facts, FactsError};
 use warrant_core::fingerprint::Package;
 
+use crate::say;
+use stderr::Summaries;
+
 /// The variable the lint reads the run's directory from.
 const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
 
@@ -66,8 +69,11 @@ pub struct Collected {
     /// not expected to be.
     pub unselected_targets: Vec<(String, String)>,
     /// How many errors rustc reported in the (last) run: the lint's, and
-    /// any compile error (not counting "aborting due to" summaries).
+    /// any compile error (not counting "aborting due to" summaries). Only
+    /// the lint's after [`collect_quietly`], which prints the others.
     pub errors: usize,
+    /// The errors printed by a run that does not print the lint's findings.
+    shown: BTreeSet<String>,
     /// Whether `cargo dylint` exited with success.
     pub succeeded: bool,
 }
@@ -257,14 +263,16 @@ enum Read {
 /// (`crate::version::rev_note`). Its warnings about keys of `dylint.toml`
 /// that name nothing are replaced by what [`unmatched_keys`] finds (#126).
 pub fn collect(root: &Path, dylint_args: &[String]) -> Result<Collected, String> {
-    collect_printing(root, dylint_args, Mode::Printed)
+    collect_printing(root, dylint_args, Mode::Printed, BTreeSet::new())
 }
 
-/// [`collect`], without printing the lint's diagnostics (they are still
-/// counted): for `cargo warrant prove`, which wants only the facts, and to
-/// which the lint's findings before the proofs are written are noise.
+/// [`collect`], without printing the lint's diagnostics (its errors are
+/// still counted), nor cargo's word that a crate failed for them: for `cargo
+/// warrant prove`, which wants only the facts, and to which the lint's
+/// findings before the proofs are written are noise. An error of rustc's own
+/// (the crate does not compile) is printed, and not counted (#127).
 pub fn collect_quietly(root: &Path, dylint_args: &[String]) -> Result<Collected, String> {
-    collect_printing(root, dylint_args, Mode::Quiet)
+    collect_printing(root, dylint_args, Mode::Quiet, BTreeSet::new())
 }
 
 /// [`collect_quietly`], with the lint's findings capped at warnings
@@ -272,9 +280,15 @@ pub fn collect_quietly(root: &Path, dylint_args: &[String]) -> Result<Collected,
 /// workspace's crates), so that a crate's denied findings don't stop cargo
 /// before the units that depend on it: for `cargo warrant prove`, which
 /// needs every unit's fingerprints (#110). The lint writes no claims
-/// snapshot under the cap, and the findings are not counted as errors.
-pub fn collect_capped(root: &Path, dylint_args: &[String]) -> Result<Collected, String> {
-    collect_printing(root, dylint_args, Mode::Capped)
+/// snapshot under the cap, and the findings are not counted as errors. An
+/// error the cap does not reach is printed, unless `before`, the run this
+/// one follows, printed it.
+pub fn collect_capped(
+    root: &Path,
+    dylint_args: &[String],
+    before: Collected,
+) -> Result<Collected, String> {
+    collect_printing(root, dylint_args, Mode::Capped, before.shown)
 }
 
 /// How [`collect_printing`] runs the lint, and what it does with its
@@ -283,24 +297,27 @@ pub fn collect_capped(root: &Path, dylint_args: &[String]) -> Result<Collected, 
 enum Mode {
     /// Printed to stderr.
     Printed,
-    /// Only counted.
+    /// Only counted, but for rustc's own errors ([`collect_quietly`]).
     Quiet,
-    /// Capped at warnings, and only counted ([`collect_capped`]).
+    /// Capped at warnings, and printed as in `Quiet` ([`collect_capped`]).
     Capped,
 }
 
-fn collect_printing(root: &Path, dylint_args: &[String], mode: Mode) -> Result<Collected, String> {
+fn collect_printing(
+    root: &Path,
+    dylint_args: &[String],
+    mode: Mode,
+    shown: BTreeSet<String>,
+) -> Result<Collected, String> {
     // The facts are the lint's: say if the lint Dylint builds is at another
     // commit than this binary (#84).
     // (Once: a capped run follows another.)
     if let Some(note) = crate::version::rev_note(root, dylint_args).filter(|_| mode != Mode::Capped)
     {
-        eprintln!("{note}");
+        say!("{note}");
     }
     let workspace = Workspace::read(root)?;
     let packages = Packages::read(dylint_args);
-    // Before the run, so that a selection cargo can't resolve fails fast.
-    let expected = workspace.expected(root, &packages)?;
     let run_dir = workspace
         .target_dir
         .join(format!("warrant-run-{}", std::process::id()));
@@ -309,9 +326,9 @@ fn collect_printing(root: &Path, dylint_args: &[String], mode: Mode) -> Result<C
         dylint_args,
         &packages,
         &workspace,
-        &expected,
         &run_dir,
         mode,
+        shown,
     );
     let _ = std::fs::remove_dir_all(&run_dir);
     result
@@ -346,12 +363,21 @@ pub fn collect_tests(root: &Path, dylint_args: &[String]) -> Result<TestPass, St
         args.push("--".to_owned());
     }
     args.push("--tests".to_owned());
-    let result = gather(root, &args, &packages, &workspace, &run_dir, true, false);
+    let result = gather(
+        root,
+        &args,
+        &packages,
+        &workspace,
+        &run_dir,
+        true,
+        Mode::Printed,
+    );
     let _ = std::fs::remove_dir_all(&run_dir);
     let Gathered {
         facts,
         diagnostics,
         succeeded,
+        summaries: _,
     } = result?;
     Ok(TestPass {
         units: facts
@@ -368,11 +394,13 @@ pub fn collect_tests(root: &Path, dylint_args: &[String]) -> Result<TestPass, St
 }
 
 /// What [`gather`] read: the facts, the diagnostics, each with whether it
-/// is an error, and whether `cargo dylint` succeeded.
+/// is an error, whether `cargo dylint` succeeded, and the lines held back
+/// of its stderr, unless the mode is [`Mode::Printed`].
 struct Gathered {
     facts: Vec<Facts>,
     diagnostics: Vec<Reported>,
     succeeded: bool,
+    summaries: Summaries,
 }
 
 /// Runs `cargo dylint` and reads the facts of the units it names,
@@ -385,17 +413,10 @@ fn gather(
     workspace: &Workspace,
     run_dir: &Path,
     tests: bool,
-    capped: bool,
+    mode: Mode,
 ) -> Result<Gathered, String> {
-    let (mut units, mut diagnostics, mut status) = run(
-        root,
-        dylint_args,
-        packages,
-        workspace,
-        run_dir,
-        tests,
-        capped,
-    )?;
+    let (mut units, mut diagnostics, mut status, mut summaries) =
+        run(root, dylint_args, packages, workspace, run_dir, tests, mode)?;
     let mut read = read_all(&units)?;
     let stale: BTreeSet<String> = units
         .iter()
@@ -405,21 +426,14 @@ fn gather(
         .collect();
     if !stale.is_empty() {
         let names: Vec<&str> = stale.iter().map(String::as_str).collect();
-        eprintln!(
+        say!(
             "warrant: rechecking {}: the facts warrant-lint writes are missing or from another \
              version",
             names.join(", ")
         );
         clean(root, workspace, &stale)?;
-        (units, diagnostics, status) = run(
-            root,
-            dylint_args,
-            packages,
-            workspace,
-            run_dir,
-            tests,
-            capped,
-        )?;
+        (units, diagnostics, status, summaries) =
+            run(root, dylint_args, packages, workspace, run_dir, tests, mode)?;
         read = read_all(&units)?;
     }
     let mut facts = Vec::new();
@@ -440,6 +454,7 @@ fn gather(
         facts,
         diagnostics,
         succeeded: status,
+        summaries,
     })
 }
 
@@ -448,36 +463,39 @@ fn collect_in(
     dylint_args: &[String],
     packages: &Packages,
     workspace: &Workspace,
-    expected: &BTreeSet<(String, String)>,
     run_dir: &Path,
     mode: Mode,
+    mut shown: BTreeSet<String>,
 ) -> Result<Collected, String> {
+    // Before the run, so that a selection cargo can't resolve fails fast.
+    let expected = workspace.expected(root, packages)?;
     let Gathered {
         facts,
         diagnostics,
         succeeded: status,
-    } = gather(
-        root,
-        dylint_args,
-        packages,
-        workspace,
-        run_dir,
-        false,
-        mode == Mode::Capped,
-    )?;
-    let mut errors = diagnostics.iter().filter(|reported| reported.error).count();
+        summaries,
+    } = gather(root, dylint_args, packages, workspace, run_dir, false, mode)?;
+    let counted = |reported: &Reported| {
+        reported.error && (mode == Mode::Printed || reported.of_warrant_lint())
+    };
+    let mut errors = diagnostics
+        .iter()
+        .filter(|reported| counted(reported))
+        .count();
     // Test units are the test pass's.
     let facts: Vec<Facts> = facts
         .into_iter()
         .filter(|unit| unit.kind != "test")
         .collect();
-    if mode == Mode::Printed {
+    if mode != Mode::Printed {
+        print_unexplained(&diagnostics, &summaries, &mut shown);
+    } else {
         // The lint's warnings about keys that name nothing may be old ones
         // cargo had cached, so they are decided here (#126). An error of
         // the lint's is not: cargo never caches a crate that fails.
         for reported in &diagnostics {
             if reported.unmatched.is_none() || reported.error {
-                eprint!("{}", reported.rendered);
+                say::stderr(reported.rendered.as_bytes());
             }
         }
         for (error, unmatched) in unmatched_keys(root, workspace, &facts) {
@@ -485,7 +503,7 @@ fn collect_in(
                 reported.error && reported.unmatched.as_ref() == Some(&unmatched.message)
             };
             if !diagnostics.iter().any(printed) {
-                eprint!("{}", render(error, &unmatched));
+                say::stderr(render(error, &unmatched).as_bytes());
                 errors += usize::from(error);
             }
         }
@@ -511,6 +529,7 @@ fn collect_in(
         unchecked_targets,
         unselected_targets,
         errors,
+        shown,
         succeeded: status,
     })
 }
@@ -960,25 +979,64 @@ fn print_error_block(
     let _ = out.flush();
 }
 
+/// Prints what a run that does not print the lint's findings must not hide
+/// (#127): each error that is not one of Warrant's lints', and cargo's
+/// summary of each crate that failed for more than those. An error among
+/// `shown`, those printed so far, is not said again, and the others are
+/// added.
+fn print_unexplained(
+    diagnostics: &[Reported],
+    summaries: &Summaries,
+    shown: &mut BTreeSet<String>,
+) {
+    let mut explained = BTreeSet::new();
+    let mut others = BTreeSet::new();
+    for reported in diagnostics.iter().filter(|reported| reported.error) {
+        let packages = if reported.of_warrant_lint() || !shown.insert(reported.rendered.clone()) {
+            &mut explained
+        } else {
+            say::stderr(reported.rendered.as_bytes());
+            &mut others
+        };
+        packages.extend(reported.package.clone());
+    }
+    let explained = explained.difference(&others).cloned().collect();
+    say::stderr(&summaries.printed(&explained));
+}
+
 /// A diagnostic of a run.
 struct Reported {
     /// As cargo renders it.
     rendered: String,
     error: bool,
+    /// The lint's name, or rustc's code for the error, if it has one.
+    code: Option<String>,
+    /// The workspace's package it is in.
+    package: Option<String>,
     /// The message, if it is the lint's about a key of `dylint.toml` that
     /// names nothing ([`unmatched_keys`]).
     unmatched: Option<String>,
 }
 
-/// What one run of `cargo dylint` gave: the units, each diagnostic, and
-/// whether it succeeded.
-type Run = (Vec<Unit>, Vec<Reported>, bool);
+impl Reported {
+    /// Whether it is of one of Warrant's lints, all named `warrant_...`.
+    fn of_warrant_lint(&self) -> bool {
+        self.code
+            .as_ref()
+            .is_some_and(|code| code.starts_with("warrant_"))
+    }
+}
+
+/// What one run of `cargo dylint` gave: the units, each diagnostic, whether
+/// it succeeded, and the lines held back of its stderr.
+type Run = (Vec<Unit>, Vec<Reported>, bool, Summaries);
 
 /// Runs `cargo dylint` once, and returns the units of the workspace it
 /// checked or found checked (sorted by facts file, without repeats), each
 /// diagnostic as cargo renders it, in order, with whether it is an error
-/// (rustc's "aborting due to" summary is not counted), and whether it
-/// exited with success.
+/// (rustc's "aborting due to" summary is not counted), whether it exited
+/// with success, and, unless `mode` is [`Mode::Printed`], cargo's summaries
+/// of the crates that failed, which are then not printed.
 fn run(
     root: &Path,
     dylint_args: &[String],
@@ -986,7 +1044,7 @@ fn run(
     workspace: &Workspace,
     run_dir: &Path,
     tests: bool,
-    capped: bool,
+    mode: Mode,
 ) -> Result<Run, String> {
     let _ = std::fs::remove_dir_all(run_dir);
     std::fs::create_dir_all(run_dir)
@@ -1017,7 +1075,7 @@ fn run(
         std::io::stderr().is_terminal(),
         std::env::var_os(COLOR_VARIABLE).is_some(),
     );
-    if capped {
+    if mode == Mode::Capped {
         let mut flags = std::env::var("DYLINT_RUSTFLAGS").unwrap_or_default();
         if !flags.is_empty() {
             flags.push(' ');
@@ -1031,7 +1089,12 @@ fn run(
     let stdout = child.stdout.take().expect("stdout is piped");
     let child_stderr = child.stderr.take().expect("stderr is piped");
     // Forwarded as it comes, but for the error block it may end with.
-    let forwarding = std::thread::spawn(move || stderr::forward(child_stderr, std::io::stderr()));
+    let forwarding = std::thread::spawn(move || {
+        let mut summaries = Summaries::default();
+        let hold = (mode != Mode::Printed).then_some(&mut summaries);
+        let block = stderr::forward(child_stderr, std::io::stderr(), hold);
+        (block, summaries)
+    });
     let mut units: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
     let mut diagnostics = Vec::new();
     for line in BufReader::new(stdout).lines() {
@@ -1045,11 +1108,16 @@ fn run(
                 if let Some(rendered) = message["message"]["rendered"].as_str() {
                     let error = message["message"]["level"].as_str() == Some("error")
                         && !rendered.starts_with("error: aborting due to");
-                    let unmatched = message["message"]["code"]["code"].as_str()
-                        == Some(warrant_core::unmatched::LINT);
+                    let code = message["message"]["code"]["code"].as_str();
+                    let unmatched = code == Some(warrant_core::unmatched::LINT);
                     diagnostics.push(Reported {
                         rendered: rendered.to_owned(),
                         error,
+                        code: code.map(str::to_owned),
+                        package: message["package_id"]
+                            .as_str()
+                            .and_then(|id| workspace.members.get(id))
+                            .map(|member| member.name.clone()),
                         unmatched: unmatched
                             .then(|| message["message"]["message"].as_str().map(str::to_owned))
                             .flatten(),
@@ -1067,7 +1135,7 @@ fn run(
     let status = child
         .wait()
         .map_err(|error| format!("could not run `cargo dylint`: {error}"))?;
-    let block = forwarding.join().ok().flatten();
+    let (block, summaries) = forwarding.join().unwrap_or_default();
     if let Some(block) = block {
         let errors = diagnostics.iter().any(|reported| reported.error);
         print_error_block(
@@ -1089,6 +1157,11 @@ fn run(
         units.entry(PathBuf::from(text.trim_end())).or_insert(None);
     }
     if units.is_empty() && !status.success() {
+        // Nobody else will print them.
+        for reported in diagnostics.iter().filter(|reported| reported.error) {
+            say::stderr(reported.rendered.as_bytes());
+        }
+        say::stderr(&summaries.printed(&BTreeSet::new()));
         return Err(
             "`cargo dylint` failed before checking any crate of the workspace; see above"
                 .to_owned(),
@@ -1101,6 +1174,7 @@ fn run(
             .collect(),
         diagnostics,
         status.success(),
+        summaries,
     ))
 }
 
@@ -1204,10 +1278,12 @@ fn clean(root: &Path, workspace: &Workspace, packages: &BTreeSet<String>) -> Res
         for package in packages {
             command.args(["-p", package]);
         }
-        let status = command
-            .status()
+        // Not on this process's stderr, which may be closed (#127).
+        let output = command
+            .output()
             .map_err(|error| format!("could not run `cargo clean`: {error}"))?;
-        if !status.success() {
+        say::stderr(&output.stderr);
+        if !output.status.success() {
             return Err(format!("`cargo clean` failed in `{}`", dir.display()));
         }
     }
@@ -1284,7 +1360,7 @@ mod tests {
                 file.display()
             );
             let mut out = Vec::new();
-            stderr::forward(text.as_bytes(), &mut out).unwrap()
+            stderr::forward(text.as_bytes(), &mut out, None).unwrap()
         };
         let settled = |file: &Path, errors: bool| {
             let mut out = Vec::new();

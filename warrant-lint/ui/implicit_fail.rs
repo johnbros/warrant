@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::num::{Saturating, Wrapping};
-use std::ops::{Add, Shl};
+use std::ops::{Add, Shl, Shr};
 use std::time::{Duration, Instant};
 
 use warrant_macros::warrant;
@@ -57,6 +57,11 @@ mod covered {
 #[warrant(pure)]
 fn shifts(x: u32, n: u32) -> u32 {
     x.shl(n)
+}
+
+#[warrant(pure)]
+fn shifts_pointer(x: usize, n: u32) -> usize {
+    x.shr(n)
 }
 
 #[warrant(pure)]
@@ -142,6 +147,7 @@ fn main() {
     let _ = divisors(1, 2, Saturating(3), 4);
     let _ = covered::cells(1, 2);
     let _ = shifts(1, 2);
+    let _ = shifts_pointer(1, 2);
     let _ = adds(1, 2);
     let _ = adds_generic(1, 2);
     let _ = totals(&[1, 2]);

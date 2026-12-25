@@ -1,5 +1,5 @@
 fn	<Dial as std::ops::Drop>::drop	3a4c93c364754285	src/lib.rs:219:5	{impl#3}-drop	src/lib.rs:219:24-221:6
-gap	<Dial as std::ops::Drop>::drop	src/lib.rs:220:9	shift	32	self.0 = 1 << self.0
+gap	<Dial as std::ops::Drop>::drop	src/lib.rs:220:9	shift	32	31	self.0 = 1 << self.0
 fn	<Fx as std::clone::Clone>::clone	0f4ef10b2e4de0ae	src/lib.rs:55:10	{impl#5}-clone	src/lib.rs:55:10-55:15
 fn	<Fx as std::ops::Add>::add	d024e682196fb97f	src/lib.rs:70:5	{impl#1}-add	src/lib.rs:70:35-72:6
 fn	Fx::half	c965a194f0ab033b	src/lib.rs:61:5	{impl#0}-half	src/lib.rs:61:29-63:6
@@ -38,7 +38,7 @@ rests	scale_down_later	calls	shift_by
 fn	scale_with	0fb9e6ff3504a886	src/lib.rs:210:1	scale_with	src/lib.rs:210:70-212:2
 gap	scale_with	src/lib.rs:211:5	pointer	shift(x, n)
 fn	shift_by	a0b346d607decb43	src/lib.rs:182:1	shift_by	src/lib.rs:182:40-184:2
-gap	shift_by	src/lib.rs:183:5	shift	64	x >> n
+gap	shift_by	src/lib.rs:183:5	shift	64	63	x >> n
 fn	shift_low	0cc2435347626c11	src/lib.rs:188:1	shift_low	src/lib.rs:188:41-190:2
 fn	sum_should_fail	836007079d3f6879	src/lib.rs:166:1	sum_should_fail	src/lib.rs:166:47-168:2
 flux	sum_should_fail	0	fn	should_fail

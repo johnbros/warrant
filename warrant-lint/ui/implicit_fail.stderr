@@ -163,10 +163,19 @@ LL |     x.shl(n)
    |     ^^^^^^^^
    |
    = note: the claims on `u32::shl` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u32::shl" = "deterministic, effects(may_panic)"`
-   = help: use `checked_shl`, which returns `None` instead of panicking, or `wrapping_shl`, which masks the amount
+   = help: mask the amount: `x << (n & 31)` can't panic, and is what `wrapping_shl` does; or use `checked_shl`, which returns `None` instead of panicking
+
+error: `shifts_pointer` is declared `pure` but calls `usize::shr`, which has effect `may_panic`
+  --> $DIR/implicit_fail.rs:64:5
+   |
+LL |     x.shr(n)
+   |     ^^^^^^^^
+   |
+   = note: the claims on `usize::shr` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"usize::shr" = "deterministic, effects(may_panic)"`
+   = help: mask the amount: `x >> (n & (usize::BITS - 1))` can't panic, and is what `wrapping_shr` does; or use `checked_shr`, which returns `None` instead of panicking
 
 error: `adds` is declared `pure` but calls `i32::add`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:64:5
+  --> $DIR/implicit_fail.rs:69:5
    |
 LL |     a.add(b)
    |     ^^^^^^^^
@@ -175,7 +184,7 @@ LL |     a.add(b)
    = help: use `checked_add`, which returns `None` instead of panicking, or say what overflow does: `wrapping_add` wraps, `saturating_add` stops at the bound
 
 error: `adds_generic` is declared `pure` but calls `add`, which may call `<i32 as std::ops::Add>::add`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:77:5
+  --> $DIR/implicit_fail.rs:82:5
    |
 LL |     add(a, b)
    |     ^^^^^^^^^
@@ -184,7 +193,7 @@ LL |     add(a, b)
    = note: the claims on `i32::add` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"i32::add" = "deterministic, effects(may_panic)"`
 
 error: `totals` is declared `pure` but calls `std::iter::Iterator::sum`, which may call `<u8 as std::iter::Sum<&'a u8>>::sum`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:84:5
+  --> $DIR/implicit_fail.rs:89:5
    |
 LL |     xs.iter().sum::<u8>() + xs.iter().copied().product::<u8>()
    |     ^^^^^^^^^^^^^^^^^^^^^
@@ -193,7 +202,7 @@ LL |     xs.iter().sum::<u8>() + xs.iter().copied().product::<u8>()
    = note: the claims on `u8::sum` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u8::sum" = "deterministic, effects(may_panic)"`
 
 error: `totals` is declared `pure` but calls `std::iter::Iterator::product`, which may call `<u8 as std::iter::Product>::product`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:84:29
+  --> $DIR/implicit_fail.rs:89:29
    |
 LL |     xs.iter().sum::<u8>() + xs.iter().copied().product::<u8>()
    |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -202,7 +211,7 @@ LL |     xs.iter().sum::<u8>() + xs.iter().copied().product::<u8>()
    = note: the claims on `u8::product` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u8::product" = "deterministic, effects(may_panic)"`
 
 error: `indexes` is declared `pure` but calls `std::collections::VecDeque::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:100:12
+  --> $DIR/implicit_fail.rs:105:12
    |
 LL |     v[i] = deque[i];
    |            ^^^^^^^^
@@ -211,7 +220,7 @@ LL |     v[i] = deque[i];
    = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `std::vec::Vec::index_mut`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:100:5
+  --> $DIR/implicit_fail.rs:105:5
    |
 LL |     v[i] = deque[i];
    |     ^^^^
@@ -220,7 +229,7 @@ LL |     v[i] = deque[i];
    = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `slice::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:101:17
+  --> $DIR/implicit_fail.rs:106:17
    |
 LL |     let rest = &s[1..];
    |                 ^^^^^^
@@ -229,7 +238,7 @@ LL |     let rest = &s[1..];
    = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `array::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:102:17
+  --> $DIR/implicit_fail.rs:107:17
    |
 LL |     let tail = &a[2..];
    |                 ^^^^^^
@@ -238,7 +247,7 @@ LL |     let tail = &a[2..];
    = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `str::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:103:17
+  --> $DIR/implicit_fail.rs:108:17
    |
 LL |     let head = &text[..i];
    |                 ^^^^^^^^^
@@ -247,7 +256,7 @@ LL |     let head = &text[..i];
    = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `std::vec::Vec::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:104:17
+  --> $DIR/implicit_fail.rs:109:17
    |
 LL |     usize::from(v[i] + map[&0] + tree[&1]) + rest.len() + tail.len() + head.len()
    |                 ^^^^
@@ -256,7 +265,7 @@ LL |     usize::from(v[i] + map[&0] + tree[&1]) + rest.len() + tail.len() + head
    = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `std::collections::HashMap::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:104:24
+  --> $DIR/implicit_fail.rs:109:24
    |
 LL |     usize::from(v[i] + map[&0] + tree[&1]) + rest.len() + tail.len() + head.len()
    |                        ^^^^^^^
@@ -265,7 +274,7 @@ LL |     usize::from(v[i] + map[&0] + tree[&1]) + rest.len() + tail.len() + head
    = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `indexes` is declared `pure` but calls `std::collections::BTreeMap::index`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:104:34
+  --> $DIR/implicit_fail.rs:109:34
    |
 LL |     usize::from(v[i] + map[&0] + tree[&1]) + rest.len() + tail.len() + head.len()
    |                                  ^^^^^^^^
@@ -274,7 +283,7 @@ LL |     usize::from(v[i] + map[&0] + tree[&1]) + rest.len() + tail.len() + head
    = help: if the index can be out of range (or the key missing), look it up with `get` (or `get_mut`), which returns `None` instead of panicking
 
 error: `wrapping` is declared `pure` but calls `std::num::Wrapping::div`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:110:5
+  --> $DIR/implicit_fail.rs:115:5
    |
 LL |     a / b
    |     ^^^^^
@@ -284,7 +293,7 @@ LL |     a / b
    = help: if the divisor can be zero, use `checked_div` on the values inside (`a.0.checked_div(b.0)`), which returns `None` instead of panicking
 
 error: `durations` is declared `pure` but calls `std::iter::Iterator::sum`, which may call `<std::time::Duration as std::iter::Sum<&'a std::time::Duration>>::sum`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:117:27
+  --> $DIR/implicit_fail.rs:122:27
    |
 LL |     let total: Duration = all.iter().sum();
    |                           ^^^^^^^^^^^^^^^^
@@ -293,7 +302,7 @@ LL |     let total: Duration = all.iter().sum();
    = note: the claims on `std::time::Duration::sum` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::time::Duration::sum" = "deterministic, effects(may_panic)"`
 
 error: `durations` is declared `pure` but calls `std::time::Instant::add`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:118:5
+  --> $DIR/implicit_fail.rs:123:5
    |
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -302,7 +311,7 @@ LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    = help: use `checked_add`, which returns `None` instead of panicking
 
 error: `durations` is declared `pure` but calls `std::time::Duration::add`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:118:13
+  --> $DIR/implicit_fail.rs:123:13
    |
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -311,7 +320,7 @@ LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    = help: use `checked_add`, which returns `None` instead of panicking, or `saturating_add`, which stops at the bound
 
 error: `durations` is declared `pure` but calls `std::time::Duration::add`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:118:14
+  --> $DIR/implicit_fail.rs:123:14
    |
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |              ^^^^^^^^^^^^^
@@ -320,7 +329,7 @@ LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    = help: use `checked_add`, which returns `None` instead of panicking, or `saturating_add`, which stops at the bound
 
 error: `durations` is declared `pure` but calls `std::time::Duration::mul`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:118:14
+  --> $DIR/implicit_fail.rs:123:14
    |
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |              ^^^^^
@@ -329,7 +338,7 @@ LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    = help: use `checked_mul`, which returns `None` instead of panicking, or `saturating_mul`, which stops at the bound
 
 error: `durations` is declared `pure` but calls `std::time::Duration::from_mins`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:118:30
+  --> $DIR/implicit_fail.rs:123:30
    |
 LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -338,7 +347,7 @@ LL |     start + (d * 2 + total + Duration::from_mins(minutes))
    = help: count the seconds with `checked_mul`, which returns `None` on overflow instead of panicking, and pass them to `Duration::from_secs`
 
 error: `counts_from` is declared `pure` but calls `std::iter::Iterator::next`, which may call `<std::ops::RangeFrom<u8> as std::iter::Iterator>::next`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:126:19
+  --> $DIR/implicit_fail.rs:131:19
    |
 LL |     for (i, _) in (start..).zip(items) {
    |                   ^^^^^^^^^^^^^^^^^^^^
@@ -347,7 +356,7 @@ LL |     for (i, _) in (start..).zip(items) {
    = note: the claims on `std::ops::RangeFrom::next` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"std::ops::RangeFrom::next" = "deterministic, effects(may_panic)"`
 
 error: `counts_from` is declared `pure` but calls `std::ops::RangeFrom::next`, which has effect `may_panic`
-  --> $DIR/implicit_fail.rs:130:21
+  --> $DIR/implicit_fail.rs:135:21
    |
 LL |     n + usize::from(from.next().unwrap_or_default())
    |                     ^^^^^^^^^^^
@@ -356,7 +365,7 @@ LL |     n + usize::from(from.next().unwrap_or_default())
    = help: give the range an end (`start..=u8::MAX`), which stops at the type's maximum instead of stepping past it
 
 error: `deterministic_power` calls `u64::pow`, which has effect `may_panic` that `deterministic_power` does not declare
-  --> $DIR/implicit_fail.rs:136:5
+  --> $DIR/implicit_fail.rs:141:5
    |
 LL |     x.pow(2)
    |     ^^^^^^^^
@@ -364,5 +373,5 @@ LL |     x.pow(2)
    = note: the claims on `u64::pow` come from the built-in table's implicit panics (`implicit_panics` in `dylint.toml`): `"u64::pow" = "deterministic, effects(may_panic)"`
    = help: use `checked_pow`, which returns `None` instead of panicking, or say what overflow does: `wrapping_pow` wraps, `saturating_pow` stops at the bound
 
-error: aborting due to 39 previous errors
+error: aborting due to 40 previous errors
 

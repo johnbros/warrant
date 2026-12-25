@@ -78,6 +78,14 @@ fn arithmetic(a: i32, b: i32) -> Option<i32> {
     Some(c.saturating_sub(a).wrapping_neg() << 3)
 }
 
+// Shifts whose amount is masked as the help on one that is not says to
+// (#127): `usize`'s by its own width.
+#[warrant(pure, deterministic)]
+fn masked_shifts(x: usize, n: u32, k: usize, y: u128, j: u8) -> u128 {
+    let x = x << (n & (usize::BITS - 1)) ^ x >> (k & (usize::BITS as usize - 1));
+    (y >> (j & 127)) ^ x as u128
+}
+
 // `implicit_panics` doesn't select `calls`: std's functions that panic are
 // not charged.
 #[warrant(pure, deterministic)]
@@ -132,6 +140,7 @@ fn main() {
     let _ = constant_operator_calls(&[4], &[-4], Wrapping(2));
     let _ = non_zero(4, 2);
     let _ = arithmetic(1, 2);
+    let _ = masked_shifts(1, 2, 3, 4, 5);
     let _ = calls(2);
     let _ = SCALE;
     let _ = Flag::Low;

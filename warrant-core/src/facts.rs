@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v20: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v21: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -132,8 +132,9 @@
 //! - `gap <hash> <at> <what>...` (v18, #118) for each thing in a function's
 //!   body, its closures included, that Flux passes without checking
 //!   ([`GapKind`]), when `dylint.toml` names a verifier: where it is, a
-//!   [`Location`] or `(unknown)`, then `shift <bits> <code>` (a shift whose
-//!   amount the lint can't bound below the bits), `pointer <code>` (a call
+//!   [`Location`] or `(unknown)`, then `shift <bits> <mask> <code>` (a
+//!   shift whose amount the lint can't bound below the bits; the mask, since
+//!   v21, is what would: `63`, or `(usize::BITS - 1)`, #127), `pointer <code>` (a call
 //!   through a function pointer), `drop <type>` (a destructor from outside
 //!   the workspace, or of the type behind a `dyn`), or `unread` (the body could not be read). `cargo
 //!   warrant prove` records no proof of such a function.
@@ -250,8 +251,9 @@ use crate::{Claims, Marks};
 /// (M4c). `18` adds `gap` and `rests`, what Flux's verdict on a function
 /// does not cover (#118). `19` marks the items whose tokens hold a `cfg`
 /// (#124). `20` adds `module` and `keys`, for the keys of `dylint.toml`
-/// that name nothing (#126).
-pub const FACTS_VERSION: u32 = 20;
+/// that name nothing (#126). `21` gives a `gap` record of a shift the mask
+/// that would bound its amount (#127).
+pub const FACTS_VERSION: u32 = 21;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -537,6 +539,9 @@ pub enum GapKind {
     Shift {
         /// The number of bits the amount must be below: the shifted type's.
         bits: u64,
+        /// What `&` bounds the amount with, as a program writes it: `63`,
+        /// or `(usize::BITS - 1)` (v21, #127).
+        mask: String,
         /// The shift, as the source writes it.
         code: String,
     },
@@ -559,7 +564,7 @@ impl GapKind {
     /// The fields of its record.
     fn fields(&self) -> String {
         match self {
-            GapKind::Shift { bits, code } => format!("shift\t{bits}\t{code}"),
+            GapKind::Shift { bits, mask, code } => format!("shift\t{bits}\t{mask}\t{code}"),
             GapKind::Pointer { code } => format!("pointer\t{code}"),
             GapKind::Drop { name } => format!("drop\t{name}"),
             GapKind::Unread => "unread".to_owned(),
@@ -569,10 +574,13 @@ impl GapKind {
     /// Reads [`GapKind::fields`].
     fn parse(fields: &[&str]) -> Option<GapKind> {
         match *fields {
-            ["shift", bits, code] if !code.is_empty() => Some(GapKind::Shift {
-                bits: bits.parse().ok()?,
-                code: code.to_owned(),
-            }),
+            ["shift", bits, mask, code] if !mask.is_empty() && !code.is_empty() => {
+                Some(GapKind::Shift {
+                    bits: bits.parse().ok()?,
+                    mask: mask.to_owned(),
+                    code: code.to_owned(),
+                })
+            }
             ["pointer", code] if !code.is_empty() => Some(GapKind::Pointer {
                 code: code.to_owned(),
             }),
@@ -604,12 +612,12 @@ impl Gap {
             .as_ref()
             .map_or_else(String::new, |at| format!(" ({at})"));
         match &self.kind {
-            GapKind::Shift { bits, code } => {
+            GapKind::Shift { bits, mask, code } => {
                 let most = bits - 1;
                 format!(
                     "the shift `{code}`{at} panics if its amount is not in 0..={most}, which \
                      Flux does not check and warrant-lint can't rule out; bound the amount in \
-                     the shift itself, as `n & {most}` does"
+                     the shift itself, as `n & {mask}` does"
                 )
             }
             GapKind::Pointer { code } => format!(
@@ -1560,7 +1568,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v20: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v21: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -1781,6 +1789,7 @@ mod tests {
                         at: Location::parse("store/src/pricing.rs:5:9"),
                         kind: GapKind::Shift {
                             bits: 64,
+                            mask: "63".to_owned(),
                             code: "x >> n".to_owned(),
                         },
                     },
@@ -1889,7 +1898,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v20: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v21: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -1917,7 +1926,7 @@ mod tests {
              flux\t00000000000000000000000000000002\t1\tmod pricing\topts(check_overflow = \"none\")\n\
              gap\t00000000000000000000000000000001\t(unknown)\tdrop\tguard::Guard\n\
              gap\t00000000000000000000000000000001\t(unknown)\tunread\n\
-             gap\t00000000000000000000000000000002\tstore/src/pricing.rs:5:9\tshift\t64\tx >> n\n\
+             gap\t00000000000000000000000000000002\tstore/src/pricing.rs:5:9\tshift\t64\t63\tx >> n\n\
              gap\t00000000000000000000000000000002\tstore/src/pricing.rs:5:20\tpointer\tf(x)\n\
              rests\t00000000000000000000000000000001\t00000000000000000000000000000002\tcalls\tpricing::sales_tax\n\
              rests\t00000000000000000000000000000002\t0000000000000000000000000000000c\tdrops\t<ids::Id as std::ops::Drop>::drop\n\
@@ -2011,7 +2020,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v20: crate `frames` (test), warrant-lint 0.0.0\n\
+            "# warrant facts v21: crate `frames` (test), warrant-lint 0.0.0\n\
              tested\tcanonical_frames\tcanonical\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n\
              tested\troundtrip_frames\troundtrip\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n\
              golden\tgolden_frames\tcodec\tcodec::encode_frame\tcodec/golden/frames.hex\n"
@@ -2029,7 +2038,7 @@ mod tests {
             "codec\t00000000000000000000000000000002\troundtrip\t::e\t0000000000000000000000000000000c\tids\t::d",
         ] {
             let text =
-                format!("# warrant facts v20: crate `a` (test), warrant-lint 0.0.0\n{bad}\n");
+                format!("# warrant facts v21: crate `a` (test), warrant-lint 0.0.0\n{bad}\n");
             assert_eq!(Facts::parse(&text), Err(FactsError::Record(2)), "{bad}");
         }
     }
@@ -2110,7 +2119,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v20: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v21: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -2156,7 +2165,7 @@ mod tests {
             Facts::parse("# warrant facts v9: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(9))
         );
-        let header = "# warrant facts v20: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v21: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -2223,7 +2232,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v20"
+            "line 1: the facts are format v1, and this reader reads v21"
         );
     }
 }

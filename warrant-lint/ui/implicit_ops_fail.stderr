@@ -127,7 +127,7 @@ LL |     -(product - a) << n
    |
    = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
    = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["bounds", "division", "overflow"]`
-   = help: say what too far a shift does here: `checked_shl` returns `None`, `wrapping_shl` masks the amount
+   = help: say what too far a shift does here: `x << (n & 31)` masks the amount, as `wrapping_shl` does, and `checked_shl` returns `None`
 
 error: `arithmetic` is declared `pure` but may overflow `i32` in `-`, which has effect `may_panic`
   --> $DIR/implicit_ops_fail.rs:62:6
@@ -185,5 +185,35 @@ LL |     a % b
    = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `division`: `implicit_panics = ["bounds", "division", "overflow"]`
    = help: use `checked_rem`, which returns `None` for a zero divisor instead of panicking, or make the divisor a `NonZero<usize>`: `usize % NonZero<usize>` can't panic
 
-error: aborting due to 18 previous errors
+error: `shifts` is declared `pure` but may shift a `usize` by its width or more in `<<`, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:102:5
+   |
+LL |     x << n ^ x >> k
+   |     ^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: say what too far a shift does here: `x << (n & (usize::BITS - 1))` masks the amount, as `wrapping_shl` does, and `checked_shl` returns `None`
+
+error: `shifts` is declared `pure` but may shift a `usize` by its width or more in `>>`, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:102:14
+   |
+LL |     x << n ^ x >> k
+   |              ^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: say what too far a shift does here: `x >> (n & (usize::BITS as usize - 1))` masks the amount, as `wrapping_shr` does, and `checked_shr` returns `None`
+
+error: `shifts_const` is declared `pure` but may shift a `u128` by its width or more in `>>`, which has effect `may_panic`
+  --> $DIR/implicit_ops_fail.rs:107:5
+   |
+LL |     x >> n
+   |     ^^^^^^
+   |
+   = note: rustc checks this for overflow when it runs, because overflow checks are on in this build (the dev profile's default, which `cargo check` uses); with `overflow-checks = false` it wraps instead, there is no check, and nothing is charged
+   = note: it is charged as `may_panic` because `implicit_panics` in `dylint.toml` selects `overflow`: `implicit_panics = ["bounds", "division", "overflow"]`
+   = help: say what too far a shift does here: `x >> (n & 127)` masks the amount, as `wrapping_shr` does, and `checked_shr` returns `None`; `shifts_const` is a `const fn`, and `Option::unwrap_or` is not a stable `const fn`, so match on the result: `match x.checked_shr(n) { Some(r) => r, None => .. }`
+
+error: aborting due to 21 previous errors
 

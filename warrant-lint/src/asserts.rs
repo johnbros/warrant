@@ -57,6 +57,7 @@
 use std::cell::RefCell;
 
 use rustc_hir::HirId;
+use rustc_hir::def::DefKind;
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_middle::mir::{
     self, AssertKind, BinOp, ClearCrossCrate, Local, Operand, ProjectionElem, Rvalue,
@@ -76,7 +77,12 @@ pub enum Check<'tcx> {
     /// Not `MIN / -1` (`rem`: `MIN % -1`) on signed `ty`.
     NotMinByMinusOne { rem: bool, ty: Ty<'tcx> },
     /// `op` (`Add`, `Sub`, `Mul`, `Shl`, `Shr`) does not overflow `ty`.
-    NoOverflow { op: BinOp, ty: Ty<'tcx> },
+    NoOverflow {
+        op: BinOp,
+        ty: Ty<'tcx>,
+        /// The type of the right operand: for a shift, the amount's.
+        rhs: Ty<'tcx>,
+    },
     /// Negation does not overflow `ty` (it is not `MIN`).
     NoNegOverflow { ty: Ty<'tcx> },
 }
@@ -218,63 +224,100 @@ pub fn constant_argument(
     .flatten()
 }
 
+/// What `&` bounds a shift's amount with, so that the shift can't panic and
+/// is what `wrapping_shl` or `wrapping_shr` does (#127), as a program writes
+/// it after `n & `: `63` for a 64-bit integer, and for `usize`, whose width
+/// is the target's, `(usize::BITS - 1)`, with a cast if the amount's type,
+/// `amount`, is not the `u32` that `BITS` is. `ty` is the type shifted.
+pub fn shift_mask(ty: Ty<'_>, amount: Option<Ty<'_>>, bits: u64) -> String {
+    if !ty.is_ptr_sized_integral() {
+        return (bits - 1).to_string();
+    }
+    match amount.map(|amount| amount.to_string()) {
+        Some(amount) if amount != "u32" => format!("({ty}::BITS as {amount} - 1)"),
+        _ => format!("({ty}::BITS - 1)"),
+    }
+}
+
 /// The shifts of one body whose amount can't be bounded (#118): Flux does
 /// not check a shift's amount, so its verdict on a function with one does
 /// not say the shift can't panic.
 pub struct Shifts<'a, 'tcx> {
-    fold: Fold<'a, 'tcx>,
-    narrowest: u64,
+    /// The body as each pointer width the project builds for reads it, in
+    /// bits, narrowest first.
+    folds: Vec<(u64, Fold<'a, 'tcx>)>,
+}
+
+/// A shift [`Shifts`] can't bound the amount of.
+pub struct Unbounded {
+    /// The number of bits the amount must be below.
+    pub bits: u64,
+    /// The mask that would bound it ([`shift_mask`]).
+    pub mask: String,
 }
 
 impl<'a, 'tcx> Shifts<'a, 'tcx> {
-    /// Those of `body`, of `def`, where the narrowest pointer the project
-    /// builds for has `narrowest` bits.
+    /// Those of `body`, of `def`, where the project builds for pointers of
+    /// `widths` bits, narrowest first.
     pub fn new(
         tcx: TyCtxt<'tcx>,
         def: LocalDefId,
         body: &'a mir::Body<'tcx>,
-        narrowest: u64,
+        widths: &[u64],
     ) -> Self {
-        let mut fold = Fold::new(tcx, def, body);
-        fold.narrowest = Some(narrowest);
-        Shifts { fold, narrowest }
+        Shifts {
+            folds: widths
+                .iter()
+                .map(|&width| {
+                    let mut fold = Fold::new(tcx, def, body);
+                    fold.pointer = Some(width);
+                    (width, fold)
+                })
+                .collect(),
+        }
     }
 
     /// For `value << amount` or `value >> amount` on integers, `None` if
     /// `amount` is known to be a shift `value`'s type allows at every
     /// pointer width the project builds for: a constant, or a value whose
-    /// range says so (`n & 63`, `n % 64`). Otherwise the number of bits it
-    /// must be below: the type's, and for `usize` and `isize` the narrowest
-    /// pointer's.
-    pub fn unbounded(&self, value: &Operand<'tcx>, amount: &Operand<'tcx>) -> Option<u64> {
-        let decls = &self.fold.body.local_decls;
-        let ty = value.ty(decls, self.fold.tcx);
-        let (size, _) = self.fold.int(ty)?;
-        let bits = if ty.is_ptr_sized_integral() {
-            size.min(self.narrowest)
-        } else {
-            size
-        };
-        let range = match self.fold.operand(amount, 0) {
-            Some(Val::Int(value)) => {
-                let (size, signed) = self.fold.int(amount.ty(decls, self.fold.tcx))?;
-                if signed {
-                    Some(Range::point(sign_extend(value, size)))
-                } else {
-                    i128::try_from(value).ok().map(Range::point)
+    /// range says so (`n & 63`, `n % 64`, and for `usize`, `n & (usize::BITS
+    /// - 1)`, #127). Otherwise the bits it must be below, at the first
+    /// width where it may not be: the type's, and for `usize` and `isize`
+    /// the pointer's.
+    pub fn unbounded(&self, value: &Operand<'tcx>, amount: &Operand<'tcx>) -> Option<Unbounded> {
+        self.folds.iter().find_map(|(width, fold)| {
+            let decls = &fold.body.local_decls;
+            let ty = value.ty(decls, fold.tcx);
+            let (size, _) = fold.int(ty)?;
+            let bits = if ty.is_ptr_sized_integral() {
+                size.min(*width)
+            } else {
+                size
+            };
+            let amount_ty = amount.ty(decls, fold.tcx);
+            let range = match fold.operand(amount, 0) {
+                Some(Val::Int(value)) => {
+                    let (size, signed) = fold.int(amount_ty)?;
+                    if signed {
+                        Some(Range::point(sign_extend(value, size)))
+                    } else {
+                        i128::try_from(value).ok().map(Range::point)
+                    }
                 }
+                _ => fold.range(amount, 0),
+            };
+            let allowed = Range {
+                lo: 0,
+                hi: i128::from(bits) - 1,
+            };
+            if range.is_some_and(|range| range.within(allowed)) {
+                return None;
             }
-            _ => self.fold.range(amount, 0),
-        };
-        let allowed = Range {
-            lo: 0,
-            hi: i128::from(bits) - 1,
-        };
-        if range.is_some_and(|range| range.within(allowed)) {
-            None
-        } else {
-            Some(bits)
-        }
+            Some(Unbounded {
+                bits,
+                mask: shift_mask(ty, Some(amount_ty), bits),
+            })
+        })
     }
 }
 
@@ -320,9 +363,10 @@ fn asserts_of<'tcx>(
                     ty: operand_ty(lhs),
                 }
             }
-            AssertKind::Overflow(op, lhs, _) => Check::NoOverflow {
+            AssertKind::Overflow(op, lhs, rhs) => Check::NoOverflow {
                 op: *op,
                 ty: operand_ty(lhs),
+                rhs: operand_ty(rhs),
             },
             AssertKind::OverflowNeg(operand) => Check::NoNegOverflow {
                 ty: operand_ty(operand),
@@ -545,10 +589,10 @@ struct Fold<'a, 'tcx> {
     defs: Vec<Option<Def<'a, 'tcx>>>,
     /// For a local with no definition in `defs`, why, for the diagnostic.
     why: Vec<Option<Source>>,
-    /// The narrowest pointer to answer for (#118), in bits, where it is not
-    /// only the target's: a cast to `usize` or `isize` then keeps a range
-    /// only if that pointer holds all of it.
-    narrowest: Option<u64>,
+    /// The pointer width to answer for (#118), in bits, where it is not the
+    /// target's: a cast to `usize` or `isize` then keeps a range only if
+    /// that pointer holds all of it, and `usize::BITS` is that width (#127).
+    pointer: Option<u64>,
     /// The range found for each local's definition, once worked out.
     found: RefCell<Vec<Option<Option<Range>>>>,
 }
@@ -565,7 +609,7 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
             body,
             defs,
             why,
-            narrowest: None,
+            pointer: None,
             found: RefCell::new(vec![None; n]),
         };
         for data in body.basic_blocks.iter() {
@@ -825,11 +869,11 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
         }
     }
 
-    /// Whether a value in `range`, cast to `to`, is the same at the
-    /// narrowest pointer width answered for (`narrowest`): always, unless
-    /// `to` is `usize` or `isize` and that width can't hold it.
-    fn fits_narrowest(&self, to: Ty<'tcx>, range: Range) -> bool {
-        match self.narrowest {
+    /// Whether a value in `range`, cast to `to`, is the same at the pointer
+    /// width answered for (`pointer`): always, unless `to` is `usize` or
+    /// `isize` and that width can't hold it.
+    fn fits_pointer(&self, to: Ty<'tcx>, range: Range) -> bool {
+        match self.pointer {
             Some(bits) if to.is_ptr_sized_integral() && bits < 128 => {
                 let (lo, hi) = if to.is_signed() {
                     (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1)
@@ -848,7 +892,7 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                 Rvalue::Use(operand, ..) => self.range(operand, depth),
                 Rvalue::Cast(mir::CastKind::IntToInt, operand, to) => self
                     .range(operand, depth)
-                    .filter(|range| self.fits_narrowest(*to, *range)),
+                    .filter(|range| self.fits_pointer(*to, *range)),
                 Rvalue::UnaryOp(UnOp::Neg, operand) => {
                     let range = self.range(operand, depth)?;
                     Some(Range {
@@ -1228,6 +1272,28 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
         }
     }
 
+    /// Whether `constant` is `usize::BITS` or `isize::BITS` itself. A
+    /// constant of the program's own computed from one (`const TOP: u32 =
+    /// usize::BITS - 1`) is not: its value is the target's.
+    fn pointer_bits(&self, constant: &mir::ConstOperand<'tcx>) -> bool {
+        let mir::Const::Unevaluated(value, _) = constant.const_ else {
+            return false;
+        };
+        let (tcx, def) = (self.tcx, value.def);
+        tcx.crate_name(def.krate) == sym::core
+            && tcx
+                .opt_item_name(def)
+                .is_some_and(|name| name.as_str() == "BITS")
+            && tcx.opt_parent(def).is_some_and(|parent| {
+                tcx.def_kind(parent) == (DefKind::Impl { of_trait: false })
+                    && tcx
+                        .type_of(parent)
+                        .instantiate_identity()
+                        .skip_norm_wip()
+                        .is_ptr_sized_integral()
+            })
+    }
+
     fn operand(&self, operand: &Operand<'tcx>, depth: usize) -> Option<Val> {
         if depth > DEPTH {
             return None;
@@ -1242,6 +1308,11 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                         .map(Val::Bool);
                 }
                 self.int(ty)?;
+                if let Some(width) = self.pointer
+                    && self.pointer_bits(constant)
+                {
+                    return Some(Val::Int(u128::from(width)));
+                }
                 constant
                     .const_
                     .try_eval_bits(self.tcx, self.typing_env)
@@ -1297,9 +1368,9 @@ impl<'a, 'tcx> Fold<'a, 'tcx> {
                 } else {
                     bits
                 };
-                if self.narrowest.is_some()
+                if self.pointer.is_some()
                     && !i128::try_from(value)
-                        .is_ok_and(|value| self.fits_narrowest(*to, Range::point(value)))
+                        .is_ok_and(|value| self.fits_pointer(*to, Range::point(value)))
                 {
                     return None;
                 }

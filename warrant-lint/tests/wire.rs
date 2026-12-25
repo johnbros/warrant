@@ -308,13 +308,16 @@ fn bumps_on_a_copy() {
             Some(1)
         )
     );
-    // With a stdout nobody reads, the exit status is the same (#121).
+    // With a stdout nobody reads, the exit status is the same (#121), and
+    // with a stderr nobody reads too (#127).
     for (command, status) in [("check", 1), ("wire", 1), ("facts", 0)] {
-        assert_eq!(
-            status_with_stdout_closed(warrant_command(&wire, &[command])),
-            Some(status),
-            "{command}"
-        );
+        for stderr in [false, true] {
+            assert_eq!(
+                status_with_closed(warrant_command(&wire, &[command]), stderr),
+                Some(status),
+                "{command}, stderr closed: {stderr}"
+            );
+        }
     }
     edit(&types, |text| text.replace(log_body.1, log_body.0));
     assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
@@ -1824,20 +1827,28 @@ fn warrant_command(dir: &Path, args: &[&str]) -> Command {
     command
 }
 
-/// Runs `command` with a stdout nobody reads, as after `| head -1` (#121):
-/// its exit status, after checking it did not panic.
-fn status_with_stdout_closed(mut command: Command) -> Option<i32> {
-    let mut reader = Command::new("git")
-        .arg("--version")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .expect("failed to run `git`");
-    let pipe = reader.stdin.take().expect("stdin is piped");
-    reader.wait().unwrap();
+/// Runs `command` with a stdout nobody reads, as after `| head -1` (#121),
+/// and with `stderr`, a stderr nobody reads either, as after `2>&1 | head
+/// -1` (#127): its exit status, which is 101 if it panicked.
+fn status_with_closed(mut command: Command, stderr: bool) -> Option<i32> {
+    // The write end of a pipe whose reader has exited.
+    let closed_pipe = || {
+        let mut reader = Command::new("git")
+            .arg("--version")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("failed to run `git`");
+        let pipe = reader.stdin.take().expect("stdin is piped");
+        reader.wait().unwrap();
+        Stdio::from(pipe)
+    };
+    command.stdout(closed_pipe()).stderr(if stderr {
+        closed_pipe()
+    } else {
+        Stdio::piped()
+    });
     let output = command
-        .stdout(pipe)
-        .stderr(Stdio::piped())
         .spawn()
         .and_then(|child| child.wait_with_output())
         .expect("failed to run cargo-warrant");
