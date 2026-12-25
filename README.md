@@ -926,6 +926,21 @@ outside golden codec::PROTOCOL_VERSION: fn codec::same
 
 Then, in `cargo warrant diff`, a kept fingerprint whose golden files did not change between the two revisions, and whose changed members are all inside, reads ``kept; golden bytes unchanged: `codec/golden/frames.hex` `` and is coverage, so `--fail-on weakened` lets it through. It stays a weakened warrant when a changed member is outside (``golden bytes do not cover: fn codec::decode_frame``: a refactor of the decoder is not covered), when a golden file of the group changed in the same diff (the bytes moved, and the test was told to accept them), when the golden line or its file is new in that diff (``its golden bytes were first recorded in this change``, checked first, #116), and when the group has none. `cargo warrant risk` can't see which members a keep changed, so it lists a kept group as *tested*, under `tested` with its files and their counts of values, only when its golden bytes reach the whole group (an encoder that is its group's only root); otherwise the group stays asserted, listed with what its golden bytes don't reach. Tested, not proven: the golden bytes cover the values in the file and no others. `check` reports the wire file stale when a golden test is added or removed, and the test targets are checked whenever a wire file has a golden line, or a crate with wire claims depends on `warrant-testing`. Not covered: a `--keep` whose header bytes changed; name the header's constants with `also` instead.
 
+The roots need not encode anything. When a version stands for what a function decides (`#[warrant(wire(version = RULES_VERSION))]` on the rules two builds must agree on), the encode closure calls it and writes its result as bytes:
+
+```rust
+#[test]
+fn golden_fees() {
+    let parcels = [(0, 0), (120, 100), (120, 101), (999, 5000)];
+    warrant_testing::golden("golden/fees.hex", parcels, |(weight, distance)| {
+        rules::fee(weight, distance).to_le_bytes()
+    })
+    .unwrap();
+}
+```
+
+The file then holds the fee of each parcel, and a refactor of `fee` or of a helper it calls, kept with `--keep`, is covered while those fees stay the same. For a method that changes its receiver, make one in the closure, call the method and write out every field that matters: a field left out is not checked.
+
 ## Checking in CI
 
 `cargo warrant check` (#50, provisional) runs `cargo dylint` on the whole workspace, the same way as `--consumers`, and fails if anything is wrong. It needs `cargo-dylint` and the `dylint.toml` above, and writes nothing itself (the lint still writes the snapshot, as in every run). The recommended CI recipe:

@@ -1759,6 +1759,176 @@ fn base_on_a_copy() {
     std::fs::remove_dir_all(&repo).unwrap();
 }
 
+/// A crate of rules, which encode nothing: what they decide is under a
+/// version, as the README's example has it.
+const RULES: &str = r#"//! Fees by weight and distance.
+use warrant_macros::warrant;
+
+/// Raise when any parcel's fee changes.
+pub const RULES_VERSION: u32 = 1;
+
+#[derive(Clone, Copy)]
+pub struct Account {
+    pub owed: u32,
+    pub parcels: u16,
+}
+
+#[warrant(pure, wire(version = RULES_VERSION))]
+pub fn fee(weight: u32, distance: u32) -> u32 {
+    let base = rounded(weight / 10);
+    if distance > 100 { base * 2 } else { base }
+}
+
+fn rounded(x: u32) -> u32 {
+    x / 5 * 5
+}
+
+impl Account {
+    #[warrant(pure, wire(version = RULES_VERSION))]
+    pub fn charge(&mut self, weight: u32, distance: u32) {
+        self.owed += fee(weight, distance);
+        self.parcels += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn golden_fees() {
+        let parcels = [(0, 0), (120, 100), (120, 101), (999, 5000)];
+        warrant_testing::golden("golden/fees.hex", parcels, |(weight, distance)| {
+            fee(weight, distance).to_le_bytes()
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn golden_account() {
+        let days = [&[][..], &[(120, 100), (999, 101)]];
+        warrant_testing::golden("golden/account.hex", days, |parcels| {
+            let mut account = Account { owed: 0, parcels: 0 };
+            for &(weight, distance) in parcels {
+                account.charge(weight, distance);
+            }
+            let mut out = account.owed.to_le_bytes().to_vec();
+            out.extend(account.parcels.to_le_bytes());
+            out
+        })
+        .unwrap();
+    }
+}
+"#;
+
+/// Golden bytes back a keep of a group whose roots encode nothing: the
+/// encode closure calls the root and writes what it decided as bytes.
+#[test]
+fn golden_on_rules() {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let repo = Path::new(env!("CARGO_TARGET_TMPDIR")).join("golden-rules");
+    if repo.exists() {
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let root = root.canonicalize().unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(
+        repo.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"rules\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n\
+             [dependencies]\nwarrant-macros = {{ path = {:?} }}\n\n\
+             [dev-dependencies]\nwarrant-testing = {{ path = {:?} }}\n\n\
+             [lints.rust]\nunexpected_cfgs = {{ level = \"warn\", check-cfg = \
+             ['cfg(dylint_lib, values(any()))'] }}\n",
+            root.join("warrant-macros"),
+            root.join("warrant-testing"),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("dylint.toml"),
+        "[warrant_lint]\nsnapshot = \"warrant\"\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
+    std::fs::write(repo.join("src/lib.rs"), RULES).unwrap();
+    let cargo = |args: &[&str]| -> bool {
+        let mut command = Command::new("cargo");
+        command.current_dir(&repo).args(args);
+        scrub_env(&mut command);
+        command
+            .output()
+            .expect("failed to run cargo")
+            .status
+            .success()
+    };
+    let run = |args: &[&str]| -> (String, Option<i32>) {
+        let output = warrant(&repo, args);
+        (stdout(&output), output.status.code())
+    };
+    assert!(cargo(&["generate-lockfile", "--offline"]));
+    let golden_tests = || cargo(&["test", "--quiet", "--locked", "--lib"]);
+    assert!(!golden_tests(), "the first run writes the files");
+    assert!(golden_tests());
+    let (out, code) = run(&["wire"]);
+    assert_eq!(code, Some(0), "{out}");
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "--quiet", "-m", "base"]);
+    let wire = std::fs::read_to_string(repo.join("warrant/rules.lib.wire")).unwrap();
+    assert!(
+        wire.contains("  roots: rules::Account::charge, rules::fee\n")
+            && wire.ends_with(
+                "golden rules::RULES_VERSION `golden/account.hex`: 2 values, by \
+                 `rules::tests::golden_account`\n\
+                 golden rules::RULES_VERSION `golden/fees.hex`: 4 values, by \
+                 `rules::tests::golden_fees`\n"
+            ),
+        "{wire}"
+    );
+
+    // A refactor of a helper no test names: the fees are the same, and the
+    // keep is covered.
+    let lib = repo.join("src/lib.rs");
+    edit(&lib, |text| text.replace("x / 5 * 5\n", "x - x % 5\n"));
+    assert!(golden_tests());
+    let (out, code) = run(&["check"]);
+    assert_eq!(code, Some(1), "{out}");
+    let (out, code) = run(&["wire", "--keep", "rules::RULES_VERSION"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    let (out, code) = run_plain(&repo, &["diff", "--fail-on", "weakened", "HEAD"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("  coverage:\n    version rules::RULES_VERSION = 1, ")
+            && out.contains(
+                "      fingerprint changed under version 1, kept; golden bytes unchanged: \
+             `golden/account.hex`, `golden/fees.hex`\n      changed: fn rules::rounded\n"
+            ),
+        "{out}"
+    );
+    let (risk, _) = run_plain(&repo, &["risk"]);
+    assert!(risk.contains("1 tested (kept, golden bytes)"), "{risk}");
+    git(&repo, &["commit", "--quiet", "-am", "refactored, kept"]);
+
+    // A fee that changes: the test fails, and a keep over the regenerated
+    // files is a weakened warrant.
+    edit(&lib, |text| {
+        text.replace("distance > 100", "distance >= 100")
+    });
+    assert!(!golden_tests());
+    assert!(golden_tests());
+    let (out, code) = run(&["wire", "--keep", "rules::RULES_VERSION"]);
+    assert_eq!(code, Some(0), "{out}");
+    let (out, code) = run_plain(&repo, &["diff", "--fail-on", "weakened", "HEAD"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("golden bytes changed: `golden/account.hex`, `golden/fees.hex`"),
+        "{out}"
+    );
+}
+
 /// Copies the fixture to `to`, leaving out `target/`, with `warrant-macros`
 /// and `warrant-testing` found from there.
 fn copy_fixture(to: &Path) {

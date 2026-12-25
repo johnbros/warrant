@@ -218,6 +218,8 @@ Don't start later milestones without being asked.
   `cargo test`); in `also_on_a_copy`, the `also` constants raised,
   lowered and removed, and an inner bump; and in `base_on_a_copy`,
   `wire --base` after a bump not yet merged, and with a revision too old.
+  `golden_on_rules` writes a crate of its own whose wire roots encode
+  nothing, and backs a keep of them with golden bytes.
   `wire_files` also runs the fixture's tests, which must leave
   `codec/golden/` as committed (on a difference the new files are copied
   into the fixture, to review and commit).
