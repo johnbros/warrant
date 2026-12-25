@@ -831,9 +831,12 @@ error: the code that encodes under `codec::PROTOCOL_VERSION` changed and it is s
   = note: end added: core::<u32>::to_be_bytes
   = note: end removed: core::<u32>::to_le_bytes
   = help: bump `codec::PROTOCOL_VERSION` and run `cargo warrant wire`, or, if the bytes really are the same (a refactor, a rename), run `cargo warrant wire --keep codec::PROTOCOL_VERSION`; then commit `warrant/codec.lib.wire`
+  = help: if this branch already raised `codec::PROTOCOL_VERSION` and is not merged yet, run `cargo warrant wire --base <rev>` instead, with the revision it will merge into (such as `origin/main`): it compares with the record committed there
 ```
 
 A comment or a reformat moves nothing; a field reordered moves its type, a tag changed its constant, a retargeted `use` shows as one function removed and another added. `cargo warrant wire` writes a bumped group and refuses one whose code changed under the same version (exit 1), or whose version went down: a number old peers or old files may hold would be reused. `--keep <const>` writes the new fingerprint under the old version, marked `# kept from fp <hex>`: a person says the bytes did not change, and nothing checked it. `check` also reports a wire file that is stale (a bump not yet recorded, a group with no block, a block no claim names), and with `--since` selects the members that hold one.
+
+A version raised on a branch need not rise again when the code changes once more before merging, since nobody has it yet (#123). `cargo warrant wire --base origin/main` compares each group with the wire files committed at that revision, and says so first, instead of with the ones in the working tree: a version raised since then is written as it is, with no mark, and a group whose code changed under the version `origin/main` has is still refused. Don't use `--keep` for this: it would record that the bytes did not change (`cargo warrant diff` lists such a mark beside the raise). `--base` with `--keep` says the bytes are the same as at that revision; a keep the working tree's file already records stands without it. Name the revision the branch will merge into: with an older one, `wire` and `check` accept a change to a version that is already merged, which `cargo warrant diff` against the merged revision then reports as voided.
 
 A format versioned by more than one constant (a layout version and a rules version, both in the header) names the others with `also`, repeatable (#106):
 

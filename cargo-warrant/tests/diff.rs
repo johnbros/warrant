@@ -431,6 +431,32 @@ fn fails_before_the_build() {
             .collect();
         assert_eq!(repo.warrant("ws", &args), nothing, "{command:?}");
     }
+
+    // `wire --base` reads its base as `diff` does (#123).
+    for (rev, error) in [
+        ("nosuch", "`nosuch` is not a revision of this repository"),
+        (
+            "HEAD~1",
+            "`dylint.toml` at `HEAD~1`: sets no `[warrant_lint] snapshot` directory, so it has \
+             no wire files to compare with",
+        ),
+        ("HEAD", "`HEAD:claims/codec.lib.wire`: line 1: "),
+    ] {
+        if rev == "HEAD~1" {
+            repo.write("ws/dylint.toml", "[warrant_lint]\n");
+            repo.commit("no snapshot");
+            repo.write("ws/dylint.toml", "[warrant_lint]\nsnapshot = \"claims\"\n");
+            repo.write("ws/claims/codec.lib.wire", "<<<<<<< HEAD\n");
+            repo.commit("a wire file that does not read");
+            repo.write("ws/dylint.toml", "[warrant_lint]\nsnapshot = \"warrant\"\n");
+        }
+        let (out, stderr, code) = repo.warrant("ws", &["wire", "--base", rev]);
+        assert_eq!((out.as_str(), code), ("", 2), "{rev}");
+        assert!(
+            stderr.starts_with(&format!("error: {error}")),
+            "{rev}: {stderr}"
+        );
+    }
 }
 
 /// `[warrant_lint] implicit_panics` (#57, #70) is read from each side's

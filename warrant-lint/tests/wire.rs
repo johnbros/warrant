@@ -64,6 +64,13 @@
 //! the fingerprint before, so `risk` lists both as asserted (kept); a real
 //! raise of each clears the mark.
 //!
+//! `base_on_a_copy` raises the protocol's version, records it, and changes
+//! its encoder again before merging (#123): `wire` refuses, naming
+//! `--base`; `wire --base <rev>`, with the revision merged into, writes the
+//! group plainly, over a `--keep` made in between too, whose mark `diff`
+//! names beside the raise. Then the same with a version already merged and
+//! an older `<rev>`: `wire` and `check` pass, and `diff` says voided.
+//!
 //! Needs `cargo-dylint` and `dylint-link` on `PATH`, as `tests/shop.rs`
 //! does. Fingerprints are digests of source tokens and paths, so the
 //! expected outputs are the same on every machine with the pinned
@@ -238,12 +245,21 @@ codec.lib.wire: golden codec::LOG_VERSION `codec/golden/log.hex`: unchanged
 codec.lib.wire: golden codec::PROTOCOL_VERSION `codec/golden/frames.hex`: unchanged
 ";
 
-/// The help under a fingerprint changed under the same version.
+/// The helps under a fingerprint changed under the same version, for a
+/// constant of `codec`.
 fn bump_help(constant: &str) -> String {
+    bump_help_in(constant, "codec.lib.wire")
+}
+
+/// [`bump_help`], for a constant whose group is in `file`.
+fn bump_help_in(constant: &str, file: &str) -> String {
     format!(
         "  = help: bump `{constant}` and run `cargo warrant wire`, or, if the bytes really are \
          the same (a refactor, a rename), run `cargo warrant wire --keep {constant}`; then \
-         commit `warrant/codec.lib.wire`\n"
+         commit `warrant/{file}`\n  \
+         = help: if this branch already raised `{constant}` and is not merged yet, run `cargo \
+         warrant wire --base <rev>` instead, with the revision it will merge into (such as \
+         `origin/main`): it compares with the record committed there\n"
     )
 }
 
@@ -1376,9 +1392,7 @@ wire relay.lib.wire
          out.extend_from_slice(&doc.turn.to_le_bytes());\n",
     );
     edit(&codec, |text| text.replace(reordered.0, reordered.1));
-    let relay_help = "  = help: bump `relay::BUNDLE_VERSION` and run `cargo warrant wire`, or, if \
-                      the bytes really are the same (a refactor, a rename), run `cargo warrant \
-                      wire --keep relay::BUNDLE_VERSION`; then commit `warrant/relay.lib.wire`\n";
+    let relay_help = bump_help_in("relay::BUNDLE_VERSION", "relay.lib.wire");
     assert_eq!(
         run(&["check"]),
         (
@@ -1585,6 +1599,135 @@ wire relay.lib.wire
         "{risk}"
     );
     assert!(!risk.contains("kept from"), "{risk}");
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn base_on_a_copy() {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (repo, wire) = repo_copy("base");
+    let run = |args: &[&str]| -> (String, Option<i32>) {
+        let output = warrant(&wire, args);
+        (stdout(&output), output.status.code())
+    };
+    // What `wire` said of the protocol's group, and before every group.
+    let protocol = |out: &str| -> String {
+        out.lines()
+            .filter(|line| line.starts_with("compared") || line.contains("PROTOCOL_VERSION` ="))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    };
+    let compared = |rev: &str| {
+        let commit = git_output(&repo, &["rev-parse", rev]);
+        format!(
+            "compared with the wire files committed at `{rev}` ({})\n",
+            &commit[..12]
+        )
+    };
+    let wire_file = wire.join("warrant/codec.lib.wire");
+    let marked = || {
+        std::fs::read_to_string(&wire_file)
+            .unwrap()
+            .contains("# kept from")
+    };
+    let codec = wire.join("codec/src/lib.rs");
+    git(&repo, &["tag", "merged"]);
+
+    // The protocol raised, recorded and committed on a branch.
+    edit(&codec, |text| {
+        text.replace("PROTOCOL_VERSION: u16 = 3", "PROTOCOL_VERSION: u16 = 4")
+            .replace(
+                "    out.push(TAG_FRAME | frame.tag);\n",
+                "    out.push(TAG_FRAME | frame.tag);\n    out.push(1);\n",
+            )
+    });
+    assert_eq!(run(&["wire"]).1, Some(0));
+    git(&repo, &["commit", "--quiet", "-am", "raised"]);
+
+    // Changed again before merging: refused, and the help names `--base`.
+    edit(&codec, |text| {
+        text.replace("    out.push(1);\n", "    out.push(2);\n")
+    });
+    let refused = format!(
+        "error: the code that encodes under `codec::PROTOCOL_VERSION` changed and it is still \
+         4\n  = note: changed: fn codec::encode_frame\n{}",
+        bump_help("codec::PROTOCOL_VERSION")
+    );
+    assert_eq!(
+        run(&["check"]),
+        (format!("{refused}\ncheck failed: 1 error\n"), Some(1))
+    );
+    let (out, code) = run(&["wire"]);
+    assert_eq!(code, Some(1));
+    assert!(out.ends_with(&format!("\n{refused}")), "{out}");
+
+    // The false way out, `--keep`: `diff` names the mark beside the raise,
+    // which is coverage all the same.
+    assert_eq!(
+        run(&["wire", "--keep", "codec::PROTOCOL_VERSION"]).1,
+        Some(0)
+    );
+    assert!(marked());
+    let (out, code) = run_plain(&wire, &["diff", "merged"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        out.contains("  coverage:\n    version codec::PROTOCOL_VERSION = 3 -> 4, fp "),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "\n      version 3 -> 4\n      marked kept from fp bb6a5206d00ec43f: the fingerprint \
+             changed again after the version was raised, and a person says the bytes did not\n"
+        ),
+        "{out}"
+    );
+
+    // The right one: compared with the revision merged into, the version is
+    // raised, and written with no mark.
+    let (out, code) = run(&["wire", "--base", "merged"]);
+    assert_eq!(
+        (protocol(&out), code),
+        (
+            format!(
+                "{}codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: written, version 3 -> 4\n",
+                compared("merged")
+            ),
+            Some(0)
+        )
+    );
+    assert!(!marked());
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    let (out, code) = run_plain(&wire, &["diff", "merged"]);
+    assert_eq!(code, Some(0));
+    assert!(!out.contains("kept from"), "{out}");
+
+    // Version 4 merged, then changed with no bump: an older revision hides
+    // it from `wire` and `check`, and `diff` against what is merged shows
+    // it as voided.
+    git(&repo, &["commit", "--quiet", "-am", "merged"]);
+    git(&repo, &["tag", "merged-too"]);
+    edit(&codec, |text| {
+        text.replace("    out.push(2);\n", "    out.push(3);\n")
+    });
+    let (out, code) = run(&["wire", "--base", "merged-too"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        out.contains(
+            "\nerror: the code that encodes under `codec::PROTOCOL_VERSION` changed since \
+             `merged-too` and it is still 4\n"
+        ),
+        "{out}"
+    );
+    assert_eq!(run(&["wire", "--base", "merged"]).1, Some(0));
+    assert_eq!(run(&["check"]), ("check passed\n".to_owned(), Some(0)));
+    let (out, code) = run_plain(&wire, &["diff", "merged-too"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        out.starts_with(
+            "wire codec.lib.wire\n  voided:\n    version codec::PROTOCOL_VERSION = 4, "
+        ) && out.contains("\n      fingerprint changed without a version bump (still 4)\n"),
+        "{out}"
+    );
     std::fs::remove_dir_all(&repo).unwrap();
 }
 

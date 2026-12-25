@@ -1520,7 +1520,10 @@ pub(crate) fn read_all(
 ///   warrant weakened; not kept: voided (`wire` and `check` don't let this
 ///   through, so a file written by hand or by an older tool);
 /// - a higher version: coverage, with a note if the fingerprint did not
-///   move; a lower one: voided;
+///   move, and a line for the head block's mark if it has one (#123); a
+///   lower one: voided;
+/// - the base block's mark gone under the same version: voided, as a
+///   fingerprint changed and not kept is (#123);
 /// - an open end added: warrant weakened; removed: strengthened; open
 ///   ends are compared by name and reason, so one whose `, in ...` note
 ///   alone changed is neither, and is listed as a line of no class (#114);
@@ -1842,6 +1845,34 @@ fn wire_entry(
                     ))
                 }
             }
+            // A mark beside a raised version (#123): a keep since the bump.
+            if let (false, Some(from)) = (versioning.raised.is_empty(), new.kept_from) {
+                changes.push(Change::new(
+                    None,
+                    format!(
+                        "marked kept from fp {from}: the fingerprint changed again after the version was raised, and a person says the bytes did not"
+                    ),
+                ));
+            }
+            // The mark of a version neither raised nor changed (#123): gone,
+            // the record says the version was first recorded with this
+            // fingerprint, which the base says it was not.
+            if versioning.raised.is_empty() && same_fp && old.kept_from != new.kept_from {
+                changes.push(match (old.kept_from, new.kept_from) {
+                    (Some(from), None) => Change::new(
+                        Some(Class::Voided),
+                        format!(
+                            "its mark `kept from fp {from}` removed without a version bump (still {})",
+                            new.version
+                        ),
+                    ),
+                    (_, Some(from)) => Change::new(
+                        Some(Class::Weakened),
+                        format!("marked kept from fp {from}, which the base does not say"),
+                    ),
+                    (None, None) => unreachable!("the marks differ"),
+                });
+            }
             for line in crate::wire::moved(old, new) {
                 let class = if line.starts_with("open end added: ") {
                     Some(Class::Weakened)
@@ -1853,7 +1884,7 @@ fn wire_entry(
                 changes.push(Change::new(class, line));
             }
             if changes.iter().all(|change| change.class.is_none()) {
-                // Only lines no class covers (a mark or a root's name):
+                // Only lines no class covers (a root's name):
                 // listed as coverage.
                 changes.insert(
                     0,
@@ -3423,6 +3454,61 @@ wire codec.lib.wire
                 "version `codec::V`: `7, fp aaaaaaaaaaaaaaaa` → `8, fp aaaaaaaaaaaaaaaa`"
             ),
             "{markdown}"
+        );
+    }
+
+    /// A block's `kept from` mark beside a version raised, which changes no
+    /// class, and one gone, or new, with nothing raised (#123).
+    #[test]
+    fn wire_marks() {
+        let block = |constant: &str, version: &str, fp: &str, mark: &str| {
+            format!(
+                "version codec::{constant} = {version}, fp {fp}\n  roots: codec::encode\n  \
+                 fn codec::encode 1111111111111111\n{mark}"
+            )
+        };
+        let (a, b) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb");
+        let from_a = "  # kept from fp aaaaaaaaaaaaaaaa\n";
+        let from_c = "  # kept from fp cccccccccccccccc\n";
+        let base = wire(
+            &[
+                block("ERASED", "2", b, from_a),
+                block("MARKED", "2", a, ""),
+                block("NAMED", "2 (also codec::R = 7)", b, from_a),
+                block("RAISED", "1", a, from_a),
+                block("REWRITTEN", "2", b, from_a),
+            ]
+            .join("\n"),
+        );
+        let head = wire(
+            &[
+                block("ERASED", "2", b, ""),
+                block("MARKED", "2", a, from_c),
+                block("NAMED", "2 (also codec::R = 8)", b, ""),
+                block("RAISED", "2", b, from_c),
+                block("REWRITTEN", "2", a, ""),
+            ]
+            .join("\n"),
+        );
+        assert_eq!(
+            report(&[base], &[head]).to_string(),
+            "\
+wire codec.lib.wire
+  voided:
+    version codec::ERASED = 2, fp bbbbbbbbbbbbbbbb
+      its mark `kept from fp aaaaaaaaaaaaaaaa` removed without a version bump (still 2)
+    version codec::REWRITTEN = 2, fp bbbbbbbbbbbbbbbb -> aaaaaaaaaaaaaaaa
+      fingerprint changed without a version bump (still 2)
+  warrant weakened:
+    version codec::MARKED = 2, fp aaaaaaaaaaaaaaaa
+      marked kept from fp cccccccccccccccc, which the base does not say
+  coverage:
+    version codec::NAMED = 2 (also codec::R = 7 -> 8), fp bbbbbbbbbbbbbbbb
+      also codec::R 7 -> 8 with no change the fingerprint sees: the change may be in what it can't see (open ends, std), or the bump is not needed
+    version codec::RAISED = 1 -> 2, fp aaaaaaaaaaaaaaaa -> bbbbbbbbbbbbbbbb
+      version 1 -> 2
+      marked kept from fp cccccccccccccccc: the fingerprint changed again after the version was raised, and a person says the bytes did not
+"
         );
     }
 

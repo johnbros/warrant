@@ -77,8 +77,10 @@ Don't start later milestones without being asked.
   `--check` compares instead. `wire` (M4a) runs `cargo dylint` as `check`
   does, groups the roots of `wire(...)` claims by constant across the
   workspace and writes each group's fingerprint to
-  `<snapshot>/<crate>.<lib|bin>.wire` (`warrant-core/src/wire.rs` is the
-  format, the groups, `write` and `check`; `fingerprint.rs`'s `Joined` the
+  `<snapshot>/<crate>.<lib|bin>.wire`, against the files there or, with
+  `--base <rev>` (#123), those committed at a revision
+  (`warrant-core/src/wire.rs` is the format, the groups, `write`,
+  `write_against` and `check`; `fingerprint.rs`'s `Joined` the
   workspace closure); `check` compares the wire files, and `diff` and
   `risk` read them. When a unit makes a `roundtrip(...)` or `canonical(...)`
   claim or a wire file has evidence lines (M4b), `check` and `wire` run
@@ -208,11 +210,12 @@ Don't start later milestones without being asked.
   the evidence lines as tests stop covering a claim, a test target breaks
   and the claims are removed; in `golden_on_a_copy`, kept fingerprints
   with and without golden bytes (it runs the fixture's golden tests with
-  `cargo test`); and in `also_on_a_copy`, the `also` constants raised,
-  lowered and removed, and an inner bump. `wire_files` also runs the
-  fixture's tests, which must leave `codec/golden/` as committed (on a
-  difference the new files are copied into the fixture, to review and
-  commit).
+  `cargo test`); in `also_on_a_copy`, the `also` constants raised,
+  lowered and removed, and an inner bump; and in `base_on_a_copy`,
+  `wire --base` after a bump not yet merged, and with a revision too old.
+  `wire_files` also runs the fixture's tests, which must leave
+  `codec/golden/` as committed (on a difference the new files are copied
+  into the fixture, to review and commit).
 - `fixtures/fx/`: a one-package workspace of fixed-point kernels that Flux
   checks (`[package.metadata.flux] enabled = true`, `flux::` attributes
   behind `cfg(flux)`), with a runtime shift, a call by pointer and a

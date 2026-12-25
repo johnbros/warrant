@@ -39,11 +39,12 @@
 //! pins, on the members that enable it and writes each unit's proofs file,
 //! or with `--check` compares them with the committed ones ([`prove`]).
 //!
-//! `cargo warrant wire [--keep <CONST>]...` (M4a) checks the workspace the
-//! same way, groups the functions with a `wire(version = PATH)` claim by
+//! `cargo warrant wire [--base <rev>] [--keep <CONST>]...` (M4a) checks the
+//! workspace the same way, groups the functions with a `wire(version = PATH)` claim by
 //! constant, and writes each group's fingerprint into the wire files
 //! (`warrant_core::wire`), refusing a group whose code changed under the
-//! same version; `check` compares the files with the run. From M4b, when a
+//! same version, against the files on disk or, with `--base` (#123), those
+//! committed at a revision; `check` compares the files with the run. From M4b, when a
 //! function makes a `roundtrip(...)` or `canonical(...)` claim (or a wire
 //! file records one), both also check the test targets, a second run with
 //! `--tests` ([`collect::collect_tests`]), and `wire` writes an evidence
@@ -83,7 +84,7 @@ Usage: cargo warrant diff [--dir <dir>] [--fail-on <class>] [--format <format>]
                           [--format <format>] <base> [-- <dylint args>...]
        cargo warrant risk [--dir <dir>] [--format <format>] [<rev>]
        cargo warrant check [--since <base>] [-- <dylint args>...]
-       cargo warrant wire [--keep <const>]... [-- <dylint args>...]
+       cargo warrant wire [--base <rev>] [--keep <const>]... [-- <dylint args>...]
        cargo warrant facts [-- <dylint args>...]
        cargo warrant prove [--check] [-p <package>]... [--lib] [--bin <name>]...
                            [-- <dylint args>...]
@@ -159,6 +160,16 @@ constant, or, if the bytes really are the same, pass `--keep <const>`
 lower than the file's is refused too. It needs every target of the workspace
 checked, with no error.
 
+With `--base <rev>`, `wire` compares each group with the wire files committed
+at git revision <rev> (read as `diff` reads its base) instead of those in the
+working tree, and says so first. Use it, with the revision the branch will
+merge into, when a version the branch already raised needs its record written
+again: nobody has the new version yet, so it need not rise twice, and the group
+is written as it is, with no mark. `--keep` then says that the bytes are the
+same as at <rev>; a keep the working tree's file already records stands. If <rev>
+is older than a version already merged, the record written may hide a change to
+it: `cargo warrant diff` against the merged revision reports it as voided.
+
 When a function makes a `#[warrant(roundtrip(DECODER))]` or
 `#[warrant(canonical(DECODER))]` claim, `wire` and `check` also check the
 workspace's test targets (`cargo check --tests`, after the first run passed),
@@ -213,6 +224,8 @@ Options:
   --since <base>
                 For `check`: check what changed since <base> and what may hold
                 claims (see above).
+  --base <rev>  For `wire`: compare with the wire files committed at <rev>
+                instead of those in the working tree (see above).
   --keep <const>
                 For `wire`: write the changed fingerprint of this constant's
                 group under its unchanged version, marked kept (repeatable).
@@ -271,9 +284,8 @@ fn main() -> ExitCode {
         Subcommand::Check { dylint, since } => {
             check(dylint, since.as_deref()).map(|(notes, found)| check_text(&notes, &found))
         }
-        Subcommand::Wire { keep, dylint } => {
-            wire(keep, dylint).map(|(text, refused)| (text, ExitCode::from(u8::from(refused))))
-        }
+        Subcommand::Wire { keep, base, dylint } => wire(keep, base.as_deref(), dylint)
+            .map(|(text, refused)| (text, ExitCode::from(u8::from(refused)))),
         Subcommand::Facts { dylint } => facts(dylint).map(|text| (text, ExitCode::SUCCESS)),
         Subcommand::Prove(command) => workspace_root()
             .and_then(|root| prove::prove(&root, command))
@@ -352,10 +364,11 @@ enum Subcommand {
         dylint: Vec<String>,
         since: Option<String>,
     },
-    /// `cargo warrant wire` (M4a), with the constants to keep and what to
-    /// pass to `cargo dylint`.
+    /// `cargo warrant wire` (M4a), with the constants to keep, the revision
+    /// of `--base` (#123) and what to pass to `cargo dylint`.
     Wire {
         keep: Vec<String>,
+        base: Option<String>,
         dylint: Vec<String>,
     },
     /// `cargo warrant facts`, with what to pass to `cargo dylint`.
@@ -470,8 +483,23 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
         }
         "wire" => {
             let mut keep = Vec::new();
+            let mut base = None;
             let mut rest = rest.iter();
             while let Some(arg) = rest.next() {
+                let revision = if arg == "--base" {
+                    Some(rest.next().ok_or("`--base` needs a revision")?.clone())
+                } else {
+                    arg.strip_prefix("--base=").map(str::to_owned)
+                };
+                if let Some(revision) = revision {
+                    if revision.is_empty() {
+                        return Err("`--base` needs a revision".to_owned());
+                    }
+                    if base.replace(revision).is_some() {
+                        return Err("`--base` given twice".to_owned());
+                    }
+                    continue;
+                }
                 let constant = if arg == "--keep" {
                     Some(rest.next().ok_or("`--keep` needs a constant")?.clone())
                 } else {
@@ -492,6 +520,7 @@ fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
             }
             return Ok(Some(Subcommand::Wire {
                 keep,
+                base,
                 dylint: dylint.unwrap_or_default(),
             }));
         }
@@ -1039,11 +1068,12 @@ fn wire_groups(
 
 /// `cargo warrant wire` (M4a): runs `cargo dylint`, computes the wire
 /// groups and writes the wire files, keeping the changed fingerprints of
-/// the constants in `keep`. Returns what it did, and whether a group was
+/// the constants in `keep`, against the files there or, with `base`, those
+/// committed at that revision (#123). Returns what it did, and whether a group was
 /// refused. Fails, writing nothing, when the run left a target unchecked
 /// or reported an error: a group can reach any crate, so every one must
 /// be checked.
-fn wire(keep: &[String], dylint: &[String]) -> Result<(String, bool), String> {
+fn wire(keep: &[String], base: Option<&str>, dylint: &[String]) -> Result<(String, bool), String> {
     let root = workspace_root()?;
     let dir = Side::WorkingTree.configured_dir(&root).map_err(|error| {
         if error.ends_with(NO_SNAPSHOT) {
@@ -1055,6 +1085,11 @@ fn wire(keep: &[String], dylint: &[String]) -> Result<(String, bool), String> {
         }
     })?;
     let existing = wire_files(&Side::WorkingTree.snapshot_files(&root, Some(&dir))?.1);
+    // Read before the build, which it need not wait for to fail.
+    let base = match base {
+        Some(rev) => Some(BaseWire::read(&root, rev)?),
+        None => None,
+    };
     let collected = collect::collect(&root, dylint)?;
     if collected.errors > 0 || !collected.succeeded {
         return Err(
@@ -1092,7 +1127,14 @@ fn wire(keep: &[String], dylint: &[String]) -> Result<(String, bool), String> {
             ));
         }
     };
-    let written = warrant_core::wire::write(&groups, &evidence, &existing, &dir, keep)?;
+    let written = warrant_core::wire::write_against(
+        &groups,
+        &evidence,
+        &existing,
+        &dir,
+        keep,
+        base.as_ref().map(BaseWire::as_base).as_ref(),
+    )?;
     let dir_path = root.join(&dir);
     for (name, text) in &written.files {
         let path = dir_path.join(name);
@@ -1115,6 +1157,53 @@ fn wire(keep: &[String], dylint: &[String]) -> Result<(String, bool), String> {
         );
     }
     Ok((text, written.refused()))
+}
+
+/// The wire files `cargo warrant wire --base <rev>` compares with (#123).
+struct BaseWire {
+    rev: String,
+    commit: String,
+    dir: String,
+    files: Vec<(String, String)>,
+}
+
+impl BaseWire {
+    /// Reads them as `diff` reads its base: the commit `rev` names, and the
+    /// directory its own `dylint.toml` does. Fails if there is none, or a
+    /// file there does not read.
+    fn read(root: &Path, rev: &str) -> Result<BaseWire, String> {
+        let side = Side::revision(root, rev)?;
+        let (dir, files) = side.snapshot_files(root, None).map_err(|error| {
+            // `wire` takes no `--dir`.
+            match error.strip_suffix("; pass `--dir`") {
+                Some(problem) => format!("{problem}, so it has no wire files to compare with"),
+                None => error,
+            }
+        })?;
+        let files = wire_files(&files);
+        for (name, text) in &files {
+            warrant_core::wire::WireFile::parse(text)
+                .map_err(|error| format!("`{rev}:{dir}/{name}`: {error}"))?;
+        }
+        let Side::Revision { name, commit } = side else {
+            unreachable!("a revision");
+        };
+        Ok(BaseWire {
+            rev: name,
+            commit,
+            dir,
+            files,
+        })
+    }
+
+    fn as_base(&self) -> warrant_core::wire::Base<'_> {
+        warrant_core::wire::Base {
+            rev: &self.rev,
+            commit: &self.commit,
+            dir: &self.dir,
+            files: &self.files,
+        }
+    }
 }
 
 /// `cargo warrant facts`: the joined facts of the workspace, by path.
@@ -1820,6 +1909,7 @@ mod tests {
             parse(&["wire"]),
             Ok(Some(Subcommand::Wire {
                 keep: Vec::new(),
+                base: None,
                 dylint: Vec::new()
             }))
         );
@@ -1837,13 +1927,33 @@ mod tests {
             ]),
             Ok(Some(Subcommand::Wire {
                 keep: strings(&["codec::PROTOCOL_VERSION", "codec::SAVE_VERSION"]),
+                base: None,
                 dylint: strings(&["--path", "lint"])
             }))
         );
+        for args in [
+            &["wire", "--base", "origin/main", "--keep", "a::B"][..],
+            &["wire", "--keep=a::B", "--base=origin/main"][..],
+        ] {
+            assert_eq!(
+                parse(args),
+                Ok(Some(Subcommand::Wire {
+                    keep: strings(&["a::B"]),
+                    base: Some("origin/main".to_owned()),
+                    dylint: Vec::new()
+                }))
+            );
+        }
         assert_eq!(parse(&["wire", "--help"]), Ok(None));
         for (args, error) in [
             (&["wire", "--keep"][..], "`--keep` needs a constant"),
             (&["wire", "--keep="][..], "`--keep` needs a constant"),
+            (&["wire", "--base"][..], "`--base` needs a revision"),
+            (&["wire", "--base="][..], "`--base` needs a revision"),
+            (
+                &["wire", "--base", "a", "--base=b"][..],
+                "`--base` given twice",
+            ),
             (&["wire", "main"][..], "unexpected argument `main`"),
             (
                 &["wire", "--since", "a"][..],

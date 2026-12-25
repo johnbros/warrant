@@ -1587,8 +1587,14 @@ impl Versioning {
 
 /// The error for a version lowered: the first constant of `versioning`
 /// lowered, the others in notes. `constant` is the group's own; `place`
-/// the file.
-fn lowered_error(constant: &str, versioning: &Versioning, place: &str) -> Diagnostic {
+/// the file; `base` the revision compared with, if not the working tree.
+fn lowered_error(
+    constant: &str,
+    versioning: &Versioning,
+    place: &str,
+    base: Option<&Base>,
+) -> Diagnostic {
+    let record = record_place(place, base);
     let (name, was, is) = &versioning.lowered[0];
     let whose = if name == constant {
         String::new()
@@ -1606,12 +1612,20 @@ fn lowered_error(constant: &str, versioning: &Versioning, place: &str) -> Diagno
         ));
     }
     Diagnostic {
-        message: format!("`{name}` is {is}, lower than the {was} `{place}` records{whose}"),
+        message: format!("`{name}` is {is}, lower than the {was} `{record}` records{whose}"),
         at: None,
         notes,
-        helps: vec![format!(
-            "raise `{name}` above {was}; if a bump was undone, restore `{place}` from git instead"
-        )],
+        helps: vec![match base {
+            None => format!(
+                "raise `{name}` above {was}; if a bump was undone, restore `{place}` from git \
+                 instead"
+            ),
+            Some(base) => format!(
+                "raise `{name}` above {was}; if `{0}` raised it since this branch left it, merge \
+                 `{0}` first",
+                base.rev
+            ),
+        }],
     }
 }
 
@@ -1623,15 +1637,17 @@ fn changed_error(
     old: &Block,
     new: &Block,
     place: &str,
+    base: Option<&Base>,
     groups: &[Group],
     blocks: &dyn Fn(&str) -> Option<Block>,
 ) -> Diagnostic {
     let constant = &new.constant;
-    let mut helps = vec![bump_help(constant, place)];
+    let mut helps = bump_helps(constant, place, base);
     helps.extend(envelope_help(old, new, groups, blocks));
+    let since = base.map_or(String::new(), |base| format!(" since `{}`", base.rev));
     Diagnostic {
         message: format!(
-            "the code that encodes under `{constant}` changed and it is still {}",
+            "the code that encodes under `{constant}` changed{since} and it is still {}",
             old.version_text()
         ),
         at: None,
@@ -1707,13 +1723,72 @@ fn envelope_help(
     helps
 }
 
-/// The help for a fingerprint changed under the same version.
-fn bump_help(constant: &str, place: &str) -> String {
-    format!(
-        "bump `{constant}` and run `cargo warrant wire`, or, if the bytes really are the same \
-         (a refactor, a rename), run `cargo warrant wire --keep {constant}`; then commit \
-         `{place}`"
-    )
+/// The helps for a fingerprint changed under the same version: bump or
+/// keep, and, when the record compared with is the working tree's, that a
+/// version raised on a branch not merged yet need not rise again (#123).
+fn bump_helps(constant: &str, place: &str, base: Option<&Base>) -> Vec<String> {
+    match base {
+        None => vec![
+            format!(
+                "bump `{constant}` and run `cargo warrant wire`, or, if the bytes really are the \
+                 same (a refactor, a rename), run `cargo warrant wire --keep {constant}`; then \
+                 commit `{place}`"
+            ),
+            format!(
+                "if this branch already raised `{constant}` and is not merged yet, run `cargo \
+                 warrant wire --base <rev>` instead, with the revision it will merge into (such \
+                 as `origin/main`): it compares with the record committed there"
+            ),
+        ],
+        Some(Base { rev, .. }) => vec![format!(
+            "bump `{constant}` and run `cargo warrant wire --base {rev}` again, or, if the bytes \
+             really are the same as at `{rev}` (a refactor, a rename), add `--keep {constant}`; \
+             then commit `{place}`"
+        )],
+    }
+}
+
+/// The record `cargo warrant wire --base <rev>` compares with (#123): the
+/// wire files committed at a revision.
+#[derive(Clone, Copy, Debug)]
+pub struct Base<'a> {
+    /// The revision, as given.
+    pub rev: &'a str,
+    /// The commit it names, in full.
+    pub commit: &'a str,
+    /// The snapshot directory its own `dylint.toml` names.
+    pub dir: &'a str,
+    /// Its wire files, `(file name, text)`.
+    pub files: &'a [(String, String)],
+}
+
+impl Base<'_> {
+    /// What `wire` says first: the revision compared with, and its commit.
+    fn heading(&self) -> String {
+        let commit = self.commit.get(..12).unwrap_or(self.commit);
+        let named = if self.commit.starts_with(self.rev) {
+            format!("`{}`", self.rev)
+        } else {
+            format!("`{}` ({commit})", self.rev)
+        };
+        if self.files.is_empty() {
+            format!("compared with {named}, which has no wire files")
+        } else {
+            format!("compared with the wire files committed at {named}")
+        }
+    }
+}
+
+/// How an error names the record at `place`, `<dir>/<file>`: with the
+/// revision and its own directory, as git does, when it is a base's.
+fn record_place(place: &str, base: Option<&Base>) -> String {
+    match base {
+        None => place.to_owned(),
+        Some(base) => {
+            let file = place.rsplit('/').next().unwrap_or(place);
+            format!("{}:{}/{file}", base.rev, base.dir)
+        }
+    }
 }
 
 /// What [`write`] did with one group or block.
@@ -1763,6 +1838,9 @@ pub enum EvidenceOutcome {
 /// What [`write`] decided.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Written {
+    /// The revision compared with, when it is not the files replaced
+    /// (`--base`, #123), as [`Written`]'s text says first.
+    pub base: Option<String>,
     /// The files to write, by name, with their new text, or `None` to
     /// remove one; only those that change.
     pub files: Vec<(String, Option<String>)>,
@@ -1805,11 +1883,42 @@ pub fn write(
     dir: &str,
     keep: &[String],
 ) -> Result<Written, String> {
+    write_against(groups, evidence, existing, dir, keep, None)
+}
+
+/// [`write`], comparing with the record committed at a revision (`base`,
+/// `cargo warrant wire --base <rev>`, #123) instead of with the files it is
+/// about to replace: what is written is what `write` would write had the
+/// base's files been put back first. So a version raised since the base is
+/// written plainly, whatever the working tree's block says, and a mark the
+/// base's own block has is kept while its version is. The files replaced
+/// still say two things: a keep already recorded in them, of the
+/// fingerprint as it is now under the base's version, stands without a new
+/// `--keep`; and a group refused keeps its block there (the base's, if
+/// there is none). One that does not read is written again.
+pub fn write_against(
+    groups: &[Group],
+    evidence: &Evidences,
+    existing: &[(String, String)],
+    dir: &str,
+    keep: &[String],
+    base: Option<&Base>,
+) -> Result<Written, String> {
+    // The files compared with, and those replaced.
     let mut files: BTreeMap<String, WireFile> = BTreeMap::new();
-    for (name, text) in existing {
-        let file = WireFile::parse(text).map_err(|error| format!("`{dir}/{name}`: {error}"))?;
+    let (record, record_dir) = match base {
+        None => (existing, dir.to_owned()),
+        Some(base) => (base.files, format!("{}:{}", base.rev, base.dir)),
+    };
+    for (name, text) in record {
+        let file =
+            WireFile::parse(text).map_err(|error| format!("`{record_dir}/{name}`: {error}"))?;
         files.insert(name.clone(), file);
     }
+    let replaced: BTreeMap<&String, WireFile> = existing
+        .iter()
+        .filter_map(|(name, text)| Some((name, WireFile::parse(text).ok()?)))
+        .collect();
     for constant in keep {
         if !groups.iter().any(|group| group.block.constant == *constant) {
             let known: Vec<String> = groups
@@ -1841,7 +1950,10 @@ pub fn write(
             .find_map(|file| file.block(constant))
             .cloned()
     };
-    let mut written = Written::default();
+    let mut written = Written {
+        base: base.map(Base::heading),
+        ..Written::default()
+    };
     let mut new_files: BTreeMap<String, Vec<Block>> = BTreeMap::new();
     for group in groups {
         let file = group.file.clone().expect("checked above");
@@ -1850,6 +1962,12 @@ pub fn write(
         let constant = new.constant.clone();
         let old = files.get(&file).and_then(|f| f.block(&constant));
         let kept = keep.contains(&constant);
+        // The block the working tree holds, when another is compared with.
+        let working = base.and_then(|_| replaced.get(&file)?.block(&constant));
+        let refused = |old: &Block, error| {
+            let block = working.unwrap_or(old);
+            (block.clone(), Outcome::Refused(error))
+        };
         // Whether a further constant named with nothing raised kept the
         // group's mark (#115).
         let mut carried = false;
@@ -1862,10 +1980,7 @@ pub fn write(
                     bumped: versioning.bumped(),
                 };
                 if !versioning.lowered.is_empty() {
-                    (
-                        old.clone(),
-                        Outcome::Refused(lowered_error(&constant, &versioning, &place)),
-                    )
+                    refused(old, lowered_error(&constant, &versioning, &place, base))
                 } else if !versioning.raised.is_empty() {
                     // A real bump: old bytes are refused from now on, and
                     // the mark goes.
@@ -1897,14 +2012,17 @@ pub fn write(
                         written()
                     };
                     (block, outcome)
-                } else if kept {
+                } else {
                     let from = old.kept_from.unwrap_or(old.fingerprint);
                     let mut block = new.clone();
                     block.kept_from = Some(from);
-                    (block, Outcome::Kept { from })
-                } else {
-                    let error = changed_error(old, new, &place, groups, &recorded);
-                    (old.clone(), Outcome::Refused(error))
+                    // With a base, a keep made since it stands (#123).
+                    if kept || working == Some(&block) {
+                        (block, Outcome::Kept { from })
+                    } else {
+                        let error = changed_error(old, new, &place, base, groups, &recorded);
+                        refused(old, error)
+                    }
                 }
             }
         };
@@ -1918,7 +2036,7 @@ pub fn write(
                         "its version was bumped, so it is written as it is"
                     }
                     Outcome::Written { .. } => "its fingerprint did not change",
-                    _ => "its version is lower than the file's",
+                    _ => "its version is lower than the one recorded",
                 }
             ));
         }
@@ -1941,6 +2059,25 @@ pub fn write(
                     block.version_text(),
                     Outcome::Removed,
                 ));
+            }
+        }
+    }
+    // So are those written since the base, which has none.
+    if base.is_some() {
+        for (name, file) in &replaced {
+            for block in &file.blocks {
+                if written
+                    .outcomes
+                    .iter()
+                    .all(|(file, constant, ..)| (file, constant) != (*name, &block.constant))
+                {
+                    written.outcomes.push((
+                        (*name).clone(),
+                        block.constant.clone(),
+                        block.version_text(),
+                        Outcome::Removed,
+                    ));
+                }
             }
         }
     }
@@ -2017,8 +2154,9 @@ pub fn write(
     written
         .evidence
         .sort_by(|a, b| (&a.0, a.1.key()).cmp(&(&b.0, b.1.key())));
-    let names: BTreeSet<&String> = files
-        .keys()
+    let names: BTreeSet<&String> = existing
+        .iter()
+        .map(|(name, _)| name)
         .chain(new_files.keys())
         .chain(evidence.files())
         .collect();
@@ -2061,9 +2199,13 @@ pub fn write(
 }
 
 impl fmt::Display for Written {
-    /// One line per group or block, ``codec.lib.wire: `codec::V` = 3:
+    /// The revision compared with, if it is not the files replaced, then
+    /// one line per group or block, ``codec.lib.wire: `codec::V` = 3:
     /// unchanged``, with a refusal's error after it, then the notes.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(base) = &self.base {
+            writeln!(f, "{base}")?;
+        }
         for (file, constant, version, outcome) in &self.outcomes {
             let what = match outcome {
                 Outcome::Unchanged => "unchanged".to_owned(),
@@ -2211,7 +2353,7 @@ pub fn check(
         }
         let versioning = Versioning::of(old, new);
         if !versioning.lowered.is_empty() {
-            found.push(lowered_error(constant, &versioning, &place));
+            found.push(lowered_error(constant, &versioning, &place, None));
         } else if versioning.bumped() || old.fingerprint == new.fingerprint {
             if versioning == Versioning::default() {
                 continue;
@@ -2237,7 +2379,7 @@ pub fn check(
                 helps: vec![run_wire(&place)],
             });
         } else {
-            found.push(changed_error(old, new, &place, groups, &recorded));
+            found.push(changed_error(old, new, &place, None, groups, &recorded));
         }
     }
     for (name, file) in &read {
@@ -3211,7 +3353,10 @@ mod tests {
              still 3\n  = note: changed: fn types::bytes::put_u32\n  = help: bump \
              `codec::PROTOCOL_VERSION` and run `cargo warrant wire`, or, if the bytes really \
              are the same (a refactor, a rename), run `cargo warrant wire --keep \
-             codec::PROTOCOL_VERSION`; then commit `warrant/codec.lib.wire`\n"
+             codec::PROTOCOL_VERSION`; then commit `warrant/codec.lib.wire`\n  = help: if this \
+             branch already raised `codec::PROTOCOL_VERSION` and is not merged yet, run `cargo \
+             warrant wire --base <rev>` instead, with the revision it will merge into (such as \
+             `origin/main`): it compares with the record committed there\n"
         );
 
         // A bump writes that group; the other is still refused.
@@ -3329,6 +3474,305 @@ mod tests {
             )
             .unwrap_err()
             .contains("names no version constant")
+        );
+    }
+
+    /// `cargo warrant wire --base <rev>` (#123): the record compared with is
+    /// the base's, whatever the working tree's files say.
+    #[test]
+    fn what_wire_writes_against_a_base() {
+        const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+        const PROTOCOL: &str = "codec::PROTOCOL_VERSION";
+        const SAVE: &str = "codec::SAVE_VERSION";
+        let named = |text: &str| vec![("codec.lib.wire".to_owned(), text.to_owned())];
+        let run = |units: &[Facts],
+                   base: &[(String, String)],
+                   working: &[(String, String)],
+                   keep: &[&str]| {
+            let keep: Vec<String> = keep.iter().map(|k| (*k).to_owned()).collect();
+            let base = Base {
+                rev: "main",
+                commit: COMMIT,
+                dir: "claims",
+                files: base,
+            };
+            write_against(
+                &groups(units, &origins()),
+                &Evidences::new(),
+                working,
+                "warrant",
+                &keep,
+                Some(&base),
+            )
+            .unwrap()
+        };
+        let outcome = |written: &Written, constant: &str| {
+            written
+                .outcomes
+                .iter()
+                .find(|(_, c, ..)| c == constant)
+                .map(|(.., outcome)| outcome.clone())
+                .unwrap()
+        };
+        let block = |written: &Written, constant: &str| {
+            let text = written.files[0].1.as_deref().unwrap();
+            WireFile::parse(text)
+                .unwrap()
+                .block(constant)
+                .unwrap()
+                .clone()
+        };
+        // `types::bytes::put_u32` as `body`, which both groups reach.
+        let with = |mut units: Vec<Facts>, body: &str| {
+            units[0].items[1].digest = item_digest(body);
+            units
+        };
+        let bumped = |changes: &[&str]| Outcome::Written {
+            changes: changes.iter().map(|c| (*c).to_owned()).collect(),
+            bumped: true,
+        };
+        let base = named(&file_text(&units("3", "1")));
+        let first = WireFile::parse(&base[0].1).unwrap();
+
+        // The issue's case: raised and recorded, then changed again. The
+        // working tree's record refuses it; the base's does not, and the
+        // block has no mark, whatever a `--keep` made since then left.
+        let once = named(&file_text(&with(
+            units("4", "2"),
+            "fn put_u32() { once(); }",
+        )));
+        let twice = with(units("4", "2"), "fn put_u32() { twice(); }");
+        let keep = [PROTOCOL.to_owned(), SAVE.to_owned()];
+        let written = write(
+            &groups(&twice, &origins()),
+            &Evidences::new(),
+            &once,
+            "warrant",
+            &[],
+        )
+        .unwrap();
+        assert!(written.refused());
+        let kept = write(
+            &groups(&twice, &origins()),
+            &Evidences::new(),
+            &once,
+            "warrant",
+            &keep,
+        )
+        .unwrap();
+        let kept = named(kept.files[0].1.as_deref().unwrap());
+        assert!(kept[0].1.contains("# kept from fp "));
+        for working in [&once, &kept] {
+            let written = run(&twice, &base, working, &[]);
+            assert_eq!(
+                written.to_string(),
+                "compared with the wire files committed at `main` (0123456789ab)\n\
+                 codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: written, version 3 -> 4\n\
+                 codec.lib.wire: `codec::SAVE_VERSION` = 2: written, version 1 -> 2\n"
+            );
+            assert_eq!(
+                written.files[0].1.as_deref(),
+                Some(file_text(&twice).as_str())
+            );
+        }
+
+        // A file that does not read (a merge's markers) is written again;
+        // one at the base is an error, naming the revision.
+        let conflict = named("<<<<<<< HEAD\n");
+        let written = run(&twice, &base, &conflict, &[]);
+        assert_eq!(
+            written.files[0].1.as_deref(),
+            Some(file_text(&twice).as_str())
+        );
+        let error = write_against(
+            &groups(&twice, &origins()),
+            &Evidences::new(),
+            &once,
+            "warrant",
+            &[],
+            Some(&Base {
+                rev: "main",
+                commit: COMMIT,
+                dir: "claims",
+                files: &conflict,
+            }),
+        )
+        .unwrap_err();
+        assert!(
+            error.starts_with("`main:claims/codec.lib.wire`: line 1: "),
+            "{error}"
+        );
+
+        // No file at the base: every group is new, and written as it is.
+        let written = run(&twice, &[], &once, &[]);
+        assert!(written.to_string().starts_with(
+            "compared with `main` (0123456789ab), which has no wire files\n\
+             codec.lib.wire: `codec::PROTOCOL_VERSION` = 4: added\n"
+        ));
+        assert_eq!(
+            written.files[0].1.as_deref(),
+            Some(file_text(&twice).as_str())
+        );
+        // So is one group new since it, changed again under its first
+        // version, beside one that is not.
+        let mut only_protocol = first.clone();
+        only_protocol.blocks.truncate(1);
+        let written = run(
+            &with(units("3", "1"), "fn put_u32() { twice(); }"),
+            &named(&only_protocol.render()),
+            &base,
+            &[],
+        );
+        assert_eq!(outcome(&written, SAVE), Outcome::Added);
+        assert_eq!(block(&written, SAVE).kept_from, None);
+        // And one the base has not, dropped since: its block goes.
+        let mut fewer = units("3", "1");
+        fewer[1].wire.truncate(2);
+        let written = run(&fewer, &named(&only_protocol.render()), &base, &[]);
+        assert_eq!(outcome(&written, SAVE), Outcome::Removed);
+        assert_eq!(outcome(&written, PROTOCOL), Outcome::Unchanged);
+        assert_eq!(
+            written.files,
+            [("codec.lib.wire".to_owned(), Some(only_protocol.render()))]
+        );
+
+        // Changed since the base under its version: refused, saying since
+        // when, and the working tree's block stays, or, with none there,
+        // the base's.
+        let changed = with(units("3", "2"), "fn put_u32() { twice(); }");
+        let written = run(&changed, &base, &once, &[]);
+        let Outcome::Refused(error) = outcome(&written, PROTOCOL) else {
+            panic!("{written}");
+        };
+        assert_eq!(
+            error.to_string(),
+            "error: the code that encodes under `codec::PROTOCOL_VERSION` changed since `main` \
+             and it is still 3\n  = note: changed: fn types::bytes::put_u32\n  = help: bump \
+             `codec::PROTOCOL_VERSION` and run `cargo warrant wire --base main` again, or, if \
+             the bytes really are the same as at `main` (a refactor, a rename), add `--keep \
+             codec::PROTOCOL_VERSION`; then commit `warrant/codec.lib.wire`\n"
+        );
+        assert_eq!(outcome(&written, SAVE), bumped(&["version 1 -> 2"]));
+        assert_eq!(block(&written, PROTOCOL).version, "4");
+        let written = run(&changed, &base, &[], &[]);
+        assert_eq!(
+            Some(&block(&written, PROTOCOL)),
+            first.block("codec::PROTOCOL_VERSION")
+        );
+        // `--keep` says the bytes are the base's: marked from its record.
+        // For a version raised since, it keeps nothing.
+        let written = run(&changed, &base, &once, &[PROTOCOL, SAVE]);
+        let from = first.block(PROTOCOL).unwrap().fingerprint;
+        assert_eq!(outcome(&written, PROTOCOL), Outcome::Kept { from });
+        assert_eq!(block(&written, PROTOCOL).kept_from, Some(from));
+        assert_eq!(outcome(&written, SAVE), bumped(&["version 1 -> 2"]));
+        assert_eq!(block(&written, SAVE).kept_from, None);
+        assert_eq!(
+            written.notes,
+            [
+                "`--keep codec::SAVE_VERSION` kept nothing: its version was bumped, so it is \
+                 written as it is"
+            ]
+        );
+        // The keep now recorded stands without the option, until the code
+        // changes again.
+        let working = named(written.files[0].1.as_deref().unwrap());
+        let written = run(&changed, &base, &working, &[]);
+        assert_eq!(outcome(&written, PROTOCOL), Outcome::Kept { from });
+        assert!(!written.refused() && written.files.is_empty());
+        let again = with(changed.clone(), "fn put_u32() { thrice(); }");
+        assert!(matches!(
+            outcome(&run(&again, &base, &working, &[]), PROTOCOL),
+            Outcome::Refused(_)
+        ));
+
+        // Lower than the base's: refused, naming the base's file.
+        let written = run(&units("2", "1"), &base, &once, &[]);
+        let Outcome::Refused(error) = outcome(&written, PROTOCOL) else {
+            panic!("{written}");
+        };
+        assert_eq!(
+            error.to_string(),
+            "error: `codec::PROTOCOL_VERSION` is 2, lower than the 3 \
+             `main:claims/codec.lib.wire` records\n  = note: a number that old peers or old \
+             files may already hold would be reused for another encoding\n  = help: raise \
+             `codec::PROTOCOL_VERSION` above 3; if `main` raised it since this branch left it, \
+             merge `main` first\n"
+        );
+        // A bump undone: the base's record is back.
+        let written = run(&units("3", "1"), &base, &once, &[]);
+        assert_eq!(outcome(&written, PROTOCOL), Outcome::Unchanged);
+        assert_eq!(
+            written.files,
+            [(base[0].0.clone(), Some(base[0].1.clone()))]
+        );
+
+        // The base's own mark: kept while its version is, and gone with a
+        // raise.
+        let mut marked = first.clone();
+        for block in &mut marked.blocks {
+            block.kept_from = Some(Digest(1));
+        }
+        let marked = named(&marked.render());
+        let written = run(&units("3", "2"), &marked, &once, &[]);
+        assert_eq!(outcome(&written, PROTOCOL), Outcome::Unchanged);
+        assert_eq!(block(&written, PROTOCOL).kept_from, Some(Digest(1)));
+        assert_eq!(block(&written, SAVE).kept_from, None);
+        let written = run(&changed, &marked, &once, &[PROTOCOL]);
+        assert_eq!(
+            outcome(&written, PROTOCOL),
+            Outcome::Kept { from: Digest(1) }
+        );
+
+        // Further constants (#106, #115), against a base of the older
+        // format v1: one raised since is a bump, one named since with
+        // nothing raised marks the block from the base's fingerprint, though
+        // it was raised after it was named, which the base can't show.
+        let rules = named(&file_text(&also_units("3", "7", true)));
+        let raised = with(also_units("3", "8", true), "fn put_u32() { twice(); }");
+        let written = run(&raised, &rules, &rules, &[]);
+        assert_eq!(
+            outcome(&written, PROTOCOL),
+            bumped(&["also codec::RULES 7 -> 8"])
+        );
+        assert_eq!(block(&written, PROTOCOL).kept_from, None);
+        assert!(base[0].1.starts_with("# warrant wire v1: "));
+        let written = run(&raised, &base, &rules, &[]);
+        assert_eq!(
+            outcome(&written, PROTOCOL),
+            bumped(&[
+                "also codec::RULES = 8 added",
+                &format!("kept from fp {from}, as nothing was raised")
+            ])
+        );
+        assert!(
+            written.files[0]
+                .1
+                .as_deref()
+                .unwrap()
+                .starts_with("# warrant wire v2: ")
+        );
+
+        // A constant that moved to another file (the crate's binary) is
+        // another group there, as it is without a base: added, and the block
+        // at the base removed, which `diff` reports.
+        let mut moved = units("3", "1");
+        moved[1].kind = "bin".to_owned();
+        let written = run(&moved, &base, &base, &[]);
+        assert_eq!(
+            written.to_string(),
+            "compared with the wire files committed at `main` (0123456789ab)\n\
+             codec.bin.wire: `codec::PROTOCOL_VERSION` = 3: added\n\
+             codec.bin.wire: `codec::SAVE_VERSION` = 1: added\n\
+             codec.lib.wire: `codec::PROTOCOL_VERSION` = 3: removed: no `wire(...)` claim names \
+             it any more\n\
+             codec.lib.wire: `codec::SAVE_VERSION` = 1: removed: no `wire(...)` claim names it \
+             any more\n"
+        );
+        assert_eq!(
+            written.files[1],
+            ("codec.lib.wire".to_owned(), None),
+            "{written}"
         );
     }
 
