@@ -117,6 +117,7 @@ use rustc_session::Session;
 
 use rustc_span::{DesugaringKind, ExpnKind, MacroKind, Span, sym};
 use warrant_core::implicit::{ImplicitPanics, PanicKind, Panics};
+use warrant_core::unmatched;
 use warrant_core::widths::{self, PointerWidths};
 use warrant_core::{Claims, Effect, Entry, Found, Property};
 
@@ -415,6 +416,12 @@ declare_lint! {
     /// workspace, in the build of its first library (or binary) by name.
     /// Both ask cargo what the workspace's targets are (`cargo metadata
     /// --offline`); if it can't say, nothing is reported.
+    ///
+    /// Cargo caches a crate's warnings with the crate, so after another
+    /// crate or binary is added or removed a plain `cargo dylint` run may
+    /// repeat an old one of these or leave out a new one. `cargo warrant
+    /// check` decides again from every crate it checked, and prints its own
+    /// instead (#126).
     ///
     /// ### Why is this bad?
     ///
@@ -718,6 +725,7 @@ pub fn register_lints(sess: &Session, lint_store: &mut LintStore) {
         WARRANT_IDEMPOTENT,
         WARRANT_IMPL_EXCEEDS_DEFAULT,
         WARRANT_UNKNOWN_CALLEE,
+        WARRANT_UNMATCHED_DEFAULT,
         WARRANT_UNVERIFIED,
         WARRANT_TESTED,
         WARRANT_WIRE,
@@ -913,6 +921,10 @@ impl<'tcx> LateLintPass<'tcx> for Warrant {
             (wire_roots, wire_also),
             codec_claims,
             self.reach.given(cx.tcx),
+            (
+                crate_modules(cx.tcx, &collected.crate_name, false),
+                key_level(cx.tcx),
+            ),
             self.workspace(),
             |impl_fn| {
                 self.governing(cx, impl_fn)
@@ -5270,30 +5282,7 @@ impl Warrant {
     /// the crate's plus its tests, which the crate's own build reports for.
     fn check_default_keys(&self, cx: &LateContext<'_>) {
         let tcx = cx.tcx;
-        // Each key, how a warning names its entry, and what comes of a key
-        // that names nothing.
-        let keys: Vec<(&str, String, &str)> = self
-            .config
-            .defaults
-            .entries()
-            .map(|entry| {
-                (
-                    entry.pattern.as_str(),
-                    format!("the default `{entry}` in `dylint.toml`"),
-                    "so it covers nothing",
-                )
-            })
-            .chain(self.config.implicit.modules.entries().map(|(key, value)| {
-                (
-                    key,
-                    format!(
-                        "the key `\"{key}\" = {value}` in `[warrant_lint.implicit_panics]` in \
-                         `dylint.toml`"
-                    ),
-                    "so it charges nothing",
-                )
-            }))
-            .collect();
+        let keys = unmatched::keys(&self.config.defaults, &self.config.implicit.modules);
         if keys.is_empty() || tcx.sess.opts.test {
             return;
         }
@@ -5302,124 +5291,65 @@ impl Warrant {
             return;
         }
         // A binary has an entry point; a library does not.
-        let kind_rank = if tcx.entry_fn(()).is_some() { 1 } else { 0 };
-        let workspace = || self.workspace();
+        let bin = tcx.entry_fn(()).is_some();
         let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").ok();
-        let mut unmatched: Vec<(String, String, String)> = Vec::new();
+        let mut unmatched: Vec<unmatched::Unmatched> = Vec::new();
 
         // Module paths in this crate.
         let own: Vec<_> = keys
             .iter()
-            .filter(|(key, ..)| {
-                key.strip_prefix(krate.as_str())
-                    .is_some_and(|rest| rest.starts_with("::"))
-            })
+            .filter(|key| key.is_module() && key.krate() == krate)
             .collect();
         // A library leaves its keys to a binary of the same crate name,
         // which sees the library's modules as well as its own.
-        let deferred = kind_rank == 0
+        let deferred = !bin
             && !own.is_empty()
-            && workspace().is_none_or(|ws| {
-                ws.targets.iter().any(|target| {
-                    target.crate_name == krate
-                        && target.kinds.iter().any(|kind| kind == "bin")
-                        && manifest_dir.as_deref() == Some(target.package_dir.as_str())
+            && self.workspace().is_none_or(|ws| {
+                ws.crates().iter().any(|target| {
+                    target.name == krate
+                        && target.bin
+                        && manifest_dir.as_deref() == Some(target.dir.as_str())
                 })
             });
         if !own.is_empty() && !deferred {
-            let modules = crate_modules(tcx, &krate, kind_rank == 1);
-            for &&(key, ref entry, so) in &own {
-                if modules.iter().any(|module| module == key) {
-                    continue;
-                }
-                let (parent, _) = key.rsplit_once("::").expect("a module path has a crate");
-                let mut parent = parent;
-                while !modules.iter().any(|module| module == parent) {
-                    parent = match parent.rsplit_once("::") {
-                        Some((up, _)) => up,
-                        None => break,
-                    };
-                }
-                let children: Vec<String> = modules
-                    .iter()
-                    .filter_map(|module| module.strip_prefix(parent)?.strip_prefix("::"))
-                    .filter(|rest| !rest.contains("::"))
-                    .map(|name| format!("`{parent}::{name}`"))
-                    .collect();
-                let help = if children.is_empty() {
-                    format!("`{parent}` has no modules; a key for it is `\"{parent}\"`")
-                } else {
-                    format!("the modules in `{parent}` are {}", join_list(children))
-                };
-                unmatched.push((
-                    format!("{entry} names no module of crate `{krate}`, {so}"),
-                    help,
-                    "a module compiled out by `cfg` in this build is not seen; if that is why, \
-                     allow `warrant_unmatched_default` in this crate's root"
-                        .into(),
-                ));
-            }
+            let modules = crate_modules(tcx, &krate, bin).into_iter().collect();
+            let crates = self.workspace().map(|ws| ws.crates()).unwrap_or_default();
+            unmatched.extend(
+                own.iter()
+                    .filter_map(|key| unmatched::no_module(key, &modules, &crates)),
+            );
         }
 
         // Crate names, in the build of the workspace's first library (or
         // binary) by name.
-        if let Some(ws) = workspace() {
-            let first = ws
-                .targets
-                .iter()
-                .filter_map(|target| {
-                    let rank = if target.kinds.iter().any(|k| k == "lib" || k == "proc-macro") {
-                        0
-                    } else if target.kinds.iter().any(|k| k == "bin") {
-                        1
-                    } else {
-                        return None;
-                    };
-                    Some((
-                        target.crate_name.as_str(),
-                        rank,
-                        target.package_dir.as_str(),
-                    ))
-                })
-                .min();
-            let reporter = first.is_some_and(|(name, rank, dir)| {
-                name == krate && rank == kind_rank && manifest_dir.as_deref() == Some(dir)
+        if let Some(ws) = self.workspace() {
+            let crates = ws.crates();
+            let reporter = unmatched::speaker(&crates).is_some_and(|first| {
+                first.name == krate
+                    && first.bin == bin
+                    && manifest_dir.as_deref() == Some(first.dir.as_str())
             });
             if reporter {
-                for &(key, ref entry, so) in &keys {
-                    let name = key.split("::").next().unwrap_or(key);
+                for key in &keys {
+                    let name = key.krate();
                     if ws.has_target(name) || ws.crates.binary_search(&name.to_owned()).is_ok() {
                         continue;
                     }
-                    let mut names: Vec<String> = ws
-                        .targets
-                        .iter()
-                        .filter(|t| {
-                            t.kinds
-                                .iter()
-                                .any(|k| matches!(k.as_str(), "lib" | "bin" | "proc-macro"))
-                        })
-                        .map(|t| format!("`{}`", t.crate_name))
-                        .collect();
-                    names.sort();
-                    names.dedup();
-                    unmatched.push((
-                        format!(
-                            "{entry} names crate `{name}`, which is not in the workspace or among \
-                             its dependencies, {so}"
-                        ),
-                        format!(
-                            "a key starts with a crate's name as rustc spells it, with `_` for \
-                             `-`; the workspace's crates are {}",
-                            join_list(names)
-                        ),
-                        format!("checked once for the workspace, in the build of `{krate}`"),
+                    let mut found = unmatched::no_crate(key, &crates);
+                    found.notes.push(format!(
+                        "checked once for the workspace, in the build of `{krate}`"
                     ));
+                    unmatched.push(found);
                 }
             }
         }
 
-        for (message, help, note) in unmatched {
+        for unmatched::Unmatched {
+            message,
+            notes,
+            helps,
+        } in unmatched
+        {
             tcx.emit_node_span_lint(
                 WARRANT_UNMATCHED_DEFAULT,
                 rustc_hir::CRATE_HIR_ID,
@@ -5427,11 +5357,27 @@ impl Warrant {
                 ClaimDiag {
                     message,
                     span_notes: Vec::new(),
-                    notes: vec![note],
-                    helps: vec![help],
+                    notes,
+                    helps,
                 },
             );
         }
+    }
+}
+
+/// The level [`WARRANT_UNMATCHED_DEFAULT`] has in the crate's root, for the
+/// facts file: `cargo-warrant` decides which keys name nothing, and keeps to
+/// it (#126).
+fn key_level(tcx: TyCtxt<'_>) -> warrant_core::facts::KeyLevel {
+    use rustc_lint::Level;
+    use warrant_core::facts::KeyLevel;
+    match tcx
+        .lint_level_spec_at_node(WARRANT_UNMATCHED_DEFAULT, rustc_hir::CRATE_HIR_ID)
+        .level()
+    {
+        Level::Allow | Level::Expect => KeyLevel::Allow,
+        Level::Warn | Level::ForceWarn => KeyLevel::Warn,
+        Level::Deny | Level::Forbid => KeyLevel::Deny,
     }
 }
 

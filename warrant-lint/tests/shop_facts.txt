@@ -330,6 +330,12 @@ app (bin)
   end sku_for -> alloc::string::String (alloc), written
   end sku_for -> store::legacy::sku (store), written
   end taxed_note -> store::pricing::sales_tax (store), written
+  module app
+  module app::audit
+  module app::game
+  module app::history
+  module app::mailer
+  module app::receipt
   snapshot: 34 lines
 labels (lib)
   fn derive_label
@@ -356,6 +362,7 @@ labels (lib)
   end derive_label -> proc_macro::TokenStream (proc_macro), written
   end derive_label -> proc_macro::TokenTree (proc_macro), written
   end derive_label -> std::macros::panic (std), written
+  module labels
   snapshot: none
 sim (lib)
   fn <Pos as std::clone::Clone>::clone
@@ -483,6 +490,8 @@ sim (lib)
   end trace -> core::macros::builtin::format_args_nl (core), expanded
   end trace -> std::io::stdio::_print (std), expanded
   end trace -> std::macros::println (std), written
+  module sim
+  module sim::render
   snapshot: 17 lines
 store (lib)
   fn <cart::Cart as std::default::Default>::default = pure
@@ -647,4 +656,12 @@ store (lib)
   end pricing::line_price -> <u32>::saturating_mul (core), written
   end units::Prices::remaining -> <[_]>::len (core), written
   end units::Prices::remaining -> <usize>::saturating_sub (core), written
+  module store
+  module store::cart
+  module store::db
+  module store::legacy
+  module store::log
+  module store::orders
+  module store::pricing
+  module store::units
   snapshot: 30 lines

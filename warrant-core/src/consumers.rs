@@ -44,7 +44,7 @@ use std::fmt;
 
 use crate::diff::markdown::code;
 use crate::diff::{Affects, Change, Class, Report, What, sort_entries};
-use crate::facts::{DefHash, Facts};
+use crate::facts::{DefHash, Facts, KeyLevel};
 use crate::fingerprint::{self, Origins, Package, Scope};
 use crate::{Claims, Excess, Marks};
 
@@ -377,13 +377,24 @@ impl Graph {
                 rest.how.name()
             ));
         }
+        // Its modules, and the level of `warrant_unmatched_default` in its
+        // root, when it is not the default (v20).
+        for module in &unit.modules {
+            lines.push(format!("module {module}"));
+        }
+        match unit.key_level {
+            KeyLevel::Allow => lines.push("keys allow".to_owned()),
+            KeyLevel::Warn => {}
+            KeyLevel::Deny => lines.push("keys deny".to_owned()),
+        }
         // `fn`, `impl`, `call`, `exceeds`, `vouched`, `follows`, `item`,
-        // `uses`, `end`, `flux`, `gap`, `rests`, then by text.
+        // `uses`, `end`, `flux`, `gap`, `rests`, `module`, `keys`, then by
+        // text.
         lines.sort_by(|a, b| {
             let rank = |line: &str| {
                 [
                     "fn ", "impl ", "call ", "exceeds ", "vouched ", "follows ", "item ", "uses ",
-                    "end ", "flux ", "gap ", "rests ",
+                    "end ", "flux ", "gap ", "rests ", "module ", "keys ",
                 ]
                 .iter()
                 .position(|prefix| line.starts_with(prefix))

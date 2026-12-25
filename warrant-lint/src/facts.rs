@@ -68,7 +68,9 @@ const RUN_VARIABLE: &str = "WARRANT_FACTS_RUN";
 /// version constants they name (v15, #106), `codec` its codec
 /// claims (v14, M4b, see [`crate::codec`]), and `given` the
 /// impls of traits outside the workspace it hands to generic code (v13,
-/// #103, see [`crate::fingerprint`]).
+/// #103, see [`crate::fingerprint`]), and `modules` and `key_level` the
+/// crate's modules and the level `warrant_unmatched_default` has in its
+/// root (v20, #126).
 #[allow(clippy::too_many_arguments)]
 pub fn write(
     cx: &LateContext<'_>,
@@ -92,6 +94,7 @@ pub fn write(
     ),
     codec: Vec<warrant_core::facts::CodecClaim>,
     given: Vec<warrant_core::facts::Given>,
+    (modules, key_level): (Vec<String>, warrant_core::facts::KeyLevel),
     workspace: Option<&Workspace>,
     inherits: impl Fn(DefId) -> bool,
 ) {
@@ -184,6 +187,8 @@ pub fn write(
     (facts.wire, facts.also) = wire;
     facts.codec = codec;
     facts.given = given;
+    facts.modules = modules;
+    facts.key_level = key_level;
     write_file(tcx, &facts);
 }
 

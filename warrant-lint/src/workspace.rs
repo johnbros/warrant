@@ -42,6 +42,8 @@ pub struct Target {
     pub kinds: Vec<String>,
     pub crate_name: String,
     pub package_dir: String,
+    /// Its package's name.
+    pub package: String,
 }
 
 impl Workspace {
@@ -123,6 +125,7 @@ impl Workspace {
                         kinds,
                         crate_name,
                         package_dir: package_dir.clone(),
+                        package: package["name"].as_str()?.to_owned(),
                     });
                 }
             }
@@ -135,6 +138,25 @@ impl Workspace {
             crates,
             packages,
         })
+    }
+
+    /// The workspace's libraries and binaries, for the keys of `dylint.toml`
+    /// that name nothing.
+    pub fn crates(&self) -> Vec<warrant_core::unmatched::Crate> {
+        self.targets
+            .iter()
+            .filter_map(|target| {
+                let bin = target.kinds.iter().any(|kind| kind == "bin");
+                (bin || target.kinds.iter().any(|kind| is_library(kind))).then(|| {
+                    warrant_core::unmatched::Crate {
+                        name: target.crate_name.clone(),
+                        bin,
+                        dir: target.package_dir.clone(),
+                        package: target.package.clone(),
+                    }
+                })
+            })
+            .collect()
     }
 
     /// Whether some workspace target has crate name `name`.

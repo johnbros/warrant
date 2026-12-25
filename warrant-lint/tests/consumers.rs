@@ -11,7 +11,8 @@
 //! `--exclude` (#53); and `check --since` on a copy in a repository with a
 //! crate that has no claims (#59); and `facts` and `check` on a temporary
 //! workspace that decodes through a facade crate's re-exported traits
-//! (#87, #88).
+//! (#87, #88); and `check`'s warnings about keys of `dylint.toml` that name
+//! nothing, whatever cargo had cached (#126).
 //!
 //! These live with the lint rather than with `cargo-warrant` because they
 //! need `cargo-dylint` (and `dylint-link`) on `PATH`, as `tests/shop.rs`
@@ -1151,6 +1152,7 @@ server (lib)
   end owned -> alloc::string::String (alloc), written
   end owned -> codec::from_owned (codec), written
   end owned -> types::Stamp (types), written
+  module server
   snapshot: 3 lines
 types (lib)
   fn <Stamp as wire::Decode>::decode
@@ -1162,6 +1164,7 @@ types (lib)
   end <Stamp as wire::Decode>::decode -> std::time::Instant (std), written
   end <Stamp as wire::Decode>::decode -> std::time::Instant::elapsed (std), written
   end <Stamp as wire::Decode>::decode -> std::time::Instant::now (std), written
+  module types
   snapshot: none
 ";
 
@@ -1588,6 +1591,165 @@ fn check_proofs_on_a_copy_of_the_shop() {
         "\n{report}"
     );
     assert!(!report.contains("stale proofs"), "\n{report}");
+}
+
+/// Keys of `dylint.toml`'s two tables that name nothing (#126), in a
+/// workspace whose package `demo` has a library `fixed` and a binary `demo`
+/// that goes and comes back: `check` says what is true of the workspace now,
+/// not what cargo had cached, once, and nothing of a crate it did not
+/// check. A plain `cargo dylint` run has the lint's own warnings.
+#[test]
+fn keys_whatever_is_cached() {
+    let demo = Path::new(env!("CARGO_TARGET_TMPDIR")).join("keys");
+    if demo.exists() {
+        std::fs::remove_dir_all(&demo).unwrap();
+    }
+    let toml = |keys: [&str; 2]| {
+        format!(
+            "[warrant_lint.default]\n{:?} = \"pure\"\n\n[warrant_lint.implicit_panics]\n{:?} = \
+             [\"overflow\"]\n",
+            keys[0], keys[1]
+        )
+    };
+    let main = "fn main() {\n    println!(\"{}\", fixed::kernel::add(1, 2));\n}\n";
+    for (file, text) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"other\"]\nresolver = \"3\"\n\n[package]\nname = \"demo\"\n\
+             version = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\nname = \"fixed\"\n",
+        ),
+        (
+            "Cargo.lock",
+            "version = 4\n\n[[package]]\nname = \"demo\"\nversion = \"0.0.0\"\n\n[[package]]\nname \
+             = \"other\"\nversion = \"0.0.0\"\n",
+        ),
+        ("dylint.toml", &toml(["demo::kernel", "demo::kernel"])),
+        (
+            "src/lib.rs",
+            "pub mod kernel {\n    pub fn add(a: u32, b: u32) -> u32 {\n        a + b\n    }\n}\n",
+        ),
+        ("src/main.rs", main),
+        (
+            "other/Cargo.toml",
+            "[package]\nname = \"other\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        ),
+        ("other/src/lib.rs", "pub fn one() -> u32 {\n    1\n}\n"),
+    ] {
+        let file = demo.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    // The warnings about keys, and `check`'s status.
+    let check = |cargo_args: &[&str]| {
+        let output = warrant(&demo, &["check"], cargo_args);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let found: Vec<String> = stderr
+            .split("\n\n")
+            .filter_map(|block| {
+                let start = ["warning: the ", "error: the "]
+                    .iter()
+                    .find_map(|level| block.find(level))?;
+                block[start..]
+                    .contains(" names ")
+                    .then(|| block[start..].trim_end().to_owned())
+            })
+            .collect();
+        (found, output.status.code(), stderr)
+    };
+    let entries = [
+        (
+            "the default `\"demo::kernel\" = \"pure\"` in `dylint.toml`",
+            "covers",
+        ),
+        (
+            "the key `\"demo::kernel\" = [\"overflow\"]` in `[warrant_lint.implicit_panics]` in \
+             `dylint.toml`",
+            "charges",
+        ),
+    ];
+    let library = "  = help: the library of package `demo` is crate `fixed`, so a key for its code \
+                   starts with `fixed`, as in `\"fixed::kernel\"`\n";
+    let no_module = entries.map(|(entry, does)| {
+        format!(
+            "warning: {entry} names no module of crate `demo`, so it {does} nothing\n  \
+             = note: a module compiled out by `cfg` in this build is not seen; if that is why, \
+             allow `warrant_unmatched_default` in this crate's root\n{library}  \
+             = help: `demo` has no modules; a key for it is `\"demo\"`"
+        )
+    });
+    let no_crate = entries.map(|(entry, does)| {
+        format!(
+            "warning: {entry} names crate `demo`, which is not in the workspace or among its \
+             dependencies, so it {does} nothing\n{library}  \
+             = help: a key starts with a crate's name as rustc spells it, with `_` for `-`; the \
+             workspace's crates are `fixed` and `other`"
+        )
+    });
+
+    let (found, code, stderr) = check(&[]);
+    assert_eq!((found, code), (no_module.to_vec(), Some(0)), "\n{stderr}");
+    // The binary goes, and nothing cargo checks again says so.
+    std::fs::remove_file(demo.join("src/main.rs")).unwrap();
+    let (found, code, stderr) = check(&[]);
+    assert_eq!((found, code), (no_crate.to_vec(), Some(0)), "\n{stderr}");
+    assert!(!stderr.contains("Checking demo"), "\n{stderr}");
+    // It comes back.
+    std::fs::write(demo.join("src/main.rs"), main).unwrap();
+    let (found, code, stderr) = check(&[]);
+    assert_eq!((found, code), (no_module.to_vec(), Some(0)), "\n{stderr}");
+    // A run over `other` alone says nothing of `demo`.
+    let (found, code, stderr) = check(&["-p", "other"]);
+    assert_eq!((found, code), (Vec::new(), Some(0)), "\n{stderr}");
+
+    // The lint's own warnings, in the binary's build.
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&demo)
+        .args(["dylint", "--path"])
+        .arg(env!("CARGO_MANIFEST_DIR"))
+        .args(["--", "--locked"]);
+    scrub_env(&mut command);
+    let output = command.output().expect("failed to run `cargo dylint`");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for (entry, does) in entries {
+        assert!(
+            stderr.contains(&format!(
+                "warning: {entry} names no module of crate `demo`, so it {does} nothing\n"
+            )) && stderr.contains(library),
+            "\n{stderr}"
+        );
+    }
+
+    // The library's own name is right, a misspelt module of it is not, and
+    // where the library denies the lint that is one error, the lint's.
+    std::fs::write(
+        demo.join("dylint.toml"),
+        toml(["fixed::kernel", "fixed::kernal"]),
+    )
+    .unwrap();
+    let typo = "the key `\"fixed::kernal\" = [\"overflow\"]` in `[warrant_lint.implicit_panics]` \
+                in `dylint.toml` names no module of crate `fixed`, so it charges nothing\n";
+    let (found, code, stderr) = check(&[]);
+    assert_eq!((found.len(), code), (1, Some(0)), "\n{stderr}");
+    assert!(
+        found[0].starts_with(&format!("warning: {typo}"))
+            && found[0].ends_with("  = help: the modules in `fixed` are `fixed::kernel`"),
+        "\n{stderr}"
+    );
+    edit(&demo.join("src/lib.rs"), |text| {
+        format!("#![deny(warrant_unmatched_default)]\n{text}")
+    });
+    let (found, code, stderr) = check(&[]);
+    assert_eq!((found.len(), code), (1, Some(1)), "\n{stderr}");
+    assert!(
+        found[0].starts_with(&format!("error: {typo}")),
+        "\n{stderr}"
+    );
+    edit(&demo.join("src/lib.rs"), |text| {
+        text.replace("#![deny(", "#![allow(")
+    });
+    let (found, code, stderr) = check(&[]);
+    assert_eq!((found, code), (Vec::new(), Some(0)), "\n{stderr}");
 }
 
 /// What `cargo warrant facts` prints in `dir`.

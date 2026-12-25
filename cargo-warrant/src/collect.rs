@@ -254,7 +254,8 @@ enum Read {
 /// workspace, or on the packages they select, prints its diagnostics to
 /// stderr, and collects every workspace unit's facts. First it notes on
 /// stderr if the workspace pins warrant-lint at another commit
-/// (`crate::version::rev_note`).
+/// (`crate::version::rev_note`). Its warnings about keys of `dylint.toml`
+/// that name nothing are replaced by what [`unmatched_keys`] finds (#126).
 pub fn collect(root: &Path, dylint_args: &[String]) -> Result<Collected, String> {
     collect_printing(root, dylint_args, Mode::Printed)
 }
@@ -359,8 +360,8 @@ pub fn collect_tests(root: &Path, dylint_args: &[String]) -> Result<TestPass, St
             .collect(),
         errors: diagnostics
             .into_iter()
-            .filter(|(_, error)| *error)
-            .map(|(rendered, _)| rendered)
+            .filter(|reported| reported.error)
+            .map(|reported| reported.rendered)
             .collect(),
         succeeded,
     })
@@ -370,7 +371,7 @@ pub fn collect_tests(root: &Path, dylint_args: &[String]) -> Result<TestPass, St
 /// is an error, and whether `cargo dylint` succeeded.
 struct Gathered {
     facts: Vec<Facts>,
-    diagnostics: Vec<(String, bool)>,
+    diagnostics: Vec<Reported>,
     succeeded: bool,
 }
 
@@ -464,17 +465,31 @@ fn collect_in(
         false,
         mode == Mode::Capped,
     )?;
-    if mode == Mode::Printed {
-        for (rendered, _) in &diagnostics {
-            eprint!("{rendered}");
-        }
-    }
-    let errors = diagnostics.iter().filter(|(_, error)| *error).count();
+    let mut errors = diagnostics.iter().filter(|reported| reported.error).count();
     // Test units are the test pass's.
     let facts: Vec<Facts> = facts
         .into_iter()
         .filter(|unit| unit.kind != "test")
         .collect();
+    if mode == Mode::Printed {
+        // The lint's warnings about keys that name nothing may be old ones
+        // cargo had cached, so they are decided here (#126). An error of
+        // the lint's is not: cargo never caches a crate that fails.
+        for reported in &diagnostics {
+            if reported.unmatched.is_none() || reported.error {
+                eprint!("{}", reported.rendered);
+            }
+        }
+        for (error, unmatched) in unmatched_keys(root, workspace, &facts) {
+            let printed = |reported: &Reported| {
+                reported.error && reported.unmatched.as_ref() == Some(&unmatched.message)
+            };
+            if !diagnostics.iter().any(printed) {
+                eprint!("{}", render(error, &unmatched));
+                errors += usize::from(error);
+            }
+        }
+    }
     let found: BTreeSet<(String, String)> = facts
         .iter()
         .map(|unit| (unit.crate_name.clone(), unit.kind.clone()))
@@ -498,6 +513,68 @@ fn collect_in(
         errors,
         succeeded: status,
     })
+}
+
+/// The keys of `dylint.toml`'s `[warrant_lint.default]` and
+/// `[warrant_lint.implicit_panics]` that name nothing (#126), from what
+/// cargo says of the workspace now and the modules of the `units` checked,
+/// each with whether it is an error ([`warrant_core::unmatched::report`]).
+/// None if `dylint.toml` does not read, which the lint reports.
+fn unmatched_keys(
+    root: &Path,
+    workspace: &Workspace,
+    units: &[Facts],
+) -> Vec<(bool, warrant_core::unmatched::Unmatched)> {
+    let Some(settings) = std::fs::read_to_string(root.join("dylint.toml"))
+        .ok()
+        .and_then(|text| crate::settings(&text).ok())
+    else {
+        return Vec::new();
+    };
+    let keys = warrant_core::unmatched::keys(&settings.defaults, &settings.implicit_modules);
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let crates: Vec<warrant_core::unmatched::Crate> = workspace
+        .members
+        .values()
+        .flat_map(|member| {
+            member
+                .targets
+                .iter()
+                .map(|(name, kind)| warrant_core::unmatched::Crate {
+                    name: name.clone(),
+                    bin: kind == "bin",
+                    dir: member.dir.display().to_string(),
+                    package: member.name.clone(),
+                })
+        })
+        .collect();
+    // The dependencies, whose crates only a name that is no member's needs.
+    let known = if keys
+        .iter()
+        .any(|key| !crates.iter().any(|krate| krate.name == key.krate()))
+    {
+        known_crates(root)
+    } else {
+        None
+    };
+    warrant_core::unmatched::report(&keys, &crates, known.as_ref(), units)
+}
+
+/// A key that names nothing, as rustc renders a diagnostic with no place in
+/// the source.
+fn render(error: bool, unmatched: &warrant_core::unmatched::Unmatched) -> String {
+    let level = if error { "error" } else { "warning" };
+    let mut text = format!("{level}: {}\n", unmatched.message);
+    for note in &unmatched.notes {
+        text.push_str(&format!("  = note: {note}\n"));
+    }
+    for help in &unmatched.helps {
+        text.push_str(&format!("  = help: {help}\n"));
+    }
+    text.push('\n');
+    text
 }
 
 impl Workspace {
@@ -719,16 +796,10 @@ fn is_library(kind: &str) -> bool {
     )
 }
 
-/// The packages outside the workspace, by the crate names of their
-/// libraries, as `cargo metadata` gives them, for the fingerprints `cargo
-/// warrant facts` prints (M3c): each with its version and where it comes
-/// from, `registry` or `git <commit>`. A path dependency outside the
-/// workspace is left out (nothing identifies its code, so a fingerprint
-/// counts it open). Empty if `cargo metadata` can't say without the
-/// network.
-pub(crate) fn packages(root: &Path) -> BTreeMap<String, BTreeSet<Package>> {
-    let mut packages: BTreeMap<String, BTreeSet<Package>> = BTreeMap::new();
-    let Ok(output) = cargo()
+/// What `cargo metadata` says about the workspace and its dependencies, if
+/// it can without the network.
+fn full_metadata(root: &Path) -> Option<Value> {
+    let output = cargo()
         .current_dir(root)
         .args([
             "metadata",
@@ -739,10 +810,47 @@ pub(crate) fn packages(root: &Path) -> BTreeMap<String, BTreeSet<Package>> {
             "--offline",
         ])
         .output()
-    else {
-        return packages;
-    };
-    let Ok(metadata) = serde_json::from_slice::<Value>(&output.stdout) else {
+        .ok()?;
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+/// The crate names a key of `dylint.toml` may start with (#126): those of
+/// every target of a workspace member, examples and tests included, and of
+/// every library they depend on. `None` if `cargo metadata` can't say.
+fn known_crates(root: &Path) -> Option<BTreeSet<String>> {
+    let metadata = full_metadata(root)?;
+    let members: BTreeSet<&str> = metadata["workspace_members"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut known = BTreeSet::new();
+    for package in metadata["packages"].as_array()? {
+        let member = members.contains(package["id"].as_str()?);
+        for target in package["targets"].as_array()? {
+            let library = target["kind"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .any(is_library);
+            if member || library {
+                known.insert(target["name"].as_str()?.replace('-', "_"));
+            }
+        }
+    }
+    Some(known)
+}
+
+/// The packages outside the workspace, by the crate names of their
+/// libraries, as `cargo metadata` gives them, for the fingerprints `cargo
+/// warrant facts` prints (M3c): each with its version and where it comes
+/// from, `registry` or `git <commit>`. A path dependency outside the
+/// workspace is left out (nothing identifies its code, so a fingerprint
+/// counts it open). Empty if `cargo metadata` can't say without the
+/// network.
+pub(crate) fn packages(root: &Path) -> BTreeMap<String, BTreeSet<Package>> {
+    let mut packages: BTreeMap<String, BTreeSet<Package>> = BTreeMap::new();
+    let Some(metadata) = full_metadata(root) else {
         return packages;
     };
     let members: BTreeSet<&str> = metadata["workspace_members"]
@@ -852,9 +960,19 @@ fn print_error_block(
     let _ = out.flush();
 }
 
-/// What one run of `cargo dylint` gave: the units, each diagnostic as
-/// cargo renders it with whether it is an error, and whether it succeeded.
-type Run = (Vec<Unit>, Vec<(String, bool)>, bool);
+/// A diagnostic of a run.
+struct Reported {
+    /// As cargo renders it.
+    rendered: String,
+    error: bool,
+    /// The message, if it is the lint's about a key of `dylint.toml` that
+    /// names nothing ([`unmatched_keys`]).
+    unmatched: Option<String>,
+}
+
+/// What one run of `cargo dylint` gave: the units, each diagnostic, and
+/// whether it succeeded.
+type Run = (Vec<Unit>, Vec<Reported>, bool);
 
 /// Runs `cargo dylint` once, and returns the units of the workspace it
 /// checked or found checked (sorted by facts file, without repeats), each
@@ -927,7 +1045,15 @@ fn run(
                 if let Some(rendered) = message["message"]["rendered"].as_str() {
                     let error = message["message"]["level"].as_str() == Some("error")
                         && !rendered.starts_with("error: aborting due to");
-                    diagnostics.push((rendered.to_owned(), error));
+                    let unmatched = message["message"]["code"]["code"].as_str()
+                        == Some(warrant_core::unmatched::LINT);
+                    diagnostics.push(Reported {
+                        rendered: rendered.to_owned(),
+                        error,
+                        unmatched: unmatched
+                            .then(|| message["message"]["message"].as_str().map(str::to_owned))
+                            .flatten(),
+                    });
                 }
             }
             Some("compiler-artifact") => {
@@ -943,7 +1069,7 @@ fn run(
         .map_err(|error| format!("could not run `cargo dylint`: {error}"))?;
     let block = forwarding.join().ok().flatten();
     if let Some(block) = block {
-        let errors = diagnostics.iter().any(|(_, error)| *error);
+        let errors = diagnostics.iter().any(|reported| reported.error);
         print_error_block(
             &block,
             errors,

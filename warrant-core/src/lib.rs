@@ -51,6 +51,7 @@ pub mod risk;
 pub mod since;
 mod snapshot;
 mod table;
+pub mod unmatched;
 pub mod widths;
 pub mod wire;
 

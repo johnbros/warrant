@@ -188,6 +188,9 @@ Don't start later milestones without being asked.
   its own that decodes through a facade crate re-exporting another's traits,
   the shape of serde and `serde_core` (#87, #88); and `check` runs on a
   copy with a proofs file for `store`, fresh then stale.
+  `keys_whatever_is_cached` there runs `check` on a temporary workspace
+  whose keys in `dylint.toml` name nothing, as a binary comes and goes
+  (#126; `warrant-core/src/unmatched.rs` decides, not the lint).
   `warrant-lint/tests/fingerprint.rs` runs `cargo warrant facts` on a
   temporary one-crate codec and its edits, and checks which move a
   function's fingerprint (the design's F1).

@@ -14,7 +14,7 @@
 //! With each tab shown as `→` and hashes shortened:
 //!
 //! ```text
-//! # warrant facts v19: crate `store` (lib), warrant-lint 0.0.0
+//! # warrant facts v20: crate `store` (lib), warrant-lint 0.0.0
 //! fn→3f1c…→pricing::quote→effects(db_read)→
 //! fn→a07e…→pricing::sales_tax
 //! impl→5b2d…→9c40…→inherits
@@ -196,6 +196,12 @@
 //!   crate and key, and a string literal for the golden file, given as its
 //!   path from the workspace root (`codec/golden/frames.hex`). `cargo
 //!   warrant wire` matches the function to the `wire` records' root keys.
+//! - `module <path>` (v20, #126) for each module of the unit, the crate's
+//!   name first (`store::pricing`), the crate itself (`store`) among them,
+//!   and `keys <level>`, the level `warrant_unmatched_default` has in the
+//!   crate's root when it is not `warn`: `allow` (or `expect`) or `deny`
+//!   (or `forbid`). From them `cargo-warrant` tells which keys of
+//!   `dylint.toml`'s tables name nothing (`crate::unmatched`).
 //! - `snapshot <line>`, once per line of the unit's rendered claims
 //!   snapshot, in order; none when the unit has no snapshot file.
 //!
@@ -242,8 +248,10 @@ use crate::{Claims, Marks};
 /// each `site` record the extent of the function's body (#111). `17` adds
 /// the root's key to `wire` and `also`, and `golden` records in test units
 /// (M4c). `18` adds `gap` and `rests`, what Flux's verdict on a function
-/// does not cover (#118).
-pub const FACTS_VERSION: u32 = 19;
+/// does not cover (#118). `19` marks the items whose tokens hold a `cfg`
+/// (#124). `20` adds `module` and `keys`, for the keys of `dylint.toml`
+/// that name nothing (#126).
+pub const FACTS_VERSION: u32 = 20;
 
 /// What a facts file's name ends with, after `<crate><extra-filename>`.
 pub const FACTS_EXTENSION: &str = "warrant-facts";
@@ -811,6 +819,18 @@ pub struct Golden {
     pub path: String,
 }
 
+/// The level `warrant_unmatched_default` has in a crate's root (v20, #126).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyLevel {
+    /// `allow`, or `expect`: nothing is reported.
+    Allow,
+    /// `warn`, its default.
+    #[default]
+    Warn,
+    /// `deny`, or `forbid`: an error.
+    Deny,
+}
+
 /// What the lint knows about one compiled unit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -873,6 +893,11 @@ pub struct Facts {
     pub tested: Vec<Tested>,
     /// In a test unit, its tests' `warrant_testing::golden` calls (v17).
     pub golden: Vec<Golden>,
+    /// The paths of the unit's modules, the crate's name first and itself
+    /// among them (v20).
+    pub modules: Vec<String>,
+    /// The level `warrant_unmatched_default` has in its root (v20).
+    pub key_level: KeyLevel,
     /// The unit's rendered claims snapshot, `None` if it has none (its file
     /// would be removed).
     pub snapshot: Option<String>,
@@ -1177,6 +1202,15 @@ impl Facts {
                 golden.test, golden.root.crate_name, golden.root.key, golden.path
             )
         });
+        let mut modules = self.modules.clone();
+        modules.sort();
+        modules.dedup();
+        let modules = modules.into_iter().map(|path| format!("module\t{path}"));
+        let key_level = match self.key_level {
+            KeyLevel::Allow => Some("keys\tallow".to_owned()),
+            KeyLevel::Warn => None,
+            KeyLevel::Deny => Some("keys\tdeny".to_owned()),
+        };
         for record in records
             .into_iter()
             .chain(vouched)
@@ -1195,6 +1229,8 @@ impl Facts {
             .chain(codec)
             .chain(tested)
             .chain(golden)
+            .chain(modules)
+            .chain(key_level)
         {
             text.push_str(&record);
             text.push('\n');
@@ -1275,6 +1311,9 @@ impl Facts {
                         },
                     })
                 }
+                ["module", path] if !path.is_empty() => facts.modules.push(path.to_owned()),
+                ["keys", "allow"] => facts.key_level = KeyLevel::Allow,
+                ["keys", "deny"] => facts.key_level = KeyLevel::Deny,
                 ["gap", function, ref gap @ ..] => facts
                     .gaps
                     .push((hash(function)?, Gap::parse(gap).ok_or_else(bad)?)),
@@ -1521,7 +1560,7 @@ fn parse_claims(field: &str) -> Option<Claims> {
     }
 }
 
-/// Reads ``# warrant facts v19: crate `store` (lib), warrant-lint 0.0.0``.
+/// Reads ``# warrant facts v20: crate `store` (lib), warrant-lint 0.0.0``.
 /// The version is checked first, so another version is reported as such
 /// even if the rest of its header differs.
 fn parse_header(line: &str) -> Result<Facts, FactsError> {
@@ -1837,6 +1876,8 @@ mod tests {
             }],
             tested: Vec::new(),
             golden: Vec::new(),
+            modules: vec!["store::pricing".to_owned(), "store".to_owned()],
+            key_level: KeyLevel::Deny,
             snapshot: Some(
                 "# header\norders::Notifier::notify = effects(network)  # trait\n".into(),
             ),
@@ -1848,7 +1889,7 @@ mod tests {
         let text = sample().render();
         assert_eq!(
             text,
-            "# warrant facts v19: crate `store` (lib), warrant-lint 0.0.0\n\
+            "# warrant facts v20: crate `store` (lib), warrant-lint 0.0.0\n\
              fn\t00000000000000000000000000000001\t<log::LogLines as std::iter::Iterator>::next\teffects(fs)\t\n\
              fn\t00000000000000000000000000000002\tpricing::sales_tax\n\
              fn\t00000000000000000000000000000003\torders::Notifier::notify\teffects(network)\ttrait\n\
@@ -1886,6 +1927,9 @@ mod tests {
              given\t00000000000000000000000000000004\tcore\tcore::clone::Clone\n\
              given\t00000000000000000000000000000005\tcore\tcore::iter::traits::iterator::Iterator\n\
              codec\t00000000000000000000000000000002\troundtrip\tstore::pricing::sales_tax\t0000000000000000000000000000000c\tids\t<ids::Id as ids::Decode>::decode\tId::decode\n\
+             module\tstore\n\
+             module\tstore::pricing\n\
+             keys\tdeny\n\
              snapshot\t# header\n\
              snapshot\torders::Notifier::notify = effects(network)  # trait\n"
         );
@@ -1925,6 +1969,8 @@ mod tests {
         rests.sort();
         assert_eq!(read.rests, rests);
         assert_eq!(read.codec, sample().codec);
+        assert_eq!(read.modules, ["store", "store::pricing"]);
+        assert_eq!(read.key_level, KeyLevel::Deny);
         assert_eq!(read.snapshot_file(), "store.lib.claims");
         assert_eq!(read.snapshot, sample().snapshot);
     }
@@ -1965,7 +2011,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v19: crate `frames` (test), warrant-lint 0.0.0\n\
+            "# warrant facts v20: crate `frames` (test), warrant-lint 0.0.0\n\
              tested\tcanonical_frames\tcanonical\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n\
              tested\troundtrip_frames\troundtrip\tcodec\tcodec::encode_frame\tcodec\tcodec::decode_frame\n\
              golden\tgolden_frames\tcodec\tcodec::encode_frame\tcodec/golden/frames.hex\n"
@@ -1983,7 +2029,7 @@ mod tests {
             "codec\t00000000000000000000000000000002\troundtrip\t::e\t0000000000000000000000000000000c\tids\t::d",
         ] {
             let text =
-                format!("# warrant facts v19: crate `a` (test), warrant-lint 0.0.0\n{bad}\n");
+                format!("# warrant facts v20: crate `a` (test), warrant-lint 0.0.0\n{bad}\n");
             assert_eq!(Facts::parse(&text), Err(FactsError::Record(2)), "{bad}");
         }
     }
@@ -2064,7 +2110,7 @@ mod tests {
         let text = facts.render();
         assert_eq!(
             text,
-            "# warrant facts v19: crate `app` (bin), warrant-lint 1.2.3\n"
+            "# warrant facts v20: crate `app` (bin), warrant-lint 1.2.3\n"
         );
         assert_eq!(Facts::parse(&text).unwrap(), facts);
     }
@@ -2110,7 +2156,7 @@ mod tests {
             Facts::parse("# warrant facts v9: crate `a` (lib), warrant-lint 0.0.0\n"),
             Err(FactsError::Version(9))
         );
-        let header = "# warrant facts v19: crate `a` (lib), warrant-lint 0.0.0\n";
+        let header = "# warrant facts v20: crate `a` (lib), warrant-lint 0.0.0\n";
         for record in [
             "fn\t1\tf",
             "fn\t00000000000000000000000000000001\t",
@@ -2177,7 +2223,7 @@ mod tests {
         }
         assert_eq!(
             FactsError::Version(1).to_string(),
-            "line 1: the facts are format v1, and this reader reads v19"
+            "line 1: the facts are format v1, and this reader reads v20"
         );
     }
 }
